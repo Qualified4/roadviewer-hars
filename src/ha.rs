@@ -10,6 +10,8 @@ pub struct Options {
     pub device_https_enabled: bool,
     pub device_certfile: String,
     pub device_keyfile: String,
+    pub portal_redirect_proxy_ip: String,
+    pub portal_redirect_host: String,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -18,8 +20,52 @@ impl Default for Options {
             device_https_enabled: false,
             device_certfile: "fullchain.pem".into(),
             device_keyfile: "privkey.pem".into(),
+            portal_redirect_proxy_ip: String::new(),
+            portal_redirect_host: String::new(),
         }
     }
+}
+impl Options {
+    pub fn portal_redirect(&self) -> anyhow::Result<Option<(std::net::IpAddr, String)>> {
+        let ip_raw = self.portal_redirect_proxy_ip.trim();
+        let host_raw = self.portal_redirect_host.trim();
+        let parsed_ip = if ip_raw.is_empty() {
+            None
+        } else {
+            Some(
+                ip_raw
+                    .parse::<std::net::IpAddr>()
+                    .context("portal_redirect_proxy_ip must be a valid IP address")?,
+            )
+        };
+        let parsed_host = if host_raw.is_empty() {
+            None
+        } else {
+            anyhow::ensure!(
+                valid_portal_host(host_raw),
+                "portal_redirect_host must be a valid hostname"
+            );
+            Some(host_raw.to_ascii_lowercase())
+        };
+        Ok(match (parsed_ip, parsed_host) {
+            (Some(ip), Some(host)) => Some((ip, host)),
+            _ => None,
+        })
+    }
+}
+fn valid_portal_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    })
 }
 pub async fn load() -> anyhow::Result<Options> {
     let path = Path::new("/data/options.json");
@@ -41,6 +87,27 @@ pub fn nginx_config(options: &Options) -> anyhow::Result<String> {
             "TLS options must be filenames inside /ssl"
         );
     }
+    let portal_block = if let Some((proxy_ip, portal_host)) = options.portal_redirect()? {
+        format!(
+            r#"  location = /carrot-web {{
+   if ($remote_addr != "{proxy_ip}") {{ return 404; }}
+   if ($host != "{portal_host}") {{ return 404; }}
+   limit_req zone=device burst=60 nodelay;
+   limit_req_status 429;
+   limit_conn connections 8;
+   proxy_pass http://127.0.0.1:8098;
+   proxy_http_version 1.1;
+   proxy_set_header Connection "";
+   proxy_set_header Host $host;
+   proxy_set_header X-Forwarded-Proto https;
+   proxy_set_header X-Request-ID $request_id;
+   proxy_read_timeout 10s;
+  }}
+"#
+        )
+    } else {
+        String::new()
+    };
     Ok(format!(
         r#"pid /tmp/hars-nginx.pid;
 worker_processes auto;
@@ -75,12 +142,13 @@ http {{
    proxy_request_buffering on;
    proxy_read_timeout 180s;
   }}
-  location / {{ return 404; }}
+{portal_block}  location / {{ return 404; }}
  }}
 }}
 "#,
         cert = options.device_certfile,
-        key = options.device_keyfile
+        key = options.device_keyfile,
+        portal_block = portal_block
     ))
 }
 pub async fn start_nginx(options: &Options) -> anyhow::Result<Option<Child>> {

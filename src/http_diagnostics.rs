@@ -335,6 +335,27 @@ pub async fn carrot_web_default(State(app): State<App>) -> Result<Response> {
     carrot_web_redirect(latest)
 }
 
+pub async fn carrot_web_portal(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
+    let Some(expected_host) = app.portal_redirect_host.as_deref() else {
+        return Err(missing("not_found"));
+    };
+    let host = headers
+        .get(h::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("");
+    let host_only = match host.rsplit_once(':') {
+        Some((h_part, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+            h_part
+        }
+        _ => host,
+    };
+    if host_only.is_empty() || !host_only.eq_ignore_ascii_case(expected_host) {
+        return Err(missing("not_found"));
+    }
+    carrot_web_default(State(app)).await
+}
+
 pub async fn list_events(
     State(app): State<App>,
     Query(q): Query<BTreeMap<String, String>>,
