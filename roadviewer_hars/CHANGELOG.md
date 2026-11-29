@@ -1,3 +1,9 @@
+## 2.2.0
+
+- openpilot(CarrotPilot) 4종 RV1 HMAC-SHA256 수신 API를 추가했습니다: 프로세스 크래시(`POST /api/device/diagnostics/crash`), 예외·에러 진단(`POST /api/device/diagnostics/event`), 주행 60초 설정 스냅샷(`POST /api/device/diagnostics/snapshot`), 기기 IP·상태 Heartbeat(`POST /api/device/heartbeat`) — gzip 압축 저장, 중복 방지, 레이트 제한, FIFO/TTL 자동 정리를 지원합니다(#85).
+- Home Assistant Ingress 조회·Diff·삭제 API와 RFC1918 사설 IPv4 이중 검증 기반 Carrot Web LAN 전용 리다이렉트(`/api/devices/{id}/carrot-web`, `/carrot-web`)를 추가하고, `/api/settings/devices`에 온라인/주행 상태를 통합했습니다(#85).
+- `장치` 탭 상단에 3-way 서브탭(`장치 목록` | `진단 · 크래시` | `설정 스냅샷`) 관리 UI를 추가해 기기 온라인·주행 상태와 「Carrot Web 열기」 원클릭 버튼, 종류별 필터·키워드 검색 지원 원문 로그 뷰어, 직전 스냅샷 대비 변경 설정 Diff 테이블을 제공합니다(#86).
+
 ## 2.1.10
 
 - Home Assistant Ingress 세션 만료(`401`)를 공통 감지해 20초 쿨다운 기반으로 상위 페이지를 자동 새로고침하여 세션을 재발급하고, 쿨다운 중 재발생 시 안내 메시지와 수동 새로고침 버튼을 표시하도록 개선했습니다(#83).
