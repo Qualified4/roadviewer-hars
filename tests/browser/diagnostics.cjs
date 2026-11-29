@@ -159,6 +159,105 @@ const {showTab}=require('./browser-helpers.cjs');
   await page.evaluate(()=>{location.hash='#devices/diagnostics'});
   await page.waitForFunction(()=>!document.getElementById('deviceViewDiagnostics').hidden);
 
+  // 6. Regression: 25+ diagnostics events and 25+ snapshots keep natural card height, zero overlap, and scroll properly.
+  await page.setViewportSize({width:1280,height:844});
+  events=Array.from({length:25},(_,i)=>({
+   id:String(i+1).padStart(32,'a'),
+   device_id:'dev1',
+   device_name:'EV6 CarrotPilot',
+   kind:i%3===0?'process_crash':i%3===1?'can_error':'exception',
+   process_name:`card_${i}`,
+   pid:50000+i,
+   exit_code:-11,
+   signal:'SIGSEGV',
+   message:i%3===0?null:`Diagnostic event message #${i}`,
+   branch:'ccnc-hda1',
+   commit:'2fd4a3e00',
+   car_name:'HYUNDAI_SONATA_2024',
+   ts:nowSec-i*60,
+   received_at:nowSec-i*60+1,
+   compressed_bytes:300,
+   tmux:`[card_${i}] sample log line`,
+  }));
+  snapshots=Array.from({length:25},(_,i)=>{
+   const id=String(i+1).padStart(32,'c');
+   diffs[id]={
+    snapshot_id:id,
+    base_snapshot_id:i<24?String(i+2).padStart(32,'c'):null,
+    added:[{key:`Key${i}`,value:i}],
+    removed:[],
+    changed:[],
+    unchanged_count:10,
+   };
+   return {
+    id,
+    device_id:'dev1',
+    device_name:'EV6 CarrotPilot',
+    trigger:'onroad_60s',
+    params_hash:`h${i}`,
+    changed_keys_count:i===24?null:i%4,
+    has_tmux_log:false,
+    branch:'ccnc-hda1',
+    commit:'2fd4a3e00',
+    car_name:'HYUNDAI_SONATA_2024',
+    ts:nowSec-i*600,
+    received_at:nowSec-i*600+1,
+    compressed_bytes:420,
+    toggle_values:{CruiseSpeed:100+i},
+   };
+  });
+
+  async function assertScrollableNonOverlappingList(listSelector,expectedCount){
+   await page.waitForFunction(({sel,n})=>document.querySelectorAll(`${sel} .diag-item`).length===n,{sel:listSelector,n:expectedCount});
+   const metrics=await page.evaluate(sel=>{
+    const list=document.querySelector(sel);
+    const items=[...list.querySelectorAll('.diag-item')];
+    const rects=items.map(el=>{
+     const r=el.getBoundingClientRect();
+     const cs=getComputedStyle(el);
+     return {
+      top:r.top,
+      bottom:r.bottom,
+      height:r.height,
+      scrollHeight:el.scrollHeight,
+      clientHeight:el.clientHeight,
+      flexShrink:cs.flexShrink,
+     };
+    });
+    const prevScrollTop=list.scrollTop;
+    list.scrollTop=300;
+    const afterScrollTop=list.scrollTop;
+    list.scrollTop=0;
+    return {
+     count:items.length,
+     listClientHeight:list.clientHeight,
+     listScrollHeight:list.scrollHeight,
+     prevScrollTop,
+     afterScrollTop,
+     rects,
+    };
+   },listSelector);
+   assert.equal(metrics.count,expectedCount,`${listSelector} item count`);
+   assert(metrics.listScrollHeight>metrics.listClientHeight,`${listSelector} should overflow vertically to scroll (${metrics.listScrollHeight} <= ${metrics.listClientHeight})`);
+   assert(metrics.afterScrollTop>0,`${listSelector} should be scrollable (scrollTop stayed ${metrics.afterScrollTop})`);
+   for(let i=0;i<metrics.rects.length;i++){
+    const cur=metrics.rects[i];
+    assert.equal(cur.flexShrink,'0',`${listSelector} item[${i}] flexShrink should be 0`);
+    assert(cur.height>=60,`${listSelector} item[${i}] height too small (${cur.height}px)`);
+    assert(cur.scrollHeight<=cur.clientHeight+1,`${listSelector} item[${i}] content clipped (${cur.scrollHeight} > ${cur.clientHeight})`);
+    if(i>0){
+     const prev=metrics.rects[i-1];
+     assert(cur.top>=prev.bottom-0.5,`${listSelector} item[${i}] overlaps item[${i-1}]: top=${cur.top} < prev.bottom=${prev.bottom}`);
+    }
+   }
+  }
+
+  await page.locator('#diagRefresh').click();
+  await assertScrollableNonOverlappingList('#diagEventList',25);
+
+  await page.locator('#deviceSubNav button[data-device-view=snapshots]').click();
+  await assertScrollableNonOverlappingList('#snapList',25);
+
   assert.deepEqual(errors,[]);
   console.log('diagnostics, heartbeat, Carrot Web link, and snapshot diff UI passed');
  }finally{await browser.close()}
