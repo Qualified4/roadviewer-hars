@@ -900,8 +900,17 @@ function fcwLabelParts(alert,span){
  const t1=alert?.text1||span?.alertText1||'',t2=alert?.text2||span?.alertText2||'';
  if(t1&&t2)return {title:`${t1} · ${t2}`,sub:'FCW'};
  if(t1)return {title:t1,sub:'FCW'};
- return {title:'전방 충돌 경고',sub:'FCW'};
+ return {title:'브레이크! · 추돌 위험',sub:'FCW'};
 }
+function sizeFcwAmbient(){
+ const stage=$('videoStage'),ambient=$('videoFcwAmbient');
+ if(!stage||!ambient)return;
+ const w=stage.clientWidth,h=stage.clientHeight;
+ if(!(w>0&&h>0))return;
+ ambient.style.setProperty('--fcw-grad',Math.min(h*.14,w*.25).toFixed(2)+'px');
+ ambient.style.setProperty('--fcw-beam',Math.min(5,Math.max(1,h*.004)).toFixed(2)+'px');
+}
+{const stage=$('videoStage');if(stage&&typeof ResizeObserver!=='undefined')new ResizeObserver(sizeFcwAmbient).observe(stage)}
 function renderFcwTimeline(){
  const markers=$('fcwMarkers'),legend=$('legendFcw'),summary=$('fcwSummary');
  markers.replaceChildren();summary.replaceChildren();
@@ -926,10 +935,16 @@ function renderFcwTimeline(){
  }
 }
 function renderFcwHud(frame,available){
- const el=$('videoFcw');
+ const el=$('videoFcw'),ambient=$('videoFcwAmbient');
  const span=available?fcwSpanAt(frame.t):null;
  const active=available&&(frame.fcw===true||!!span);
  el.hidden=!active;
+ if(ambient){
+  if(active)sizeFcwAmbient();
+  ambient.classList.toggle('is-active',active);
+  if(active)ambient.dataset.active='true';
+  else delete ambient.dataset.active;
+ }
  if(!active){delete el.dataset.fcwActive;return}
  const parts=fcwLabelParts(frame.fcwAlert,span);
  const titleEl=$('videoFcwTitle'),subEl=$('videoFcwSub');

@@ -255,6 +255,7 @@ let bsdHeight=.8;
      transfer={from,to};states[from]={progress:0,settling:false,start:null};morph[from]=0;settling[from]=false}}}
   let leadMarkAt=null,paintChevron=null,targetLabelShown=false;const sameCar=t=>t?.slot==='FF'&&leadMarkAt!==null&&Math.abs((t.x||0)-leadMarkAt)<3;
   const road=on('ccncRoad')?frame.ccncRoad:null,o=frame.overlay,smooth=v=>{const c=Math.max(0,Math.min(1,v));return c*c*(3-2*c)};
+  const fcwActive=frame.fcw===true||!!(typeof fcwSpanAt==='function'&&fcwSpanAt(frame.t));
   if(frame.valid){
    context.save();context.globalCompositeOperation='lighter';
    highlightBands(road).forEach((color,i)=>{if(!color)return;const l=(o.lanes[i]||[]).map(p=>p?xy(p):null),r=(o.lanes[i+1]||[]).map(p=>p?xy(p):null),range=extent(l.concat(r));if(range)fillBand(l,r,fadeStyle(range,color),.16)});
@@ -293,16 +294,16 @@ let bsdHeight=.8;
      const sides=[-1,1].map(sign=>samples.map(s=>ground(s,sign*half))),full=extent(P.map(proj)),range=extent(sides[0].concat(sides[1]));
      if(range&&full){
       range[2]=full[2];
-      const carpet=fadeStyle(range,'#2f86e8',.2);fillBand(...sides,carpet,.2);
+      const carpet=fadeStyle(range,fcwActive?'#ef4444':'#2f86e8',.2);fillBand(...sides,carpet,fcwActive?.28:.2);
       // Edge: a thin crisp line with a narrow halo; a little of its light spreads inward over the carpet's outer part.
-      for(const sign of [-1,1]){const edge=sides[(sign+1)/2];for(let k=1;k<=6;k++)fillBand(edge,samples.map(s=>ground(s,sign*half*(1-.045*k))),carpet,.022);strokeLine(edge,carpet,4.5,.2);strokeLine(edge,fadeStyle(range,'#cfe8ff',.2),1.3,.9)}
+      for(const sign of [-1,1]){const edge=sides[(sign+1)/2];for(let k=1;k<=6;k++)fillBand(edge,samples.map(s=>ground(s,sign*half*(1-.045*k))),carpet,.022);strokeLine(edge,carpet,4.5,.2);strokeLine(edge,fadeStyle(range,fcwActive?'#fca5a5':'#cfe8ff',.2),1.3,.9)}
       // Beyond the lead the path goes on as dashed edges to the end of the model's path, fading with distance. Inside the
       // lead car's outline (2.2 m wide, 1.7 m tall at its distance) the road is hidden by the car: the dashes there are faint.
       const far=xs?.at(-1)??0,ahead=Number.isFinite(cut)?pathBeyondLead(cut,far):[],at=pathAt(cut),up=o.heightDirection;
       if(ahead.length){
        const outline=at&&up?[[-1.1,0],[1.1,0],[1.1,1.7],[-1.1,1.7]].map(([lat,h])=>proj(at.c.map((v,k)=>v+at.n[k]*lat+up[k]*h))):null;
        const shape=()=>{context.beginPath();outline.forEach((q,i)=>i?context.lineTo(...q):context.moveTo(...q));context.closePath()};
-       const dashes=dim=>{for(const [a,b,alpha] of ahead)for(const lat of [-half,half]){const p=[];for(let d=a;d<=b+1e-6;d+=.2){const s=pathAt(Math.min(d,far));p.push(s?ground(s,lat):null)}strokeLine(p,'#4aa8ff',5,.16*alpha*dim);strokeLine(p,'#cfe8ff',1.3,.8*alpha*dim)}};
+       const dashes=dim=>{for(const [a,b,alpha] of ahead)for(const lat of [-half,half]){const p=[];for(let d=a;d<=b+1e-6;d+=.2){const s=pathAt(Math.min(d,far));p.push(s?ground(s,lat):null)}strokeLine(p,fcwActive?'#ef4444':'#4aa8ff',5,.16*alpha*dim);strokeLine(p,fcwActive?'#fecaca':'#cfe8ff',1.3,.8*alpha*dim)}};
        if(!outline)dashes(1);
        else{context.save();context.beginPath();context.rect(-1e4,-1e4,3e4,3e4);outline.forEach((q,i)=>i?context.lineTo(...q):context.moveTo(...q));context.closePath();context.clip('evenodd');dashes(1);context.restore();
         context.save();shape();context.clip();dashes(.3);context.restore()}
@@ -319,7 +320,7 @@ let bsdHeight=.8;
       const tint=(base,k)=>mixColor(base,'#ffb257',Math.max(0,Math.min(1,k)));
       const radial=(c,r,stops)=>{const g=context.createRadialGradient(c[0],c[1],0,c[0],c[1],r);for(const [at,a,color] of stops)g.addColorStop(at,rgba(color,a));return g};
       // Slowing down tints the whole chevron, strongest at the apex but reaching the wing ends too.
-      const fill=tint('#43e7e0',warm*1.5),fillOut=tint('#43e7e0',warm*1.15),edge=tint('#86fff0',warm*1.3),edgeOut=tint('#86fff0',warm*1.05);
+      const fill=fcwActive?'#ef4444':tint('#43e7e0',warm*1.5),fillOut=fcwActive?'#ef4444':tint('#43e7e0',warm*1.15),edge=fcwActive?'#fca5a5':tint('#86fff0',warm*1.3),edgeOut=fcwActive?'#fca5a5':tint('#86fff0',warm*1.05);
       // One chevron at distance d: its outline on the road and how strongly it shows there.
       // Longitudinal control switching (unknown: drawn). On: they appear one after another from the nearest outwards (a
       // front moving out from 5.5 m at 30 m/s). Off: they go one after another from the farthest in (a front moving in
@@ -394,7 +395,7 @@ let bsdHeight=.8;
        if(keep>.01)paintChevron(c.front,c.rear,c.reach,c.strength*keep,fill,fillOut,edge,edgeOut);
       }
      }
-    }else if(o.path?.length)lightLine(o.path.map(p=>p?xy(p):null),'#58b4ff');
+    }else if(o.path?.length)lightLine(o.path.map(p=>p?xy(p):null),fcwActive?'#ef4444':'#58b4ff');
    }
    // Target following distance: amber bars reaching in from both path edges, whenever longitudinal control is on (with
    // or without a lead, nearer or farther than it; unknown control: drawn). Off: none. They fade over 0.3 s as it switches.
@@ -408,7 +409,7 @@ let bsdHeight=.8;
     }
    }
    if(leadDrawn){
-    const color=tooClose?'#ff5f5f':road.target===3?'#edf7ff':'#7be5ff',length=8*targetBrakeLevel(data.frames,idx),a=xy(target[0]),b=xy(target[1]);
+    const color=fcwActive?'#ef4444':tooClose?'#ff5f5f':road.target===3?'#edf7ff':'#7be5ff',length=8*targetBrakeLevel(data.frames,idx),a=xy(target[0]),b=xy(target[1]);
     const scale=Math.max(.45,Math.min(1.25,Math.abs(b[0]-a[0])/220));
     // 호: the near half of a ring of light on the ground around the lead car's rear, as on the concept board: about the
     // car's width, its ends curling away from us around the car. arcAt(o): that arc moved o metres towards the car along the
@@ -538,6 +539,7 @@ let bsdHeight=.8;
   // 차량 박스 on, the 3D box stands on that mark as light: 1 px edges, brightest at the ground and fading upward (the top
   // nearly invisible), far face and depth edges dimmer, faces almost clear. LF/RF are dimmer than FF.
   function drawBox({marker,color,target,height:growth,alpha:opacity,shift,truck,length,width}){
+   if(fcwActive&&target.slot==='FF')color='#ef4444';
    const animatedHeight=boxHeight*growth*(1+truck),boxes=on('vehicleBoxes'),dim=target.slot==='FF'?1:.65;
    if(!marker.box.every(p=>p?.length===3&&p.every(Number.isFinite)))return;
    const [b0,b1,b2]=marker.box,C=b0.map((v,k)=>(v+b1[k])/2),S=b0.map((v,k)=>(b1[k]-v)/CCNC_CAR_WIDTH),F=b0.map((v,k)=>(b2[k]-v)/CCNC_CAR_LENGTH);
@@ -644,7 +646,7 @@ let bsdHeight=.8;
     }else{
      if(!on('leads'))continue;
      target=marker.kind==='selected'?frame.selected:frame.leads[marker.index];
-     if(marker.kind==='selected'){color='#eee7bc';shape='diamond'}
+     if(marker.kind==='selected'){color=fcwActive?'#ef4444':'#eee7bc';shape='diamond'}
     }
    }
    if(!target)continue;

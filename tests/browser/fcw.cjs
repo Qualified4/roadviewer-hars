@@ -50,12 +50,22 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
     assert.match(await page.locator('#eventTrack').getAttribute('aria-label'),/FCW 1회/,`${label}: eventTrack aria-label mentions FCW`);
     // Inactive before FCW
     assert.equal(await page.locator('#videoFcw').isHidden(),true,`${label}: hidden at t=0`);
+    assert.equal(await page.locator('#videoFcwAmbient').evaluate(el=>el.classList.contains('is-active')),false,`${label}: ambient inactive at t=0`);
     // Jump via timeline marker
     await page.locator('#fcwMarkers .fcw-marker').first().click();
     await settle(page);
     const jumpedT=await page.evaluate(()=>t);
     assert(Math.abs(jumpedT-10)<.15,`${label}: clicking fcw marker seeks to start (got ${jumpedT})`);
     assert.equal(await page.locator('#videoFcw').isVisible(),true,`${label}: visible during FCW`);
+    assert.equal(await page.locator('#videoFcwAmbient').isVisible(),true,`${label}: 4-edge ambient visible during FCW`);
+    const ambientStyle=await page.locator('#videoFcwAmbient').evaluate(el=>{
+     const cs=getComputedStyle(el);
+     return {active:el.classList.contains('is-active'),pe:cs.pointerEvents,grad:el.style.getPropertyValue('--fcw-grad'),beam:el.style.getPropertyValue('--fcw-beam'),bg:cs.backgroundImage,shadow:cs.boxShadow};
+    });
+    assert.equal(ambientStyle.active,true,`${label}: ambient .is-active set`);
+    assert.equal(ambientStyle.pe,'none',`${label}: ambient pointer-events none`);
+    assert(parseFloat(ambientStyle.grad)>0,`${label}: ambient --fcw-grad computed`);
+    assert(parseFloat(ambientStyle.beam)>=1&&parseFloat(ambientStyle.beam)<=5,`${label}: ambient --fcw-beam clamped 1..5px`);
     assert.equal(await page.locator('#videoFcwTitle').textContent(),'브레이크! · 추돌 위험',`${label}: alert text1/text2 shown`);
     assert.equal(await page.locator('#videoFcwSub').textContent(),'FCW',`${label}: FCW badge shown`);
     if(checkOverlap){
@@ -71,14 +81,18 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
     // Inactive after FCW
     await page.evaluate(()=>setTime(15));
     assert.equal(await page.locator('#videoFcw').isHidden(),true,`${label}: hidden after FCW`);
+    assert.equal(await page.locator('#videoFcwAmbient').evaluate(el=>el.classList.contains('is-active')),false,`${label}: ambient inactive after FCW`);
+    await page.waitForFunction(()=>getComputedStyle(document.getElementById('videoFcwAmbient')).visibility==='hidden');
     // Jump via roadView summary button
     await page.locator('#fcwSummary .fcw-jump').first().click();
     assert.equal(await page.locator('#videoFcw').isVisible(),true,`${label}: summary jump activates FCW`);
+    assert.equal(await page.locator('#videoFcwAmbient').evaluate(el=>el.classList.contains('is-active')),true,`${label}: summary jump activates ambient`);
    }else{
     assert.equal(await page.locator('#fcwMarkers .fcw-marker').count(),0,`${label}: no markers on legacy data`);
     assert.equal(await page.locator('#legendFcw').isHidden(),true,`${label}: legend hidden on legacy data`);
     assert.equal(await page.locator('#fcwSummary').isHidden(),true,`${label}: summary hidden on legacy data`);
     assert.equal(await page.locator('#videoFcw').isHidden(),true,`${label}: HUD hidden on legacy data`);
+    assert.equal(await page.locator('#videoFcwAmbient').isHidden(),true,`${label}: ambient hidden on legacy data`);
    }
    assert.deepEqual(errors,[],`${label}: no page errors`);
    await page.close();
