@@ -1,3 +1,8 @@
+## 2.3.1
+
+- Added opt-in HA add-on options `portal_redirect_proxy_ip` and `portal_redirect_host` (disabled by default) to expose a proxy-gated `GET /carrot-web` redirect on the device TLS listener (`:8443` / host `:8099`) (#92).
+- Enforced both reverse proxy source IP (`$remote_addr`) and `Host` validation in nginx plus a defense-in-depth `Host` check in the Rust `device` router, returning `404` for all other hosts or source IPs (#92).
+
 ## 2.3.0
 
 - Extracted Forward Collision Warning (FCW) signals from openpilot `rlog` (`longitudinalPlan.fcw`, `onroadEvents`, `selfdriveState` alert text/status, and `carState.stockFcw`) into replay data (`fcwEvents` and per-frame `fcw`/`fcwAlert`) with full backwards compatibility for existing converted logs (#90).

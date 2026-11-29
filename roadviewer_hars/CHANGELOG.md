@@ -1,3 +1,8 @@
+## 2.3.1
+
+- 장치 TLS 리스너(`:8443` / 호스트 `:8099`)에서 리버스 프록시(예: NPM) 전용으로 `GET /carrot-web` 최신 기기 LAN IP(`302`) 리다이렉트를 제공하는 선택형 애드온 옵션 `portal_redirect_proxy_ip`, `portal_redirect_host`(기본값 비활성)를 추가했습니다(#92).
+- nginx에서 출발지 IP(`$remote_addr`)와 `Host`를 이중 검증하고 Rust `device` 라우터에서도 `Host`를 재검증하여 미허용 호스트·출발지의 무인증 접근은 항상 `404`로 차단합니다(#92).
+
 ## 2.3.0
 
 - openpilot `rlog`에서 FCW(전방 충돌 경고) 신호(`longitudinalPlan.fcw`, `onroadEvents`, `selfdriveState` 알림 텍스트/상태, `carState.stockFcw`)를 추출해 리플레이 데이터(`fcwEvents` 및 프레임별 `fcw`/`fcwAlert`)에 포함하도록 추가했습니다(기존 변환 산출물과 100% 하위 호환)(#90).
