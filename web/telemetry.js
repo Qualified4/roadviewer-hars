@@ -278,6 +278,7 @@
  function fitView(){
   const stage=document.querySelector('.replay-page .camera-panel'),bar=document.querySelector('.replay-page .playback');
   if(stage&&page&&!view.hidden){
+   watchRoom(stage,bar);
    const s=stage.getBoundingClientRect(),r=view.getBoundingClientRect(),tabs=r.top-view.parentElement.getBoundingClientRect().top;
    const floor=(bar&&getComputedStyle(bar).position==='fixed'?bar.getBoundingClientRect().top:innerHeight)-12;
    const top=r.top+scrollY,chrome=view.offsetHeight-scroll.offsetHeight,sticky=r.left<s.right-1&&getComputedStyle(stage).position==='sticky';
@@ -298,8 +299,13 @@
  }
  window.addEventListener('resize',()=>{measured=false;update()},{passive:true});
  // The transport bar folding into one row, the video's full size and the app bar folding away change the room.
- {const refit=()=>{if(!measured||tab!=='telemetry')return;measured=false;update()},watch=new ResizeObserver(refit);for(const selector of ['.replay-page .playback','.replay-page .camera-panel'])for(const element of document.querySelectorAll(selector))watch.observe(element);
-  new MutationObserver(refit).observe(document.body,{attributes:true,attributeFilter:['class']})}
+ // Watched from the first fit: opened from the list, this script runs before the replay page is in the document.
+ let watching=false;
+ function watchRoom(stage,bar){
+  if(watching)return;watching=true;
+  const refit=()=>{if(!measured||tab!=='telemetry')return;measured=false;update()},watch=new ResizeObserver(refit);watch.observe(stage);if(bar)watch.observe(bar);
+  new MutationObserver(refit).observe(document.body,{attributes:true,attributeFilter:['class']});
+ }
  // A card that changes height (its legend wraps, a note appears) moves the ones below it: measured again next frame.
  const cardWatch=new ResizeObserver(()=>{measured=false;if(!remeasureFrame)remeasureFrame=requestAnimationFrame(()=>{remeasureFrame=0;update()})});
  function zoom(factor){
