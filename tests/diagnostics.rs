@@ -703,3 +703,97 @@ async fn fifo_retention_prunes_oldest_events_and_snapshots() {
             .exists()
     );
 }
+
+#[tokio::test]
+async fn portal_carrot_web_redirect_enforces_host_and_option_gate() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = open_app(temp.path()).await;
+    let creds = pair_device(&app, "EV6").await;
+    let dev_id = creds["device_id"].as_str().unwrap().to_owned();
+
+    let ok_hb = serde_json::to_vec(&json!({
+        "local_ip": "192.168.1.133",
+        "port": 7000,
+        "is_onroad": false,
+        "ts": now(),
+    }))
+    .unwrap();
+    let hdrs = sign(&creds, "POST", "/api/device/heartbeat", &ok_hb);
+    let (status, _, _) = send(
+        device(app.clone()),
+        "POST",
+        "/api/device/heartbeat",
+        ok_hb,
+        &hdrs,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Disabled by default -> 404 even with portal Host
+    let (status, _, _) = send(
+        device(app.clone()),
+        "GET",
+        "/carrot-web",
+        vec![],
+        &[("host", "home.prandiel.dev".into())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Enable portal redirect host
+    app.portal_redirect_host = Some("home.prandiel.dev".into());
+
+    // Wrong host or missing host -> 404
+    for bad_headers in [
+        vec![],
+        vec![("host", "harv.prandiel.dev".into())],
+        vec![("host", "harv.prandiel.dev:8099".into())],
+        vec![("host", "192.168.1.126:8099".into())],
+    ] {
+        let (status, _, _) = send(
+            device(app.clone()),
+            "GET",
+            "/carrot-web",
+            vec![],
+            &bad_headers,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "headers={bad_headers:?}");
+    }
+
+    // Matching host (case-insensitive, with or without port) -> 302 to RFC1918 IP
+    for host in ["home.prandiel.dev", "HOME.PRANDIEL.DEV:8099"] {
+        let (status, headers, _) = send(
+            device(app.clone()),
+            "GET",
+            "/carrot-web",
+            vec![],
+            &[("host", host.into())],
+        )
+        .await;
+        assert_eq!(status, StatusCode::FOUND, "host={host}");
+        assert_eq!(headers["location"], "http://192.168.1.133:7000/");
+        assert_eq!(headers["cache-control"], "no-store");
+        assert_eq!(headers["referrer-policy"], "no-referrer");
+    }
+
+    // Revoking device makes portal redirect return 404
+    let (status, _, _) = send(
+        ingress(app.clone()),
+        "POST",
+        &format!("/api/settings/devices/{dev_id}/revoke"),
+        vec![],
+        &[("x-roadviewer-request", "1".into())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send(
+        device(app.clone()),
+        "GET",
+        "/carrot-web",
+        vec![],
+        &[("host", "home.prandiel.dev".into())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

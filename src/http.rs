@@ -88,6 +88,7 @@ pub struct App {
     pub ingress_only: bool,
     pub used: Arc<AtomicU64>,
     pub device_https_enabled: bool,
+    pub portal_redirect_host: Option<String>,
     pub jobs: Arc<crate::jobs::Jobs>,
     pub archive: Arc<crate::archive::Archive>,
     pub network: Arc<crate::network::Network>,
@@ -139,6 +140,7 @@ impl App {
             ingress_only,
             used,
             device_https_enabled: false,
+            portal_redirect_host: None,
             jobs,
             archive,
             network: Arc::new(crate::network::Network::from_env()),
@@ -380,6 +382,7 @@ pub fn device(app: App) -> Router {
             "/api/device/heartbeat",
             post(http_diagnostics::ingest_heartbeat),
         )
+        .route("/carrot-web", get(http_diagnostics::carrot_web_portal))
         .fallback(|| async { missing("not_found") })
         .method_not_allowed_fallback(crate::parity::method_not_allowed)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))

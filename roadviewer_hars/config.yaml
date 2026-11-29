@@ -22,6 +22,8 @@ options:
   device_keyfile: privkey.pem
   archive_gdrive_client_id: ""
   archive_gdrive_client_secret: ""
+  portal_redirect_proxy_ip: ""
+  portal_redirect_host: ""
 schema:
   max_upload_mb: int(16,2048)
   device_https_enabled: bool
@@ -29,6 +31,8 @@ schema:
   device_keyfile: str
   archive_gdrive_client_id: str
   archive_gdrive_client_secret: password
+  portal_redirect_proxy_ip: str
+  portal_redirect_host: str
 ports:
   8443/tcp: null
 ports_description:

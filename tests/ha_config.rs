@@ -6,6 +6,7 @@ fn tls_configuration_restricts_external_paths_and_omits_credentials_from_diagnos
     assert!(config.contains("location /api/device/"));
     assert!(config.contains("proxy_set_header X-Request-ID $request_id;"));
     assert!(config.contains("location / { return 404; }"));
+    assert!(!config.contains("location = /carrot-web"));
     assert!(
         !config.contains("$http_authorization")
             && !config.contains("$request_body")
@@ -17,5 +18,44 @@ fn tls_configuration_restricts_external_paths_and_omits_credentials_from_diagnos
             ..Options::default()
         };
         assert!(nginx_config(&options).is_err());
+    }
+}
+
+#[test]
+fn portal_redirect_nginx_block_enforces_proxy_ip_and_host() {
+    let options = Options {
+        portal_redirect_proxy_ip: "192.168.1.203".into(),
+        portal_redirect_host: "Home.Prandiel.Dev".into(),
+        ..Options::default()
+    };
+    let config = nginx_config(&options).unwrap();
+    assert!(config.contains("location = /carrot-web {"));
+    assert!(config.contains("if ($remote_addr != \"192.168.1.203\") { return 404; }"));
+    assert!(config.contains("if ($host != \"home.prandiel.dev\") { return 404; }"));
+    assert!(config.contains("proxy_pass http://127.0.0.1:8098;"));
+
+    for bad_ip in ["192.168.1.203;return 200;", "not-an-ip", "192.168.1.0/24"] {
+        let bad = Options {
+            portal_redirect_proxy_ip: bad_ip.into(),
+            portal_redirect_host: "home.prandiel.dev".into(),
+            ..Options::default()
+        };
+        assert!(nginx_config(&bad).is_err(), "expected err for ip {bad_ip}");
+    }
+    for bad_host in [
+        "home.prandiel.dev;return 200;",
+        "-bad.example.com",
+        "bad..example.com",
+        "home.prandiel.dev:8099",
+    ] {
+        let bad = Options {
+            portal_redirect_proxy_ip: "192.168.1.203".into(),
+            portal_redirect_host: bad_host.into(),
+            ..Options::default()
+        };
+        assert!(
+            nginx_config(&bad).is_err(),
+            "expected err for host {bad_host}"
+        );
     }
 }
