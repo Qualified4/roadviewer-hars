@@ -1,3 +1,7 @@
+## 2.2.1
+
+- 진단·크래시 및 설정 스냅샷 목록에 다수 항목이 있을 때 카드가 세로로 찌그러지며 겹치던 레이아웃 버그를 수정했습니다(#88).
+
 ## 2.2.0
 
 - openpilot(CarrotPilot) 4종 RV1 HMAC-SHA256 수신 API를 추가했습니다: 프로세스 크래시(`POST /api/device/diagnostics/crash`), 예외·에러 진단(`POST /api/device/diagnostics/event`), 주행 60초 설정 스냅샷(`POST /api/device/diagnostics/snapshot`), 기기 IP·상태 Heartbeat(`POST /api/device/heartbeat`) — gzip 압축 저장, 중복 방지, 레이트 제한, FIFO/TTL 자동 정리를 지원합니다(#85).

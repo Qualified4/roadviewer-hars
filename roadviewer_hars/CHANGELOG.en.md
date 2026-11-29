@@ -1,3 +1,7 @@
+## 2.2.1
+
+- Fixed a layout bug where diagnostics/crash and settings snapshot list cards shrank and overlapped vertically when many items were present (#88).
+
 ## 2.2.0
 
 - Added openpilot (CarrotPilot) RV1 HMAC-SHA256 ingestion APIs for process crashes (`POST /api/device/diagnostics/crash`), exception/error logs (`POST /api/device/diagnostics/event`), onroad 60s params snapshots (`POST /api/device/diagnostics/snapshot`), and LAN heartbeats (`POST /api/device/heartbeat`) with gzip storage, deduplication, rate limiting, and FIFO/TTL retention (#85).
