@@ -167,7 +167,12 @@ function setPlaybackState(ready,message){
 }
 function playbackError(message){pendingVideoSeek=null;seekPointer=null;videoReadyPending=false;pause();setPlaybackState(false,message);$('status').textContent='재생 불가';$('status').dataset.state='error';showError(message)}
 function showError(message){$('errorText').textContent=message;$('error').hidden=!message;if(message)document.body.classList.remove('replay-loading')}
-$('errorRefresh').onclick=()=>location.reload();
+function reloadPage(){
+ if(typeof globalThis.__rvReloadPage==='function'){globalThis.__rvReloadPage();return}
+ try{if(window.top&&window.top!==window){window.top.location.reload();return}}catch{}
+ window.location.reload();
+}
+$('errorRefresh').onclick=reloadPage;
 // Replay files are stored as gzip. The browser inflates them itself, so no proxy needs to pass Content-Encoding.
 const gzipReplay=typeof DecompressionStream==='function';
 function replayUrl(url){return gzipReplay?url+(url.includes('?')?'&':'?')+'format=gzip':url}
@@ -415,7 +420,8 @@ async function videoError(){
   clearTimeout(storageRetryTimer);storageRetryTimer=setTimeout(()=>{if(v.src===src&&data?.video)selectVideo(videoSource)},Math.min(after,10)*1000);return;
  }
  // The server names the store that failed (Google Drive or the NAS).
- if(status===503)videoFailure(typeof body?.message==='string'&&body.message?body.message:STORAGE_FAILURE,true);
+ if(status===401)videoFailure('Home Assistant 세션이 만료되었습니다. 페이지를 새로고침해 주세요.');
+ else if(status===503)videoFailure(typeof body?.message==='string'&&body.message?body.message:STORAGE_FAILURE,true);
  else videoFailure('브라우저가 영상을 읽지 못했습니다. Home Assistant 연결을 확인하고 새로고침해 주세요.');
 }
 $('videoSource').onchange=()=>{failedVideos.clear();rememberSource($('videoSource').value);selectVideo($('videoSource').value)};
@@ -430,6 +436,7 @@ async function loadData(){const id=location.pathname.split('/').filter(Boolean).
   throw Error(state.error||'로그 변환에 실패했습니다. 목록을 확인하세요.');
  }
  if(!res.ok){
+  if(res.status===401)throw Error('Home Assistant 세션이 만료되었습니다. 페이지를 새로고침해 주세요.');
   const issue=res.status===503?await res.json().catch(()=>null):null;
   throw Error(issue?.message||'로그를 불러오지 못했습니다. 목록을 확인하세요.');
  }

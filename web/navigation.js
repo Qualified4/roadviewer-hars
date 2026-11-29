@@ -1,7 +1,7 @@
 const host=document.getElementById('pageHost'),notice=document.getElementById('navigationStatus'),assets=new URL('./',import.meta.url),version=new URL(import.meta.url).search;
 // With this file's version, like the page modules: imported by its bare name it came from the browser's cache for hours
 // after an update, an older page scope under newer page scripts.
-const {pageScope}=await import(new URL('page-scope.js'+version,assets));
+const {pageScope,reloadHostPage,handleSessionExpired,SESSION_RELOADING_MESSAGE,SESSION_EXPIRED_MESSAGE}=await import(new URL('page-scope.js'+version,assets));
 const base=new URL('../',assets),libraryStyle=document.getElementById('libraryStyle');
 let current=null,libraryPage=null,revision=0,pending=null,entry=null,restoring=null,traversing=false;
 // Both fragments are static. Keep the parsed templates and resolve their links against each destination on mount.
@@ -10,6 +10,12 @@ let libraryRequest;
 async function loadShell(url,kind,signal){
  const request=new URL(url);request.searchParams.set('fragment','1');
  const response=await fetch(request,{signal,cache:'no-store'});
+ if(response.status===401){
+  const state=handleSessionExpired(notice);
+  const error=Error(state==='reloading'?SESSION_RELOADING_MESSAGE:SESSION_EXPIRED_MESSAGE);
+  error.sessionExpired=state;
+  throw error;
+ }
  if(!response.ok)throw Error('화면을 불러오지 못했습니다. 다시 시도해 주세요.');
  const html=new DOMParser().parseFromString(await response.text(),'text/html');
  if(!html.querySelector('main')||!html.body.classList.contains(kind+'-page'))throw Error('예상하지 못한 응답입니다. 연결 상태를 확인해 주세요.');
@@ -121,8 +127,12 @@ async function navigate(to,{replace=false,pop=false}={}){
   if(ticket!==revision||error.name==='AbortError')return;
   busy(false);
   const retryNavigation=destination&&previous?recover(destination):()=>navigate(url,{replace});
+  if(error.sessionExpired==='reloading')return;
   notice.setAttribute('role','alert');notice.textContent=error.message||'화면을 불러오지 못했습니다.';
-  const retry=document.createElement('button');retry.type='button';retry.textContent='다시 시도';retry.onclick=retryNavigation;notice.append(' ',retry);
+  const retry=document.createElement('button');retry.type='button';
+  if(error.sessionExpired==='cooldown'){retry.textContent='새로고침';retry.onclick=()=>reloadHostPage()}
+  else{retry.textContent='다시 시도';retry.onclick=retryNavigation}
+  notice.append(' ',retry);
  }
 }
 document.addEventListener('click',event=>{

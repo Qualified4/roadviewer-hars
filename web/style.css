@@ -444,9 +444,10 @@ details[open]:not(.is-closing)>summary>.icon-more .more-dot{opacity:0}details[op
 @media(prefers-reduced-motion:reduce){.video-hud .steering-status:has(>#steeringBadge:not([hidden]))::before{animation:none}}
 .video-messages{position:absolute;left:12px;right:64px;bottom:12px;z-index:3;display:flex;flex-direction:column;align-items:flex-start;gap:6px;pointer-events:none}
 .video-messages>*{pointer-events:auto;max-width:100%;margin:0;padding:6px 14px;border-radius:999px;font-size:12px;line-height:1.5;color:var(--hud-text)}
-.replay-page #error{display:flex;align-items:center;gap:10px;color:var(--hud-warn);white-space:pre-wrap;border:0}
-#errorRefresh{flex-shrink:0;min-height:30px;padding:4px 12px;border-radius:999px;background:var(--hud-hover);box-shadow:none;color:var(--hud-text);text-shadow:none;font-size:12px}
-.replay-page #warnings{border-radius:18px;max-height:5.4em;overflow:auto;white-space:pre-wrap;color:var(--hud-warn);border:0}
+.replay-page #error{display:flex;align-items:center;gap:10px;background:rgba(28,22,12,.86);color:#FDE68A;white-space:pre-wrap;border:1px solid rgba(245,196,81,.35)}
+#errorRefresh{flex-shrink:0;min-height:30px;padding:4px 12px;border-radius:999px;background:rgba(255,255,255,.14);box-shadow:none;color:#F8FAFC;text-shadow:none;font-size:12px}
+@media(hover:hover) and (pointer:fine){#errorRefresh:enabled:hover{background:rgba(255,255,255,.22)}}
+.replay-page #warnings{border-radius:18px;max-height:5.4em;overflow:auto;white-space:pre-wrap;background:rgba(28,22,12,.86);color:#FDE68A;border:1px solid rgba(245,196,81,.35)}
 #overlayStatus:empty{display:none}
 .video-fullscreen{position:absolute;right:12px;bottom:12px;z-index:3;display:inline-flex;align-items:center;justify-content:center;width:var(--hud-h);height:var(--hud-h);min-height:0;padding:0;border-radius:50%}
 .video-fullscreen .exit,.video-fullscreen.is-active .enter{display:none}.video-fullscreen.is-active .exit{display:block}

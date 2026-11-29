@@ -661,6 +661,7 @@ async function refresh({poll=false}={}){
   const r=await fetch('api/logs',{cache:'no-store',signal:request.signal,headers:cached?.tag?{'If-None-Match':cached.tag}:{}});
   let snapshot=cached;
   if(r.status!==304||!cached){
+   if(r.status===401){const e=Error('Home Assistant 세션이 만료되었습니다. 페이지를 새로고침해 주세요.');e.status=401;throw e}
    if(!r.ok)throw Error(listError);
    const data=await r.json();if(!Array.isArray(data?.logs))throw Error(listError);
    snapshot={tag:r.headers.get('ETag'),data};
@@ -701,7 +702,11 @@ async function refresh({poll=false}={}){
  }catch(e){
   // Back from a long time in the background, the first request can fail before Home Assistant renews the ingress
   // session or the connection wakes up: one failure retries in a second, only a repeated one is shown.
-  if(!request.signal.aborted){if(++listFailures>1){error(e.message);listErrorShown=e.message}else setTimeout(()=>refresh(),1000)}
+  if(!request.signal.aborted){
+   if(e.status===401){error(e.message);listErrorShown=e.message}
+   else if(++listFailures>1){error(e.message);listErrorShown=e.message}
+   else setTimeout(()=>refresh(),1000);
+  }
  }finally{if(revision===listRevision){refreshing=false;$('refresh').classList.remove('is-loading')}}
 }
 async function refreshProgress(){
