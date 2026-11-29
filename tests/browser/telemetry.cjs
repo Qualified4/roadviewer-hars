@@ -44,7 +44,7 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
   assert.match(await page.locator('#eventTrack').getAttribute('aria-label'),/^자동 제어 100% · 운전자 개입 1회$/,'engaged share and debounced takeovers (steering, gas while engaged)');
   assert.equal(await page.locator('#eventTrack .event-engaged').evaluate(e=>e.style.left),'0%');
   await page.locator('#telemetryTab').click();await settle(page);await page.waitForFunction(()=>document.getElementById('graphTime').textContent.includes('s'));assert.equal(reads,1,'the tab reuses the background data');assert(await page.locator('#roadView').isHidden());assert(await page.locator('#video').isVisible());
-  assert.equal(await page.locator('.telemetry-chart').count(),6);
+  assert.equal(await page.locator('.telemetry-chart').count(),7,'speed, lead distance and the other default graphs');
   await page.evaluate(()=>setTime(.11));assert((await page.locator('#telemetrySummary strong').last().textContent()).includes('개입'),'10ms intervention must be visible between model frames');
   await page.evaluate(()=>setTime(.45));assert.equal(await page.locator('#telemetrySummary strong').first().textContent(),'—');
   assert(await page.locator('[data-graph="speed"] canvas').evaluate(c=>{const x=Math.round(48+.45/2*(c.width-56)),d=c.getContext('2d').getImageData(x,8,1,80).data;for(let i=0;i<d.length;i+=4)if(d[i]===87&&d[i+1]===217&&d[i+2]===176)return false;return true}),'invalid samples must leave a gap');
