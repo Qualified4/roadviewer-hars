@@ -1,3 +1,9 @@
+## 2.1.10
+
+- Automatically detect Home Assistant Ingress session expiration (`401`) across SPA requests and reload the host page once (with a 20-second `sessionStorage` cooldown to prevent loops), showing clear guidance and a manual refresh button during cooldown (#83).
+- Changed the replay `#errorRefresh` button to perform a real top/page reload instead of an in-SPA re-navigation so expired Ingress sessions can actually renew (#83).
+- Improved light-mode contrast for the replay `#error`, `#warnings`, and `#errorRefresh` controls over the dark video stage (#83).
+
 ## 2.1.9
 
 - Eliminated the 1px right/top-edge subpixel seam on the collapsed playback minimap so the map sits flush against the video frame boundary across all DPRs and sizes (#81).
