@@ -1,3 +1,10 @@
+## 2.4.0
+
+- Added a `Lead distance` graph to the vehicle info (graphs) tab: lead distance (same value as the driving tab), the dashboard TARGET distance and the target gap (`gapTarget`), computed from replay frames so existing telemetry caches need no rebuild. It is selected by default and turned on once for users with a saved graph selection (#94).
+- The replay overlay now draws CCNC-detected pedestrians, bicycles and motorcycles with per-class box sizes (0.6 × 0.6 m, 1.8 × 0.6 m, 2.2 × 0.8 m; heights 1.35/1.35/1.15× the vehicle box height) and colors (#94).
+- Removed the truck lead-arc recolor, gold seam and light beams; the amber truck box and its size and height are unchanged (#94).
+- The graphs tab now fills the height down to the playback bar, puts the four summary cells and each graph's title and legend on one line, and grows graphs up to 240 px when few are selected (#94).
+
 ## 2.3.1
 
 - Added opt-in HA add-on options `portal_redirect_proxy_ip` and `portal_redirect_host` (disabled by default) to expose a proxy-gated `GET /carrot-web` redirect on the device TLS listener (`:8443` / host `:8099`) (#92).
