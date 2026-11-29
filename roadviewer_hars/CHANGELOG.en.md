@@ -1,3 +1,8 @@
+## 2.4.1
+
+- Graphs tab: on short portrait screens the graph list now ends just above the playback bar (12 px) even when scrolled to the bottom; its height and the page bottom padding are refitted when the playback bar or video size changes. The fixed 320 px minimum height is gone (#96).
+- Moved the graphs tab hints to the end of the list, cut each graph's description to one line (tap to expand), and made the four summary cells and the graph picker row flatter (#96).
+
 ## 2.4.0
 
 - Added a `Lead distance` graph to the vehicle info (graphs) tab: lead distance (same value as the driving tab), the dashboard TARGET distance and the target gap (`gapTarget`), computed from replay frames so existing telemetry caches need no rebuild. It is selected by default and turned on once for users with a saved graph selection (#94).
