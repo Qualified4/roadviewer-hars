@@ -1,3 +1,9 @@
+## 2.3.0
+
+- Extracted Forward Collision Warning (FCW) signals from openpilot `rlog` (`longitudinalPlan.fcw`, `onroadEvents`, `selfdriveState` alert text/status, and `carState.stockFcw`) into replay data (`fcwEvents` and per-frame `fcw`/`fcwAlert`) with full backwards compatibility for existing converted logs (#90).
+- Added RVL-style 4-edge (360°) `#ef4444` ambient warning edges, unified top-center FCW alert banner (`#620e18`, `2px solid #ef4444`), and red tinting for the driving path and lead (`FF`) vehicle overlay (#90).
+- Added `#FF453A` FCW timeline spans/clickable jump markers, conditional timeline legend, and a Driving tab FCW jump summary bar (#90).
+
 ## 2.2.1
 
 - Fixed a layout bug where diagnostics/crash and settings snapshot list cards shrank and overlapped vertically when many items were present (#88).
