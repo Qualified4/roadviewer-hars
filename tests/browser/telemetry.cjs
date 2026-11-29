@@ -159,6 +159,15 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
   await page.reload();await page.waitForFunction(()=>document.getElementById('graphTime').textContent.includes('s'));assert.equal(await page.locator('.telemetry-chart').count(),0);
   await page.locator('#chooseGraphs').click();await page.locator('#graphOptions input[value="speed"]').check();await page.locator('#graphOptions input[value="intervention"]').check();await page.locator('#graphDialogClose').click();
   if(process.env.RV_SCREENSHOTS)await page.screenshot({path:process.env.RV_SCREENSHOTS+'/telemetry-mobile.png',fullPage:true});
+  // The graph list (its how-to line at the end) reaches down to 12 px above the floating transport bar, the page scrolled
+  // to its end too: on a short phone (Fold cover display) the bar folds into one row there and its room must not stay empty.
+  for(const [width,height] of [[390,844],[475,670]]){
+   await page.setViewportSize({width,height});await page.evaluate(()=>scrollTo(0,0));await settle(page);
+   for(let i=0;i<4;i++){await page.mouse.wheel(0,200);await page.waitForTimeout(60)}await page.evaluate(()=>scrollTo(0,1e6));await settle(page);
+   const fit=await page.evaluate(()=>({gap:document.querySelector('.playback').getBoundingClientRect().top-document.getElementById('telemetryGraphs').getBoundingClientRect().bottom,note:document.querySelector('#telemetryGraphs>.telemetry-note:last-child')!==null}));
+   assert(fit.gap>=10&&fit.gap<=14,`graphs end 12 px above the bar at ${width}x${height}, got ${fit.gap}`);assert(fit.note,'the how-to line ends the graph list');
+  }
+  await page.evaluate(()=>scrollTo(0,0));await page.setViewportSize({width:390,height:844});await settle(page);
   // Reset a saved custom order without changing the selected graphs; persist across reloads.
   await page.evaluate(()=>localStorage.setItem('roadviewer-graph-order',JSON.stringify(['intervention','speed'])));
   await page.reload();await page.waitForFunction(()=>document.getElementById('graphTime').textContent.includes('s'));

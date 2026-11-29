@@ -121,6 +121,7 @@
   stopZoom();tab=panes[next]&&!panes[next][0].hidden?next:'road';
   for(const [name,[button,pane]] of Object.entries(panes)){const show=name===tab;pane.hidden=!show;button.setAttribute('aria-selected',String(show));button.tabIndex=show?0:-1}
   if(save)try{localStorage.setItem(tabKey,tab)}catch{}
+  if(tab!=='telemetry'&&page)page.style.paddingBottom='';  // the room fitView set for the graphs
   placeIndicator();measured=false;void load();render();
   window.dispatchEvent(new CustomEvent('rv:analysistab',{detail:tab}));
  }
@@ -190,9 +191,13 @@
    const title=document.createElement('h3');title.textContent=graph.title+(graph.unit?' · '+graph.unit:'');
    const legend=document.createElement('div');legend.className='telemetry-legend';const labels=graph.lines.map((s,i)=>{const label=document.createElement('span');label.style.color=`var(--chart-${i%colors.length+1})`;legend.append(label);return label});
    const plot=document.createElement('div');plot.className='telemetry-plot';const canvas=document.createElement('canvas');canvas.setAttribute('role','img');canvas.setAttribute('aria-label',graph.title+' 시간축 그래프. 클릭해서 재생 위치 이동');
-   const cursor=document.createElement('div');cursor.className='telemetry-cursor';cursor.setAttribute('aria-hidden','true');plot.append(canvas,cursor);const note=document.createElement('p');note.className='telemetry-source-note';note.hidden=true;card.append(title,legend,plot,note);scroll.append(card);cards.set(graph.id,{graph,card,plot,canvas,cursor,labels,note,noteKey:null,cache:''});installSeeking(canvas);cardWatch.observe(card);
+   const cursor=document.createElement('div');cursor.className='telemetry-cursor';cursor.setAttribute('aria-hidden','true');plot.append(canvas,cursor);const note=document.createElement('p');note.className='telemetry-source-note';note.hidden=true;
+   // One line under the chart; a tap shows the rest.
+   note.onclick=()=>{note.classList.toggle('expanded')};card.append(title,legend,plot,note);scroll.append(card);cards.set(graph.id,{graph,card,plot,canvas,cursor,labels,note,noteKey:null,cache:''});installSeeking(canvas);cardWatch.observe(card);
   }
   if(!selected.size){const empty=document.createElement('p');empty.textContent='선택된 그래프가 없습니다. 그래프 선택에서 항목을 켜 주세요.';scroll.append(empty)}
+  // How to use the charts goes after the last one, so it takes no room from them.
+  else scroll.append(footNote);
   update();
  }
  function draw(card,range,width){
@@ -249,7 +254,7 @@
    if(card.noteKey!==loadedKey){
     const missing=[],zero=[];
     for(const source of card.graph.lines){const samples=series(source).values.filter(valid);if(!samples.length)missing.push(source.label);else if(card.graph.checkZero&&samples.every(value=>value===0))zero.push(source.label)}
-    card.note.textContent=[card.graph.note,missing.length?missing.join('·')+': 이 로그에 유효한 기록 없음':null,zero.length?zero.join('·')+': 기록값이 모두 0입니다. 실제 0인지 미기록 기본값인지 구분할 수 없습니다.':null].filter(Boolean).join(' ');card.note.hidden=!card.note.textContent;card.noteKey=loadedKey;measured=false;
+    card.note.textContent=[card.graph.note,missing.length?missing.join('·')+': 이 로그에 유효한 기록 없음':null,zero.length?zero.join('·')+': 기록값이 모두 0입니다. 실제 0인지 미기록 기본값인지 구분할 수 없습니다.':null].filter(Boolean).join(' ');card.note.hidden=!card.note.textContent;card.note.title=card.note.textContent;card.noteKey=loadedKey;measured=false;
    }
    if(!card.inView)continue;
    const width=card.width,cache=[width,devicePixelRatio,range[0],range[1]].join(':');if(cache!==card.cache){draw(card,range,width);card.cache=cache}
@@ -261,25 +266,46 @@
  }
  const put=(element,text)=>{if(element.textContent!==text)element.textContent=text};
  let measured=false,remeasureFrame=0,plotHeight=110;
- // The tab fills the room the replay page leaves it, down to the floating playback bar (never under it): beside the
- // video from where the panel starts, below it from under the sticky video and the tabs. The page itself does not
- // scroll for it, so the video keeps its full size (scrolling the page shrinks it in the stacked layout).
- // Charts then share that height: taller when few are chosen, never shorter than 110 px (more scroll instead).
+ const footNote=view.querySelector('.telemetry-note'),page=view.closest('main');
+ // The tab fills the room the replay page leaves it, down to the floating playback bar (never under it). Beside the
+ // video it starts where the panel starts. Stacked under the video it starts under the tabs, and when that leaves too
+ // little room for a chart (short phones) it is sized for the page scrolled to its end instead: the video collapsed to
+ // its sticky size (as scrolling always does there) and the tabs still in view. Either way the page then ends exactly
+ // where the bar needs it, so the end of the page is where the view meets the bar: the room the page keeps below its
+ // content for the full transport bar would otherwise stay empty once the bar folds into one row.
+ // Charts then share the list's height: taller when few are chosen, never shorter than 110 px (more scroll instead).
+ const MIN_GRAPHS=150;
  function fitView(){
   const stage=document.querySelector('.replay-page .camera-panel'),bar=document.querySelector('.replay-page .playback');
-  if(stage&&!view.hidden){
+  if(stage&&page&&!view.hidden){
+   watchRoom(stage,bar);
    const s=stage.getBoundingClientRect(),r=view.getBoundingClientRect(),tabs=r.top-view.parentElement.getBoundingClientRect().top;
    const floor=(bar&&getComputedStyle(bar).position==='fixed'?bar.getBoundingClientRect().top:innerHeight)-12;
-   const top=r.left>=s.right-1?r.top+scrollY:(getComputedStyle(stage).position==='sticky'?s.bottom:0)+tabs;
-   const height=Math.max(320,Math.floor(floor-top))+'px';
-   if(view.style.height!==height)view.style.height=height;
-  }
+   const top=r.top+scrollY,chrome=view.offsetHeight-scroll.offsetHeight,sticky=r.left<s.right-1&&getComputedStyle(stage).position==='sticky';
+   let height=floor-top;
+   // The one-row transport bar only shows on a page scrolled this way, so it keeps the layout it was folded in.
+   if(sticky&&(height-chrome<MIN_GRAPHS||document.body.classList.contains('transport-mini')))height=floor-(parseFloat(getComputedStyle(stage).top)+stage.offsetHeight+tabs);
+   height=Math.max(chrome+MIN_GRAPHS,Math.floor(height));
+   if(view.style.height!==height+'px')view.style.height=height+'px';
+   // What follows the view down to the end of the page, without the room this sets.
+   const padding=parseFloat(getComputedStyle(page).paddingBottom)||0,after=page.getBoundingClientRect().bottom-padding-view.getBoundingClientRect().bottom;
+   const room=Math.max(0,Math.round(innerHeight-floor-after))+'px';
+   if(page.style.paddingBottom!==room)page.style.paddingBottom=room;
+  }else if(page?.style.paddingBottom)page.style.paddingBottom='';
   const list=[...cards.values()];if(!list.length)return;
-  const chrome=list.reduce((sum,card)=>sum+card.card.offsetHeight-card.plot.offsetHeight,0);
+  const chrome=list.reduce((sum,card)=>sum+card.card.offsetHeight-card.plot.offsetHeight,0)+(footNote.parentElement===scroll?footNote.offsetHeight:0);
   const next=Math.max(110,Math.min(240,Math.floor((scroll.clientHeight-chrome)/list.length)));
   if(next!==plotHeight){plotHeight=next;scroll.style.setProperty('--plot-height',next+'px');for(const card of list)card.cache=''}
  }
  window.addEventListener('resize',()=>{measured=false;update()},{passive:true});
+ // The transport bar folding into one row, the video's full size and the app bar folding away change the room.
+ // Watched from the first fit: opened from the list, this script runs before the replay page is in the document.
+ let watching=false;
+ function watchRoom(stage,bar){
+  if(watching)return;watching=true;
+  const refit=()=>{if(!measured||tab!=='telemetry')return;measured=false;update()},watch=new ResizeObserver(refit);watch.observe(stage);if(bar)watch.observe(bar);
+  new MutationObserver(refit).observe(document.body,{attributes:true,attributeFilter:['class']});
+ }
  // A card that changes height (its legend wraps, a note appears) moves the ones below it: measured again next frame.
  const cardWatch=new ResizeObserver(()=>{measured=false;if(!remeasureFrame)remeasureFrame=requestAnimationFrame(()=>{remeasureFrame=0;update()})});
  function zoom(factor){

@@ -116,7 +116,7 @@ i.model-path{background:var(--map-path)}
 #telemetryStatus{margin:0;padding:0 12px 8px;font-size:12px;color:var(--muted)}
 #telemetryStatus:empty{display:none}
 #retryTelemetry{margin:0 12px 8px;align-self:flex-start}
-#telemetryGraphs{flex:1;min-height:0;overflow:auto;overscroll-behavior-y:contain;scrollbar-gutter:stable;padding:0 12px}
+#telemetryGraphs{flex:1;min-height:0;overflow:auto;overscroll-behavior-y:contain;scroll-snap-type:y proximity;scrollbar-gutter:stable;padding:0 12px}
 .telemetry-chart{padding:10px 0;border-top:1px solid var(--line)}
 .telemetry-chart h3{margin:0 0 5px;font-size:12px;font-weight:500}
 .telemetry-legend{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:10px;min-height:16px;margin-bottom:4px}
@@ -124,7 +124,7 @@ i.model-path{background:var(--map-path)}
 .telemetry-plot{position:relative;height:var(--plot-height,110px)}
 .telemetry-plot canvas{height:var(--plot-height,110px);width:100%;touch-action:pan-y;cursor:crosshair}
 .telemetry-cursor{position:absolute;top:8px;left:0;bottom:22px;width:1px;background:var(--accent);pointer-events:none}
-.telemetry-note{flex:none;margin:0;padding:8px 12px;border-top:1px solid var(--line);font-size:10px;color:var(--muted)}
+.telemetry-note{flex:none;margin:0;padding:8px 0 12px;border-top:1px solid var(--line);font-size:10px;color:var(--muted)}
 #graphOptions{margin:14px 0 0;padding:0;border:0;display:grid;gap:4px}
 #graphOptions legend{font-size:12px;color:var(--muted);margin-bottom:8px}
 #graphOptions label{display:flex;align-items:center;gap:10px;min-height:42px;padding:6px 8px;border-radius:7px;cursor:pointer}
@@ -144,7 +144,7 @@ i.model-path{background:var(--map-path)}
 .graph-sorting{overflow-anchor:none}
 #graphOrderStatus{margin-top:10px}
 
-.telemetry-source-note{margin:6px 0 0;font-size:10px;line-height:1.5;color:var(--muted)}
+.telemetry-source-note{margin:6px 0 0;font-size:10px;line-height:1.5;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}.telemetry-source-note.expanded{white-space:normal}
 
 .graph-dialog-actions{display:flex;gap:6px;flex-shrink:0}
 
@@ -589,14 +589,14 @@ button.time-toggle:active{background:var(--hover)}
 .radar-values>.table-scroll:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
 .replay-page #roadView>.road-footer{padding:12px 16px 16px;font-size:11px;border-top:1px solid var(--line)}
 /* One slim row of current values: the room goes to the charts below. */
-.replay-page .telemetry-summary{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:12px 16px 8px}
-.replay-page .telemetry-summary div{padding:6px 8px;border:0;border-radius:10px;background:var(--well);box-shadow:none}
+.replay-page .telemetry-summary{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:8px 16px 4px}
+.replay-page .telemetry-summary div{padding:3px 8px;line-height:1.3;border:0;border-radius:10px;background:var(--well);box-shadow:none}
 .replay-page .telemetry-summary span{font-size:10px}
 .replay-page .telemetry-summary strong{display:block;font-size:13px;font-weight:400;overflow:hidden;text-overflow:ellipsis}
-.replay-page .telemetry-toolbar{padding:0 16px 8px}
+.replay-page .telemetry-toolbar{padding:0 16px 2px}
 .replay-page .telemetry-toolbar .icon-button{width:32px;height:36px;background:transparent;box-shadow:none;color:var(--muted);font-size:16px}
 .replay-page #telemetryGraphs{padding:0 16px}
-.replay-page .telemetry-note{padding:8px 16px 12px}
+.replay-page .telemetry-note{padding:8px 0 12px}
 /* Bookmarks tab: the editor and the list, inline. */
 .bookmark-view{padding:12px 16px 16px}
 .bookmark-help{margin:0 0 12px;font-size:12px;color:var(--muted)}
@@ -761,7 +761,7 @@ select,.rv-choice-trigger{font-weight:500}
 .replay-page .telemetry-toolbar button{background:transparent;box-shadow:none;border:0;padding-inline:6px;color:var(--muted)}
 #graphTime{margin-left:auto;font-size:10px;white-space:nowrap}
 /* Title and legend share one line so the plot gets the height. */
-.telemetry-chart{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:12px;padding:10px 0;border-top-color:var(--line)}
+.telemetry-chart{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:12px;padding:8px 0 6px;border-top-color:var(--line);scroll-snap-align:start}
 .telemetry-chart h3{margin:0 0 4px}.telemetry-chart .telemetry-legend{margin:0 0 4px}
 .telemetry-chart>.telemetry-plot,.telemetry-chart>.telemetry-source-note{flex:1 0 100%}
 .bookmark-view input,.bookmark-view textarea{border:1px solid var(--control-line);box-shadow:none}
