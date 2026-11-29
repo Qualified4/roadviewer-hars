@@ -603,6 +603,7 @@ async fn asset(
                 "choices",
                 "bulk",
                 "storage-devices",
+                "diagnostics",
                 "log-transfer",
                 "maps",
             ]

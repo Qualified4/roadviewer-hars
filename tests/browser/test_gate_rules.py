@@ -88,7 +88,7 @@ class Verdict(unittest.TestCase):
     def test_whole_manifest_passes(self):
         g = self.gate(full())
         self.assertTrue(g["ok"], g["reasons"])
-        self.assertEqual(g["counts"], {"pass": 50, "fail": 0})
+        self.assertEqual(g["counts"], {"pass": 51, "fail": 0})
 
     def test_missing_duplicate_unlisted_or_empty_run_fails(self):
         rows = full()

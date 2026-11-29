@@ -499,11 +499,79 @@ archiveForm.onsubmit=async e=>{
  }finally{editorSaving=false;$('storageEditorFields').disabled=false;updateEditor()}
 };
 
+let devicePollTimer=null;
+function relativeTimeText(epochSec){
+ if(!Number.isFinite(epochSec)||epochSec<=0)return '없음';
+ const diff=Math.max(0,Math.floor(Date.now()/1000-epochSec));
+ if(diff<60)return `${diff}초 전`;
+ if(diff<3600)return `${Math.floor(diff/60)}분 전`;
+ if(diff<86400)return `${Math.floor(diff/3600)}시간 전`;
+ return `${Math.floor(diff/86400)}일 전`;
+}
+function syncDevicePolling(){
+ const shouldPoll=!deviceDetails.hidden&&!document.hidden&&(window.rvDeviceView?.()??'list')==='list';
+ if(shouldPoll&&!devicePollTimer){
+  devicePollTimer=setInterval(()=>{if(!deviceDetails.hidden&&!document.hidden&&(window.rvDeviceView?.()??'list')==='list')void loadDevices().catch(()=>{})},15000);
+ }else if(!shouldPoll&&devicePollTimer){
+  clearInterval(devicePollTimer);devicePollTimer=null;
+ }
+}
 async function loadDevices(){
  const data=await api('api/settings/devices');$('deviceStatus').textContent=data.configuration_error||(data.enabled?`HTTPS 장치 API가 켜져 있습니다.${data.host_port?' · 호스트 포트 '+data.host_port:''}`:'외부 API가 꺼져 있습니다. 위에서 외부 연결을 켜고 포트를 저장한 뒤 재시작하세요.');$('pairOpen').disabled=!data.enabled;
- $('deviceList').replaceChildren(...data.devices.map(d=>{
-  const row=document.createElement('div');row.className='device-row';const info=document.createElement('div'),name=document.createElement('strong'),meta=document.createElement('p'),button=document.createElement('button');name.textContent=d.name||d.device_id;
-  meta.textContent=`${d.revoked?'연결 해제됨':'활성'} · ${d.dongle_id||d.device_id} · 등록 ${new Date(d.registered_at*1000).toLocaleString()} · 마지막 인증 ${d.last_seen?new Date(d.last_seen*1000).toLocaleString():'없음'}`;
+ window.rvLastDevices=Array.isArray(data.devices)?data.devices:[];
+ $('deviceList').replaceChildren(...window.rvLastDevices.map(d=>{
+  const row=document.createElement('div');row.className='device-row';
+  const info=document.createElement('div');info.className='device-info';
+  const head=document.createElement('div');head.className='device-row-head';
+  const online=!d.revoked&&d.online===true;
+  const hb=d.heartbeat&&typeof d.heartbeat==='object'?d.heartbeat:null;
+  const dot=document.createElement('span');dot.className='device-status-dot'+(online?' is-online':'');dot.setAttribute('aria-hidden','true');
+  const name=document.createElement('strong');name.textContent=d.name||d.device_id;
+  const stateLabel=document.createElement('span');stateLabel.className='device-state-label'+(online?' is-online':'');stateLabel.textContent=d.revoked?'연결 해제됨':online?'온라인':'오프라인';
+  head.append(dot,name,stateLabel);
+  if(online&&hb?.is_onroad){
+   const driving=document.createElement('span');driving.className='device-driving-pill';driving.textContent='주행 중';
+   head.append(driving);
+  }
+  const meta=document.createElement('p');meta.className='device-meta';
+  const parts=[];
+  if(hb){
+   const ver=[hb.branch,hb.commit?hb.commit.slice(0,7):''].filter(Boolean).join(' @ ');
+   if(ver)parts.push(ver);
+   if(hb.car_name)parts.push(hb.car_name);
+   if(hb.local_ip)parts.push(`${hb.local_ip}:${hb.port||7000}`);
+   const seenAt=hb.received_at||d.last_seen;
+   if(seenAt){
+    parts.push(`마지막 접속 ${relativeTimeText(seenAt)}`);
+    meta.title=`마지막 접속: ${new Date(seenAt*1000).toLocaleString()}`;
+   }
+  }else{
+   parts.push(d.dongle_id||d.device_id);
+   if(d.registered_at)parts.push(`등록 ${new Date(d.registered_at*1000).toLocaleString()}`);
+   parts.push(`마지막 인증 ${d.last_seen?new Date(d.last_seen*1000).toLocaleString():'없음'}`);
+  }
+  meta.textContent=parts.join(' · ');
+  info.append(head,meta);
+
+  const actions=document.createElement('div');actions.className='device-row-actions';
+  if(!d.revoked){
+   if(d.carrot_web_available){
+    const link=document.createElement('a');
+    link.className='device-carrot-web primary';
+    link.href=`api/devices/${encodeURIComponent(d.device_id)}/carrot-web`;
+    link.target='_blank';
+    link.rel='noopener noreferrer';
+    link.textContent='Carrot Web 열기';
+    actions.append(link);
+   }else{
+    const btn=document.createElement('button');
+    btn.type='button';btn.className='device-carrot-web';btn.disabled=true;
+    btn.title='기기에서 로컬 IP를 아직 수신하지 못했습니다.';
+    btn.textContent='Carrot Web 열기';
+    actions.append(btn);
+   }
+  }
+  const button=document.createElement('button');
   button.textContent=d.revoked?'목록 제거':'연결 해제';button.type='button';
   button.onclick=async()=>{
    const message=d.revoked?`${d.name||d.device_id} 장치를 목록에서 제거할까요? 업로드한 로그와 영상은 유지됩니다.`:`${d.name||d.device_id} 장치의 인증을 해제할까요? 진행 중인 업로드도 더 이상 이어갈 수 없습니다.`;
@@ -511,10 +579,14 @@ async function loadDevices(){
    try{await settingsRequest(`api/settings/devices/${d.device_id}${d.revoked?'':'/revoke'}`,null,d.revoked?'DELETE':'POST');await loadDevices()}
    catch(e){$('deviceStatus').textContent=e.message;button.disabled=false}
   };
-  info.append(name,meta);row.append(info,button);return row;
+  actions.append(button);
+  row.append(info,actions);return row;
  }));
 }
-deviceDetails.addEventListener('toggle',()=>{if(!deviceDetails.hidden){loadNetwork();loadDevices().catch(e=>$('deviceStatus').textContent=e.message)}});
+window.rvSyncDevicePolling=syncDevicePolling;
+document.addEventListener('visibilitychange',syncDevicePolling);
+deviceDetails.addEventListener('toggle',()=>{if(!deviceDetails.hidden){loadNetwork();loadDevices().catch(e=>$('deviceStatus').textContent=e.message);syncDevicePolling()}
+if(typeof onPageDispose==='function')onPageDispose(()=>{if(devicePollTimer){clearInterval(devicePollTimer);devicePollTimer=null}});syncDevicePolling()});
 function renderPairing(p){
  const remaining=Math.max(0,Math.ceil((p.expires_at||0)-Date.now()/1000));
  const waiting=p.status==='waiting'&&remaining>0,paired=p.status==='paired';
@@ -631,5 +703,6 @@ $('deviceNetworkRestart').onclick=async()=>{
 };
 // The tab shown at load (a #storage or #devices link, or the last tab) loads like a freshly opened panel.
 if(!storageDetails.hidden)void loadStorageEditor();
-if(!deviceDetails.hidden){loadNetwork();loadDevices().catch(e=>$('deviceStatus').textContent=e.message)}
+if(!deviceDetails.hidden){loadNetwork();loadDevices().catch(e=>$('deviceStatus').textContent=e.message);syncDevicePolling()}
+if(typeof onPageDispose==='function')onPageDispose(()=>{if(devicePollTimer){clearInterval(devicePollTimer);devicePollTimer=null}});
 void refreshHeaderStorage();

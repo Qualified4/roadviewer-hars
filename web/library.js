@@ -118,7 +118,11 @@ $('clearSelection').onclick=()=>{if(busy)return;selected=[];pickerIds.forEach(id
 // In-page tabs (not page navigation): an upload keeps running while another tab is shown.
 const LIBRARY_TABS=['logs','upload','storage','devices','settings'],tabButtons=[...document.querySelectorAll('.lib-tab')];
 let libraryTab=null;
-const linkedTab=hash=>hash==='#map'||hash==='#drive-map'?'logs':hash.slice(1);
+const linkedTab=hash=>{
+ if(hash==='#map'||hash==='#drive-map')return 'logs';
+ if(hash==='#devices'||hash.startsWith('#devices/')||hash==='#diagnostics'||hash==='#snapshots')return 'devices';
+ return hash.slice(1);
+};
 function selectTab(tab,{focus=false,hash=true}={}){
  if(!LIBRARY_TABS.includes(tab))tab='logs';
  const changed=libraryTab!==null&&libraryTab!==tab;libraryTab=tab;
@@ -129,7 +133,8 @@ function selectTab(tab,{focus=false,hash=true}={}){
   if(panel.hidden===on){panel.hidden=!on;panel.dispatchEvent(new Event('toggle'))}
  }
  try{sessionStorage.setItem('roadviewer-library-tab',tab)}catch{}
- const fragment=tab==='logs'&&window.rvMaps?.mode?.()==='map'?'#map':'#'+tab;
+ const subDevice=tab==='devices'?window.rvDeviceView?.():null;
+ const fragment=tab==='logs'&&window.rvMaps?.mode?.()==='map'?'#map':subDevice&&subDevice!=='list'?`#devices/${subDevice}`:'#'+tab;
  if(hash&&window.location.hash!==fragment){const url=new URL(window.location.href);url.hash=fragment;history.replaceState(history.state,'',url)}
  if(focus)$('tab-'+tab).focus();
  if(changed&&scrollY>0)scrollTo(0,0);
@@ -142,7 +147,9 @@ for(const button of tabButtons)button.onclick=()=>selectTab(button.dataset.tab);
 document.addEventListener('click',e=>{const target=e.target.closest?.('[data-goto-tab]');if(target)selectTab(target.dataset.gotoTab)});
 function readLinkedTab(){
  if(window.location.pathname!==location.pathname)return;
- const tab=linkedTab(window.location.hash);if(LIBRARY_TABS.includes(tab)&&tab!==libraryTab)selectTab(tab,{hash:false});
+ const tab=linkedTab(window.location.hash);
+ if(LIBRARY_TABS.includes(tab)&&tab!==libraryTab)selectTab(tab,{hash:false});
+ if(tab==='devices')window.rvSyncDeviceHash?.();
 }
 window.addEventListener('hashchange',readLinkedTab);
 {
