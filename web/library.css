@@ -1160,8 +1160,8 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
 .diag-btn.danger{color:var(--danger-text);border-color:color-mix(in srgb,var(--danger) 35%,transparent);background:var(--danger-soft)}
 
 .diag-layout{display:grid;grid-template-columns:minmax(260px,340px) minmax(0,1fr);gap:16px;align-items:start}
-.diag-list{display:flex;flex-direction:column;gap:6px;max-height:620px;overflow-y:auto;padding-right:2px}
-.diag-item{display:flex;flex-direction:column;gap:5px;width:100%;text-align:left;white-space:normal;padding:11px 12px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--text);cursor:pointer;transition:background .15s,border-color .15s}
+.diag-list{display:flex;flex-direction:column;gap:6px;min-height:0;max-height:620px;overflow-y:auto;overscroll-behavior:contain;padding:2px 4px 2px 2px}
+.diag-item{display:flex;flex-direction:column;align-items:stretch;flex:none;gap:5px;width:100%;height:auto;text-align:left;white-space:normal;padding:11px 12px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--text);cursor:pointer;transition:background .15s,border-color .15s}
 .diag-item:hover{background:var(--hover)}
 .diag-item.is-selected{border-color:var(--accent-line);background:var(--accent-soft)}
 .diag-item-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
