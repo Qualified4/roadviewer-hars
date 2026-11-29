@@ -9,6 +9,7 @@
  const fallback=(primary,secondary)=>({...primary,fallback:secondary});
  const graphs=[
   {id:'speed',title:'속도',unit:'km/h',lines:[cs('speed','실제'),cs('clusterSpeed','계기판'),cs('cruiseSpeed','크루즈')]},
+  {id:'leadDistance',title:'앞차 거리',unit:'m',note:'앞차: 주행 상황 탭의 앞차 거리(레이더 또는 비전). TARGET: 영상의 계기판 앞차 거리. 목표 차간: 계획된 차간 거리.',lines:[line('lead','distance','앞차'),line('lead','target','TARGET'),line('lead','gap','목표 차간')]},
   {id:'acceleration',title:'가속도',unit:'m/s²',note:'요청은 자동 가감속 명령, 출력은 차량 제어기가 기록한 최종 명령입니다. 실제 차량 가속도와 구분합니다.',lines:[cs('acceleration','실제'),cc('targetAcceleration','요청'),out('outputAcceleration','출력 기록')]},
   {id:'accelPlan',title:'자동 목표 가속도',unit:'m/s²',lines:[cc('plannedAcceleration','제어 목표'),cc('targetAcceleration','요청 명령')]},
   {id:'jerk',title:'자동 가감속 저크',unit:'m/s³',lines:[cc('jerk','요청')]},
@@ -34,9 +35,14 @@
   {id:'cruiseState',title:'크루즈 상태',binary:true,note:'차량의 크루즈 상태입니다. 순정 ACC 작동과 openpilot 자동 가감속 활성 여부는 다를 수 있습니다.',lines:[cs('cruiseEnabled','작동'),cs('cruiseAvailable','사용 가능'),cc('longActive','자동 가감속')]},
  ];
  const defaultGraphs=[...graphs];
- const key='roadviewer-vehicle-graphs',tabKey='roadviewer-analysis-tab',orderKey='roadviewer-graph-order';
- let selected=new Set(['speed','acceleration','pedals','angle','intervention','control']),tab='road';
- try{const saved=JSON.parse(localStorage.getItem(key));if(Array.isArray(saved))selected=new Set(saved.filter(id=>graphs.some(g=>g.id===id)));const savedTab=localStorage.getItem(tabKey);if(['road','map','lanes','telemetry','bookmarks'].includes(savedTab))tab=savedTab}catch{}
+ const key='roadviewer-vehicle-graphs',tabKey='roadviewer-analysis-tab',orderKey='roadviewer-graph-order',addedKey='roadviewer-graphs-added';
+ const ADDED_GRAPHS=['leadDistance'];
+ let selected=new Set(['speed','leadDistance','acceleration','pedals','angle','intervention','control']),tab='road';
+ try{const saved=JSON.parse(localStorage.getItem(key));if(Array.isArray(saved)){selected=new Set(saved.filter(id=>graphs.some(g=>g.id===id)));
+  // A graph added after the selection was saved is turned on once, so it shows up without a trip to 그래프 선택.
+  const offered=JSON.parse(localStorage.getItem(addedKey)||'[]'),fresh=ADDED_GRAPHS.filter(id=>!offered.includes(id));
+  if(fresh.length){fresh.forEach(id=>selected.add(id));localStorage.setItem(key,JSON.stringify([...selected]));localStorage.setItem(addedKey,JSON.stringify(ADDED_GRAPHS))}}
+  else localStorage.setItem(addedKey,JSON.stringify(ADDED_GRAPHS));const savedTab=localStorage.getItem(tabKey);if(['road','map','lanes','telemetry','bookmarks'].includes(savedTab))tab=savedTab}catch{}
  try{const saved=JSON.parse(localStorage.getItem(orderKey));if(Array.isArray(saved)){const order=[...new Set(saved.filter(id=>graphs.some(g=>g.id===id))),...graphs.map(g=>g.id).filter(id=>!saved.includes(id))];graphs.sort((a,b)=>order.indexOf(a.id)-order.indexOf(b.id))}}catch{}
  const roadTab=$('roadTab'),telemetryTab=$('telemetryTab'),view=$('telemetryView'),scroll=$('telemetryGraphs'),status=$('telemetryStatus');
  let payload=null,loadedKey=null,loadingKey=null,failedKey=null,requestId=0,span=null,start=0,gesture=null;
@@ -58,6 +64,12 @@
     const target=frame.valid?frame.ccncTargets?.find(target=>target.slot===slot):null;
     return Number.isFinite(target?.displayY)?Math.round(target.displayY*(slot==='LF'?-1:1)*10)/10:null;
    })};
+  }
+  if(source.topic==='lead'){
+   // From the replay frames, like the road panel: no telemetry topic records these.
+   const road=frame=>[1,3].includes(frame.ccncRoad?.target)&&frame.ccncRoad.distance>0&&frame.ccncRoad.distance<204.6?frame.ccncRoad.distance:null;
+   const pick={distance:frame=>frame.selected?.x,target:road,gap:frame=>frame.gapTarget>0?frame.gapTarget:null}[source.key],frames=data?.frames||[];
+   result={times:frames.map(frame=>frame.t),values:frames.map(frame=>{const value=frame.valid?pick(frame):null;return Number.isFinite(value)?Math.round(value*10)/10:null})};
   }
   if(source.fallback&&!result.values.some(valid))result=series(source.fallback);
   if(payload)seriesCache.set(cacheKey,result);return result;
@@ -178,15 +190,15 @@
    const title=document.createElement('h3');title.textContent=graph.title+(graph.unit?' · '+graph.unit:'');
    const legend=document.createElement('div');legend.className='telemetry-legend';const labels=graph.lines.map((s,i)=>{const label=document.createElement('span');label.style.color=`var(--chart-${i%colors.length+1})`;legend.append(label);return label});
    const plot=document.createElement('div');plot.className='telemetry-plot';const canvas=document.createElement('canvas');canvas.setAttribute('role','img');canvas.setAttribute('aria-label',graph.title+' 시간축 그래프. 클릭해서 재생 위치 이동');
-   const cursor=document.createElement('div');cursor.className='telemetry-cursor';cursor.setAttribute('aria-hidden','true');plot.append(canvas,cursor);const note=document.createElement('p');note.className='telemetry-source-note';note.hidden=true;card.append(title,legend,plot,note);scroll.append(card);cards.set(graph.id,{graph,card,canvas,cursor,labels,note,noteKey:null,cache:''});installSeeking(canvas);cardWatch.observe(card);
+   const cursor=document.createElement('div');cursor.className='telemetry-cursor';cursor.setAttribute('aria-hidden','true');plot.append(canvas,cursor);const note=document.createElement('p');note.className='telemetry-source-note';note.hidden=true;card.append(title,legend,plot,note);scroll.append(card);cards.set(graph.id,{graph,card,plot,canvas,cursor,labels,note,noteKey:null,cache:''});installSeeking(canvas);cardWatch.observe(card);
   }
   if(!selected.size){const empty=document.createElement('p');empty.textContent='선택된 그래프가 없습니다. 그래프 선택에서 항목을 켜 주세요.';scroll.append(empty)}
   update();
  }
  function draw(card,range,width){
-  const {canvas,graph}=card,h=110,dpr=devicePixelRatio||1;canvas.width=Math.round(width*dpr);canvas.height=Math.round(h*dpr);
+  const {canvas,graph}=card,h=plotHeight,dpr=devicePixelRatio||1;canvas.width=Math.round(width*dpr);canvas.height=Math.round(h*dpr);
   const c=canvas.getContext('2d');c.setTransform(dpr,0,0,dpr,0,0);c.clearRect(0,0,width,h);
-  const left=48,right=Math.max(left+1,width-8),top=8,bottom=88,X=time=>left+(time-range[0])/(range[1]-range[0])*(right-left);
+  const left=48,right=Math.max(left+1,width-8),top=8,bottom=h-22,X=time=>left+(time-range[0])/(range[1]-range[0])*(right-left);
   const sets=graph.lines.map(s=>{const row=series(s);return {...row,begin:Math.max(0,lowerBound(row.times,range[0])-1),end:Math.min(row.times.length,lowerBound(row.times,range[1])+1)}});
   let low=0,high=0,hasData=false;
   const gap=payload?.maxGap||.15;
@@ -194,7 +206,7 @@
   if(graph.bounds)[low,high]=graph.bounds;else{const pad=Math.max((high-low)*.08,graph.precision?10**(-graph.precision):.1);low-=pad;high+=pad}
   const Y=value=>bottom-(value-low)/(high-low)*(bottom-top);
   c.font='10px "Pretendard Variable", system-ui';c.lineWidth=1;c.strokeStyle=ink.grid;c.fillStyle=ink.text;
-  for(let i=0;i<=4;i++){const x=left+(right-left)*i/4;c.beginPath();c.moveTo(x,top);c.lineTo(x,bottom);c.stroke();c.textAlign=i===0?'left':i===4?'right':'center';c.fillText((range[0]+(range[1]-range[0])*i/4).toFixed(1)+'s',x,104)}
+  for(let i=0;i<=4;i++){const x=left+(right-left)*i/4;c.beginPath();c.moveTo(x,top);c.lineTo(x,bottom);c.stroke();c.textAlign=i===0?'left':i===4?'right':'center';c.fillText((range[0]+(range[1]-range[0])*i/4).toFixed(1)+'s',x,h-6)}
   if(!graph.binary)for(let i=0;i<=2;i++){const value=low+(high-low)*i/2,y=Y(value);c.beginPath();c.moveTo(left,y);c.lineTo(right,y);c.stroke();c.textAlign='right';c.fillText(graph.precision?value.toFixed(graph.precision):Math.abs(value)>=100?value.toFixed(0):value.toFixed(1),left-5,y+3)}
   c.save();c.beginPath();c.rect(left,top,right-left,bottom-top);c.clip();
   sets.forEach((s,j)=>{
@@ -208,7 +220,7 @@
     for(let i=s.begin;i<s.end;i++){const value=s.values[i],time=s.times[i];if(!Number.isFinite(value)){connected=false;previous=null;continue}const x=X(time),y=Y(value);if(connected&&time-previous<=gap)c.lineTo(x,y);else{c.moveTo(x,y);c.fillRect(x-.8,y-.8,1.6,1.6)}connected=true;previous=time}c.stroke();
    }
   });c.restore();
-  if(!hasData){c.fillStyle=ink.text;c.textAlign='center';c.fillText('이 구간에 기록된 값 없음',(left+right)/2,48)}
+  if(!hasData){c.fillStyle=ink.text;c.textAlign='center';c.fillText('이 구간에 기록된 값 없음',(left+right)/2,(top+bottom)/2+3)}
  }
  function update(){
   if(data&&loadedKey!==(data.key||location.pathname)&&(tab==='telemetry'||!loading)){void load();if(tab==='telemetry')return}
@@ -229,7 +241,7 @@
   put($('graphTime'),clock(t)+' · '+range[0].toFixed(1)+'–'+range[1].toFixed(1)+'s');
   // The cards' widths and which of them are in view are measured after a resize or a scroll, not on every frame.
   if(!measured){
-   measured=true;const bounds=scroll.getBoundingClientRect();
+   measured=true;fitView();const bounds=scroll.getBoundingClientRect();
    for(const card of cards.values()){const r=card.canvas.getBoundingClientRect();card.width=r.width;card.inView=!(r.bottom<bounds.top||r.top>bounds.bottom||r.width<1)}
   }
   for(const card of cards.values()){
@@ -248,7 +260,26 @@
   put(status,preview.length?'시작 데이터 미리보기 · '+Math.min(...preview).toFixed(3)+(preview.length>1?'–'+Math.max(...preview).toFixed(3):'')+'초의 첫 유효값':'');
  }
  const put=(element,text)=>{if(element.textContent!==text)element.textContent=text};
- let measured=false,remeasureFrame=0;
+ let measured=false,remeasureFrame=0,plotHeight=110;
+ // The tab fills the room the replay page leaves it, down to the floating playback bar (never under it): beside the
+ // video from where the panel starts, below it from under the sticky video and the tabs. The page itself does not
+ // scroll for it, so the video keeps its full size (scrolling the page shrinks it in the stacked layout).
+ // Charts then share that height: taller when few are chosen, never shorter than 110 px (more scroll instead).
+ function fitView(){
+  const stage=document.querySelector('.replay-page .camera-panel'),bar=document.querySelector('.replay-page .playback');
+  if(stage&&!view.hidden){
+   const s=stage.getBoundingClientRect(),r=view.getBoundingClientRect(),tabs=r.top-view.parentElement.getBoundingClientRect().top;
+   const floor=(bar&&getComputedStyle(bar).position==='fixed'?bar.getBoundingClientRect().top:innerHeight)-12;
+   const top=r.left>=s.right-1?r.top+scrollY:(getComputedStyle(stage).position==='sticky'?s.bottom:0)+tabs;
+   const height=Math.max(320,Math.floor(floor-top))+'px';
+   if(view.style.height!==height)view.style.height=height;
+  }
+  const list=[...cards.values()];if(!list.length)return;
+  const chrome=list.reduce((sum,card)=>sum+card.card.offsetHeight-card.plot.offsetHeight,0);
+  const next=Math.max(110,Math.min(240,Math.floor((scroll.clientHeight-chrome)/list.length)));
+  if(next!==plotHeight){plotHeight=next;scroll.style.setProperty('--plot-height',next+'px');for(const card of list)card.cache=''}
+ }
+ window.addEventListener('resize',()=>{measured=false;update()},{passive:true});
  // A card that changes height (its legend wraps, a note appears) moves the ones below it: measured again next frame.
  const cardWatch=new ResizeObserver(()=>{measured=false;if(!remeasureFrame)remeasureFrame=requestAnimationFrame(()=>{remeasureFrame=0;update()})});
  function zoom(factor){
