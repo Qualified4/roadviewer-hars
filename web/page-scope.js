@@ -1,4 +1,35 @@
 // Resources belong to one mounted page; old asynchronous work must never address the next page.
+const SESSION_RELOAD_KEY='rv-ingress-reload-at',SESSION_RELOAD_COOLDOWN_MS=20000;
+export const SESSION_RELOADING_MESSAGE='Home Assistant 세션이 만료되었습니다. 페이지를 다시 불러옵니다...';
+export const SESSION_EXPIRED_MESSAGE='Home Assistant 세션이 만료되었습니다. 페이지를 새로고침해 주세요.';
+let sessionReloading=false;
+export function reloadHostPage(){
+ try{if(window.top&&window.top!==window){window.top.location.reload();return}}catch{}
+ window.location.reload();
+}
+export function handleSessionExpired(notice=document.getElementById('navigationStatus')){
+ if(sessionReloading)return 'reloading';
+ let recent=false;
+ const now=Date.now();
+ try{
+  const last=Number(sessionStorage.getItem(SESSION_RELOAD_KEY)||0);
+  recent=last>0&&now-last<SESSION_RELOAD_COOLDOWN_MS;
+  if(!recent)sessionStorage.setItem(SESSION_RELOAD_KEY,String(now));
+ }catch{}
+ if(!recent){
+  sessionReloading=true;
+  if(notice){notice.setAttribute('role','status');notice.textContent=SESSION_RELOADING_MESSAGE}
+  setTimeout(()=>reloadHostPage(),0);
+  return 'reloading';
+ }
+ if(notice){
+  notice.setAttribute('role','alert');notice.textContent=SESSION_EXPIRED_MESSAGE;
+  const button=document.createElement('button');button.type='button';button.textContent='새로고침';button.onclick=()=>reloadHostPage();
+  notice.append(' ',button);
+ }
+ return 'cooldown';
+}
+globalThis.__rvReloadPage=reloadHostPage;
 export function pageScope(root,url,navigate,writeHistory){
  const controller=new AbortController(),listeners=new Set(),tasks=new Map(),observers=new Set(),requests=new Set(),transitions=new Set(),cleanups=new Set(),suspends=new Set(),resumes=new Set();
  let phase='active',nextTask=0;
@@ -65,7 +96,7 @@ export function pageScope(root,url,navigate,writeHistory){
  const cancel=id=>{tasks.get(id)?.stop();tasks.delete(id)};
  const observer=Type=>class extends Type{constructor(callback,...rest){super(live(callback),...rest);observers.add(this)}};
  const env={window:windowProxy,document:doc,history:scopedHistory,location:{href:url.href,pathname:url.pathname,origin:url.origin,search:url.search,assign:to=>navigate(new URL(to,url)),replace:to=>navigate(new URL(to,url),{replace:true}),reload:()=>navigate(url,{replace:true})},
-  fetch:(input,options={})=>fetch(new URL(input,url),{...options,signal:options.signal?AbortSignal.any([controller.signal,options.signal]):controller.signal}),
+  fetch:(input,options={})=>fetch(new URL(input,url),{...options,signal:options.signal?AbortSignal.any([controller.signal,options.signal]):controller.signal}).then(response=>{if(response.status===401&&active())handleSessionExpired();return response}),
   setTimeout:(callback,delay,...args)=>schedule(run=>setTimeout(run,delay,...args),clearTimeout,callback),clearTimeout:cancel,
   setInterval:(callback,delay,...args)=>schedule(run=>setInterval(run,delay,...args),clearInterval,callback,true),clearInterval:cancel,
   requestAnimationFrame:callback=>schedule(requestAnimationFrame,cancelAnimationFrame,callback),cancelAnimationFrame:cancel,

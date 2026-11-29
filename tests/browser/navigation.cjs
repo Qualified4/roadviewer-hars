@@ -300,6 +300,75 @@ http.serve_forever()
    await page.goBack();await page.waitForURL(outside);
    await context.close();
   }
+  {
+   // Ingress 401 recovery: auto-reload once, stop loop during cooldown with clear guidance, real reload on #errorRefresh,
+   // and readable light-mode contrast over the dark video stage.
+   const context=await browser.newContext({viewport:{width:1280,height:800},colorScheme:'light'});
+   const page=await context.newPage(),errors=[],navRequests=[];
+   const base=`http://127.0.0.1:${port}/api/hassio_ingress/test/`;
+   let dataMode='401-once',dataCalls=0,topLoads=0;
+   page.on('pageerror',e=>errors.push(e.message));
+   page.on('request',r=>{if(r.isNavigationRequest())navRequests.push(r.url())});
+   await page.route('**/api/logs**',async r=>{
+    const p=new URL(r.request().url()).pathname;
+    if(p.endsWith('/api/logs'))return r.fulfill({json:{logs:ids.map((id,i)=>({id,name:`00000395--0d0eda17c5 / 구간 ${i}`,status:'ready',uploaded:100-i,bytes:1,prepared_bytes:1})),max_upload_mb:512,storage_used_bytes:2,concurrency:1}});
+    if(p.endsWith('/data')){
+     dataCalls++;
+     if(dataMode==='401-once'){dataMode='ok';return r.fulfill({status:401,body:'401: Unauthorized'})}
+     if(dataMode==='401-always')return r.fulfill({status:401,body:'401: Unauthorized'});
+     if(dataMode==='500-once'){dataMode='ok';return r.fulfill({status:500,body:'error'})}
+     return r.fulfill({json:{route:'recovered',key:'nav',duration:2,warnings:[],video:null,frames:[{t:0,id:0,valid:true,lanes:[],edges:[],lp:[],es:[],leads:[]}]}});
+    }
+    return r.continue();
+   });
+   await page.route('**/api/progress',r=>r.fulfill({json:{progress:{}}}));
+   await page.goto(base+'view/'+ids[0]+'/');
+   await page.waitForFunction(()=>document.getElementById('play')&&!document.getElementById('play').disabled);
+   assert(navRequests.length>=2,'first 401 triggers a real document reload: '+navRequests.length);
+   assert(await page.evaluate(()=>Number(sessionStorage.getItem('rv-ingress-reload-at'))>0),'401 reload timestamp is recorded for cooldown');
+   // Within cooldown, another 401 must not auto-reload; it shows guidance with a manual reload button and readable light-mode contrast.
+   dataMode='401-always';
+   const reloadsBeforeCooldown=navRequests.length;
+   await page.reload();
+   await page.locator('#error').waitFor({state:'visible'});
+   await page.waitForTimeout(400);
+   assert.equal(navRequests.length,reloadsBeforeCooldown+1,'401 during cooldown does not trigger an automatic reload loop');
+   assert.match(await page.locator('#errorText').textContent(),/Home Assistant 세션이 만료되었습니다/);
+   assert.match(await page.locator('#navigationStatus').textContent(),/Home Assistant 세션이 만료되었습니다/);
+   const contrast=await page.evaluate(()=>{
+    const parse=c=>{const m=c.match(/[\d.]+/g).map(Number);return [m[0],m[1],m[2],m[3]??1]};
+    const blend=([r,g,b,a],[br,bg,bb])=>[r*a+br*(1-a),g*a+bg*(1-a),b*a+bb*(1-a)];
+    const lum=([r,g,b])=>[r,g,b].map(v=>{v/=255;return v<=.03928?v/12.92:((v+.055)/1.055)**2.4}).reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);
+    const ratio=(a,b)=>{const l1=lum(a),l2=lum(b);return (Math.max(l1,l2)+.05)/(Math.min(l1,l2)+.05)};
+    const stage=parse(getComputedStyle(document.querySelector('.video-wrap')).backgroundColor);
+    const errStyle=getComputedStyle(document.getElementById('error'));
+    const btnStyle=getComputedStyle(document.getElementById('errorRefresh'));
+    const errBg=blend(parse(errStyle.backgroundColor),stage);
+    const btnBg=blend(parse(btnStyle.backgroundColor),errBg);
+    return {text:ratio(parse(errStyle.color),errBg),button:ratio(parse(btnStyle.color),btnBg)};
+   });
+   assert(contrast.text>=4.5,'light-mode #error text contrast >= 4.5: '+JSON.stringify(contrast));
+   assert(contrast.button>=4.5,'light-mode #errorRefresh button contrast >= 4.5: '+JSON.stringify(contrast));
+   // Clicking #errorRefresh performs a real browser reload (not SPA navigate).
+   dataMode='ok';
+   const beforeManualReload=navRequests.length;
+   await page.locator('#errorRefresh').click();
+   await page.waitForFunction(()=>document.getElementById('play')&&!document.getElementById('play').disabled);
+   assert(navRequests.length>beforeManualReload,'#errorRefresh triggers a real document reload');
+   // Inside a same-origin host iframe (like HA Ingress), #errorRefresh reloads window.top.
+   const hostUrl=base+'ha-host';
+   await page.route(hostUrl,r=>{topLoads++;return r.fulfill({contentType:'text/html',body:`<!doctype html><iframe id="ingress" src="${base}view/${ids[0]}/" style="width:1280px;height:800px;border:0"></iframe>`})});
+   dataMode='500-once';
+   await page.goto(hostUrl);
+   const frame=page.frameLocator('#ingress');
+   await frame.locator('#errorRefresh').waitFor({state:'visible'});
+   assert.equal(topLoads,1);
+   await frame.locator('#errorRefresh').click();
+   await page.waitForFunction(()=>document.getElementById('ingress')?.contentDocument?.getElementById('play')?.disabled===false);
+   assert.equal(topLoads,2,'#errorRefresh inside an iframe reloads the top host document');
+   assert.deepEqual(errors,[]);
+   await context.close();
+  }
   console.log('PASS: single-document mobile/tablet/desktop navigation, ingress prefix, history, direct replay, video disposal, stale requests and polling cleanup');
  }finally{await browser?.close();if(python.exitCode===null){python.kill();await once(python,'exit')}fs.rmSync(dir,{recursive:true,force:true})}
 })().catch(e=>{console.error(e);process.exitCode=1});
