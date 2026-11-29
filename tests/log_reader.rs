@@ -120,6 +120,112 @@ fn replay_records_drive_hud_changes_from_carrot_events() {
 }
 
 #[test]
+fn replay_extracts_fcw_from_plan_onroad_selfdrive_and_stock_and_builds_spans() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("rlog.zst");
+    let mut compressed =
+        zstd::stream::write::Encoder::new(std::fs::File::create(&path).unwrap(), 1).unwrap();
+    let mut emit = |stamp, valid, init: &dyn Fn(log_capnp::event::Builder<'_>)| {
+        let mut msg = Builder::new_default();
+        let mut event = msg.init_root::<log_capnp::event::Builder>();
+        event.set_log_mono_time(stamp);
+        event.set_valid(valid);
+        init(event);
+        serialize::write_message(&mut compressed, &msg).unwrap();
+    };
+    let stamp = |i: u64| 1_000_000_000 + i * 50_000_000;
+    for i in 0..15 {
+        emit(stamp(i), true, &|event| {
+            let mut model = event.init_model_v2();
+            model.set_frame_id(i as u32);
+            let mut position = model.reborrow().init_position();
+            position.reborrow().init_x(0);
+            position.init_y(0);
+            model.reborrow().init_lane_lines(0);
+            model.reborrow().init_lane_line_probs(0);
+            model.reborrow().init_road_edges(0);
+            model.init_road_edge_stds(0);
+        });
+    }
+    // Span 1: frames 2..=4 via longitudinalPlan.fcw + onroadEvents + selfdriveState
+    for i in 2..=4 {
+        emit(stamp(i) - 1_000_000, true, &|event| {
+            event.init_longitudinal_plan().set_fcw(true);
+        });
+        emit(stamp(i) - 1_000_000, true, &|event| {
+            let mut sd = event.init_selfdrive_state();
+            sd.set_alert_type("fcw/permanent");
+            sd.set_alert_text1("브레이크!");
+            sd.set_alert_text2("추돌 위험");
+            sd.set_alert_status(log_capnp::selfdrive_state::AlertStatus::Critical);
+        });
+    }
+    emit(stamp(2) - 1_000_000, true, &|event| {
+        let mut list = event.init_onroad_events(1);
+        list.reborrow()
+            .get(0)
+            .set_name(log_capnp::onroad_event::EventName::Fcw);
+    });
+    // Explicitly clear onroadEvents on frame 5
+    emit(stamp(5) - 1_000_000, true, &|event| {
+        event.init_onroad_events(0);
+    });
+    // Clear plan & selfdrive on frame 5
+    emit(stamp(5) - 1_000_000, true, &|event| {
+        event.init_longitudinal_plan().set_fcw(false);
+    });
+    emit(stamp(5) - 1_000_000, true, &|event| {
+        let mut sd = event.init_selfdrive_state();
+        sd.set_alert_type("");
+    });
+    // Span 2: frame 12 via carState.stockFcw only
+    emit(stamp(12) - 1_000_000, true, &|event| {
+        event.init_car_state().set_stock_fcw(true);
+    });
+    emit(stamp(13) - 1_000_000, true, &|event| {
+        event.init_car_state().set_stock_fcw(false);
+    });
+    compressed.finish().unwrap();
+
+    let decoded = logs::decode(&path).unwrap();
+    assert_eq!(decoded.counts["onroadEvents"], 2);
+    let (frames, _) = replay::frames(&decoded, |_, _| {}).unwrap();
+    assert!(frames[0].get("fcw").is_none());
+    assert!(frames[1].get("fcw").is_none());
+    for (offset, frame) in frames[2..=4].iter().enumerate() {
+        let i = offset + 2;
+        assert_eq!(frame["fcw"], true, "frame {i} should be fcw active");
+        assert_eq!(frame["fcwAlert"]["text1"], "브레이크!");
+        assert_eq!(frame["fcwAlert"]["text2"], "추돌 위험");
+        assert_eq!(frame["fcwAlert"]["type"], "fcw/permanent");
+        assert_eq!(frame["fcwAlert"]["status"], "critical");
+    }
+    assert!(frames[5].get("fcw").is_none());
+    assert_eq!(frames[12]["fcw"], true);
+    assert_eq!(frames[12]["fcwSources"], json!(["carState"]));
+    assert!(frames[13].get("fcw").is_none());
+
+    let spans = replay::fcw_events(&frames);
+    assert_eq!(spans.len(), 2);
+    assert_eq!(spans[0]["start"], 0.1);
+    assert_eq!(spans[0]["end"], 0.2);
+    assert_eq!(spans[0]["ticks"], 3);
+    assert_eq!(spans[0]["planTicks"], 3);
+    assert_eq!(spans[0]["alertText1"], "브레이크!");
+    assert_eq!(spans[0]["alertText2"], "추돌 위험");
+    assert_eq!(spans[0]["alertType"], "fcw/permanent");
+    assert_eq!(spans[0]["alertStatus"], "critical");
+    assert_eq!(
+        spans[0]["sources"],
+        json!(["longitudinalPlan", "onroadEvents", "selfdriveState"])
+    );
+    assert_eq!(spans[1]["start"], 0.6);
+    assert_eq!(spans[1]["end"], 0.6);
+    assert_eq!(spans[1]["ticks"], 1);
+    assert_eq!(spans[1]["sources"], json!(["carState"]));
+}
+
+#[test]
 fn corrupt_and_truncated_logs_are_rejected() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("rlog.zst");

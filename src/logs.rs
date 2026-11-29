@@ -104,6 +104,7 @@ pub fn decode(path: &Path) -> anyhow::Result<Decoded> {
                 | "wideRoadEncodeIdx"
                 | "sendcan"
                 | "longitudinalPlan"
+                | "onroadEvents"
                 | "gpsLocationExternal"
                 | "gpsLocation"
                 | "carrotMan"

@@ -30,7 +30,8 @@
     "leftBlinker": null,
     "rightBlinker": null,
     "leftBlindspot": null,
-    "rightBlindspot": null
+    "rightBlindspot": null,
+    "stockFcw": null
   },
   "carControl": {
     "actuators": {
@@ -90,7 +91,11 @@
   },
   "selfdriveState": {
     "alertHudVisual": null,
-    "alertSize": null
+    "alertSize": null,
+    "alertType": null,
+    "alertText1": null,
+    "alertText2": null,
+    "alertStatus": null
   },
   "liveParameters": {
     "roll": null
@@ -184,7 +189,11 @@
   },
   "longitudinalPlan": {
     "desiredDistance": null,
-    "myDrivingMode": null
+    "myDrivingMode": null,
+    "fcw": null
+  },
+  "onroadEvents": {
+    "name": null
   },
   "qRoadEncodeIdx": {
     "frameId": null,

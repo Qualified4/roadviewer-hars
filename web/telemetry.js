@@ -134,7 +134,15 @@
  };
  function renderEvents(){
   const track=$('eventTrack'),duration=data?.duration;track.replaceChildren();
-  if(!payload||!(duration>0)){track.title=failedKey?'차량 정보를 불러오지 못해 자동 제어 구간을 표시할 수 없습니다.':'자동 제어와 운전자 개입 구간';track.setAttribute('aria-label',track.title);return}
+  const fcwEvents=Array.isArray(data?.fcwEvents)?data.fcwEvents:[];
+  const appendFcw=()=>{
+   if(!(duration>0))return;
+   for(const ev of fcwEvents){
+    const a=Math.max(0,Math.min(duration,ev.start)),b=Math.max(a,Math.min(duration,ev.end));
+    const span=document.createElement('span');span.className='event-fcw';span.style.left=a/duration*100+'%';span.style.width=(b-a)/duration*100+'%';track.append(span);
+   }
+  };
+  if(!payload||!(duration>0)){appendFcw();track.title=failedKey?'차량 정보를 불러오지 못해 자동 제어 구간을 표시할 수 없습니다.':'자동 제어와 운전자 개입 구간';track.setAttribute('aria-label',track.title);return}
   const gap=payload.maxGap||.15,raw={engaged:[],takeover:[]};
   const enabled=series(cc('enabled')),until=(times,i)=>Math.min(times[i]+gap,times[i+1]??Infinity);
   const enabledAt=time=>{const i=lowerBound(enabled.times,time+1e-9)-1;return i>=0&&time-enabled.times[i]<gap&&enabled.values[i]===true};
@@ -149,8 +157,10 @@
    merged[kind]=runs;
    for(const [a,b] of runs){const span=document.createElement('span');span.className='event-'+kind;span.style.left=a/duration*100+'%';span.style.width=(b-a)/duration*100+'%';track.append(span)}
   }
+  appendFcw();
   const on=merged.engaged.reduce((sum,[a,b])=>sum+b-a,0)/duration;
-  const label=merged.engaged.length||merged.takeover.length?`자동 제어 ${Math.round(on*100)}% · 운전자 개입 ${merged.takeover.length}회`:'이 구간에 자동 제어 기록 없음';
+  const base=merged.engaged.length||merged.takeover.length?`자동 제어 ${Math.round(on*100)}% · 운전자 개입 ${merged.takeover.length}회`:'이 구간에 자동 제어 기록 없음';
+  const label=fcwEvents.length?`${base} · FCW ${fcwEvents.length}회`:base;
   track.title=label;track.setAttribute('aria-label',label);
  }
  function domain(){const duration=Math.max(.001,data?.duration||payload?.duration||1),width=Math.min(span??duration,duration);start=Math.max(0,Math.min(start,duration-width));return [start,start+width]}
