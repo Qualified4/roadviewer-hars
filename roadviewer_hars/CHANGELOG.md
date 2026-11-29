@@ -1,3 +1,9 @@
+## 2.3.0
+
+- openpilot `rlog`에서 FCW(전방 충돌 경고) 신호(`longitudinalPlan.fcw`, `onroadEvents`, `selfdriveState` 알림 텍스트/상태, `carState.stockFcw`)를 추출해 리플레이 데이터(`fcwEvents` 및 프레임별 `fcw`/`fcwAlert`)에 포함하도록 추가했습니다(기존 변환 산출물과 100% 하위 호환)(#90).
+- 리플레이 화면에 RVL 스타일의 4변(360°) `#ef4444` 앰비언트 엣지·통일 경고 배너(`#620e18`, `2px solid #ef4444`)·오버레이 주행 경로 및 전방 차량(`FF`/lead) 레드 틴트를 추가했습니다(#90).
+- 타임라인(`#eventTrack`, 클릭 가능한 `#fcwMarkers` 마커, 조건부 `FCW 경고` 범례) 및 주행 상황 탭 FCW 점프 바(`#fcwSummary`)로 FCW 발생 시점을 한눈에 확인하고 즉시 이동할 수 있습니다(#90).
+
 ## 2.2.1
 
 - 진단·크래시 및 설정 스냅샷 목록에 다수 항목이 있을 때 카드가 세로로 찌그러지며 겹치던 레이아웃 버그를 수정했습니다(#88).
