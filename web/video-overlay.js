@@ -503,8 +503,8 @@ let bsdHeight=.8;
   // A vehicle (LF · FF · RF): a short arc of light on the ground around its rear and its label on the ground; with
   // 차량 박스 on, the 3D box stands on that mark as light: 1 px edges, brightest at the ground and fading upward (the top
   // nearly invisible), far face and depth edges dimmer, faces almost clear. LF/RF are dimmer than FF.
-  function drawBox({marker,color,target,height:growth,alpha:opacity,shift,truck,length,width,heightScale}){
-   if(fcwActive&&target.slot==='FF')color='#ef4444';
+  function drawBox({marker,color,boxColor=color,target,height:growth,alpha:opacity,shift,truck,length,width,heightScale}){
+   if(fcwActive&&target.slot==='FF')color=boxColor='#ef4444';
    const animatedHeight=boxHeight*growth*heightScale,boxes=on('vehicleBoxes'),dim=target.slot==='FF'?1:.65;
    if(!marker.box.every(p=>p?.length===3&&p.every(Number.isFinite)))return;
    const [b0,b1,b2]=marker.box,C=b0.map((v,k)=>(v+b1[k])/2),S=b0.map((v,k)=>(b1[k]-v)/CCNC_CAR_WIDTH),F=b0.map((v,k)=>(b2[k]-v)/CCNC_CAR_LENGTH);
@@ -542,7 +542,7 @@ let bsdHeight=.8;
      const top=truck>0&&upper.length>0?oldTop+(Math.max(...upper.map(i=>corners[i][1]))-oldTop)*truck:oldTop;
      if(top>=bottom)continue;
      const gradient=context.createLinearGradient(0,bottom,0,top);
-     gradient.addColorStop(0,rgba(color,(.35+.22*truck)*boxOpacity));gradient.addColorStop(1,rgba(color,0));context.fillStyle=gradient;context.globalAlpha=opacity*dim*(roof?1-truck:1);
+     gradient.addColorStop(0,rgba(boxColor,(.35+.22*truck)*boxOpacity));gradient.addColorStop(1,rgba(boxColor,0));context.fillStyle=gradient;context.globalAlpha=opacity*dim*(roof?1-truck:1);
      context.beginPath();points.forEach(([x,y],i)=>i?context.lineTo(x,y):context.moveTo(x,y));context.closePath();context.fill();
     }
     const edges=new Map();
@@ -550,7 +550,7 @@ let bsdHeight=.8;
     for(const {a,b,front} of edges.values()){
      if(a>=4&&truck===1)continue;
      const base=opacity*dim*(front?1:.4*(1-.5*boxOpacity)),level=i=>i<4?.95:.1*(1-truck);
-     const style=a<4&&b>=4?(()=>{const g=context.createLinearGradient(...corners[a],...corners[b]);g.addColorStop(0,rgba(color,level(a)));g.addColorStop(1,rgba(color,level(b)));return g})():rgba(color,level(a));
+     const style=a<4&&b>=4?(()=>{const g=context.createLinearGradient(...corners[a],...corners[b]);g.addColorStop(0,rgba(boxColor,level(a)));g.addColorStop(1,rgba(boxColor,level(b)));return g})():rgba(boxColor,level(a));
      if(b<4)strokeLine([corners[a],corners[b]],style,3,.2*base);
      strokeLine([corners[a],corners[b]],style,1,base,[],1);  // already a hairline: 1 px on every picture size
     }

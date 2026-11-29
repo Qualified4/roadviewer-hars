@@ -300,19 +300,19 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
     return f;
    });
   });
-  const truckStyle=()=>page.evaluate(()=>{const {truck,length,width,heightScale,color}=ccncBoxTransitions(data.frames,idx,t)[0];return {truck,length,width,heightScale,color}});
+  const truckStyle=()=>page.evaluate(()=>{const {truck,length,width,heightScale,color,boxColor}=ccncBoxTransitions(data.frames,idx,t)[0];return {truck,length,width,heightScale,color,boxColor}});
   const saveTruckImage=async name=>{
    if(process.env.RV_TEST_TRUCK_PNG_DIR)await page.locator('#videoOverlay').screenshot({path:process.env.RV_TEST_TRUCK_PNG_DIR+'/'+name+'.png'});
   };
   await page.evaluate(()=>setTime(.2));
-  const car=await truckStyle();assert.deepEqual(car,{truck:0,length:4.5,width:1.8,heightScale:1,color:'#8deeff'});
+  const car=await truckStyle();assert.deepEqual(car,{truck:0,length:4.5,width:1.8,heightScale:1,color:'#8deeff',boxColor:'#8deeff'});
   await saveTruckImage('01-car');
   await page.evaluate(()=>setTime(.65));
   const halfway=await truckStyle();assert(Math.abs(halfway.truck-.5)<1e-8&&Math.abs(halfway.length-6.25)<1e-8&&Math.abs(halfway.width-2.05)<1e-8&&Math.abs(halfway.heightScale-1.5)<1e-8);
-  assert.equal(halfway.color,car.color,'a truck keeps its slot colour: only the size changes');const middleImage=await overlayImage();
+  assert.equal(halfway.color,car.color,'the ground arc and label keep the slot colour');assert([1,3,5].every(i=>Math.abs(parseInt(halfway.boxColor.slice(i,i+2),16)-parseInt('#c6cc92'.slice(i,i+2),16))<=1),'the box eases halfway to amber');const middleImage=await overlayImage();
   await saveTruckImage('02-morph');
   await page.evaluate(()=>setTime(.85));
-  const truck=await truckStyle();assert.deepEqual(truck,{truck:1,length:8,width:2.3,heightScale:2,color:'#8deeff'});
+  const truck=await truckStyle();assert.deepEqual(truck,{truck:1,length:8,width:2.3,heightScale:2,color:'#8deeff',boxColor:'#ffaa24'});
   const fullTruck=await overlayImage();assert.notEqual(middleImage,fullTruck);
   await saveTruckImage('03-truck');
   const [handoff,replacement]=await page.evaluate(()=>{
@@ -360,9 +360,9 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
   assert(Math.abs(size.width-2.3)<1e-6&&Math.abs(size.centre-195)<1e-6,'2.3 m width is centred on the same rear anchor');
   assert.equal(shape.roof,0,'truck has a transparent roof line');
   // Person, bicycle and motorcycle get their own box size the same way, on the same rear anchor.
-  for(const [detect,length,width,height] of [[7,.6,.6,1.3*1.35],[10,1.8,.6,1.3*1.35],[11,2.2,.8,1.3*1.15]]){
+  for(const [detect,length,width,height,tint] of [[7,.6,.6,1.3*1.35,'#ff9ac6'],[10,1.8,.6,1.3*1.35,'#b6e86a'],[11,2.2,.8,1.3*1.15,'#b6e86a']]){
    await page.evaluate(detect=>{data.frames.forEach(f=>{f.ccncTargets[0].detect=detect});setTime(.85)},detect);
-   const style=await truckStyle();assert.equal(style.truck,0);assert.equal(style.color,'#8deeff',`class ${detect} keeps the slot colour`);
+   const style=await truckStyle();assert.equal(style.truck,0);assert.equal(style.color,'#8deeff',`class ${detect} arc keeps the slot colour`);assert.equal(style.boxColor,tint,`class ${detect} box colour`);
    const other=boxSize(await verticalLights());
    assert(Math.abs(other.length-length)<1e-6&&Math.abs(other.width-width)<1e-6&&Math.abs(other.height-height)<1e-6&&Math.abs(other.centre-195)<1e-6,`class ${detect} box is ${length} x ${width} x ${height} m`);
   }

@@ -644,10 +644,14 @@ const CCNC_SLOTS=['LF','FF','RF'];
 // 9/10 bicycle, 11/12 motorcycle, anything else a car. Shape: [length m, width m, height as a multiple of the 차량 박스
 // 높이 setting (a car), truck]. Person, bicycle and motorcycle follow the Euro NCAP / ISO 19206 test targets with a rider
 // where there is one: about 0.6 x 0.6 x 1.75 m, 1.8 x 0.6 x 1.75 m and 2.2 x 0.8 x 1.5 m at the default 1.3 m.
-const CCNC_SHAPES={car:[CCNC_CAR_LENGTH,CCNC_CAR_WIDTH,1,0],truck:[8,2.3,2,1],person:[.6,.6,1.35,0],bicycle:[1.8,.6,1.35,0],motorcycle:[2.2,.8,1.15,0]};
+// The box (not its ground arc or label) takes the class colour: amber trucks, soft pink people, soft lime two-wheelers;
+// cars keep the slot colour. The tint goes last in the shape as premultiplied RGB and its weight, so it eases with the size.
+const CCNC_TINTS={truck:'#ffaa24',person:'#ff9ac6',bicycle:'#b6e86a',motorcycle:'#b6e86a'};
+const ccncTint=kind=>{const hex=CCNC_TINTS[kind];return hex?[...[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)),1]:[0,0,0,0]};
+const CCNC_SHAPES=Object.fromEntries(Object.entries({car:[CCNC_CAR_LENGTH,CCNC_CAR_WIDTH,1,0],truck:[8,2.3,2,1],person:[.6,.6,1.35,0],bicycle:[1.8,.6,1.35,0],motorcycle:[2.2,.8,1.15,0]}).map(([kind,shape])=>[kind,[...shape,...ccncTint(kind)]]));
 const CCNC_KINDS={5:'truck',6:'truck',7:'person',8:'person',9:'bicycle',10:'bicycle',11:'motorcycle',12:'motorcycle'};
 const ccncShape=target=>CCNC_SHAPES[CCNC_KINDS[target.detect]??'car'];
-const CCNC_SHAPE_RANGE=[0,1,2,3].map(j=>{const values=Object.values(CCNC_SHAPES).map(shape=>shape[j]);return [Math.min(...values),Math.max(...values)]});
+const CCNC_SHAPE_RANGE=CCNC_SHAPES.car.map((_,j)=>{const values=Object.values(CCNC_SHAPES).map(shape=>shape[j]);return [Math.min(...values),Math.max(...values)]});
 function ccncSmoothMotion(){return motionAllowed()&&document.getElementById('ccncMotion')?.checked!==false}
 function mixColor(a,b,k){
  const parse=c=>[1,3,5].map(i=>parseInt(c.slice(i,i+2),16)),[x,y]=[parse(a),parse(b)];
@@ -758,8 +762,9 @@ function ccncBoxTransitions(frames,index,time){
     }else{height=ease(since/rise);if(height<1)animated=true}
    }
   }
-  const [length,width,heightScale,truck]=shape;
-  entries.push({...entry,marker,color,height,alpha,animated,shift,truck,length,width,heightScale});  // shift: sliding in from another slot (k 0..1)
+  const [length,width,heightScale,truck,r,g,b,tint]=shape;
+  const boxColor=tint>0?'#'+[r,g,b].map((v,i)=>Math.round(parseInt(color.slice(1+2*i,3+2*i),16)*(1-tint)+v).toString(16).padStart(2,'0')).join(''):color;
+  entries.push({...entry,marker,color,boxColor,height,alpha,animated,shift,truck,length,width,heightScale});  // shift: sliding in from another slot (k 0..1)
  }
  return entries;
 }
