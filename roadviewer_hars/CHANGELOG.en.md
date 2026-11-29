@@ -1,3 +1,9 @@
+## 2.2.0
+
+- Added openpilot (CarrotPilot) RV1 HMAC-SHA256 ingestion APIs for process crashes (`POST /api/device/diagnostics/crash`), exception/error logs (`POST /api/device/diagnostics/event`), onroad 60s params snapshots (`POST /api/device/diagnostics/snapshot`), and LAN heartbeats (`POST /api/device/heartbeat`) with gzip storage, deduplication, rate limiting, and FIFO/TTL retention (#85).
+- Added Home Assistant Ingress APIs for diagnostics/snapshot listing, detail retrieval, snapshot diff comparison, CSRF-protected deletion, enriched `/api/settings/devices` online status, and RFC1918 LAN-only Carrot Web redirect routes (`/api/devices/{id}/carrot-web`, `/carrot-web`) (#85).
+- Added a 3-way sub-navigation (`장치 목록` | `진단 · 크래시` | `설정 스냅샷`) inside the `장치` tab featuring online/driving status, one-click Carrot Web links, searchable crash/exception log viewer, and snapshot diff/full-params viewer (#86).
+
 ## 2.1.10
 
 - Automatically detect Home Assistant Ingress session expiration (`401`) across SPA requests and reload the host page once (with a 20-second `sessionStorage` cooldown to prevent loops), showing clear guidance and a manual refresh button during cooldown (#83).
