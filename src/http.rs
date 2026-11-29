@@ -1,7 +1,7 @@
 use crate::{
     auth::{Auth, header},
     error::{ApiError, Result, bad, missing},
-    http_archive, http_storage,
+    http_archive, http_diagnostics, http_storage,
     media_read::Source,
     prepared::{self as prepared_storage, NasLocation},
     store::{Store, atomic_json, id, read_json, sha},
@@ -92,6 +92,7 @@ pub struct App {
     pub archive: Arc<crate::archive::Archive>,
     pub network: Arc<crate::network::Network>,
     pub legacy: Arc<crate::legacy_archive::Legacy>,
+    pub diagnostics: Arc<crate::diagnostics::Diagnostics>,
     transfer_slots: Arc<tokio::sync::Semaphore>,
     pub slot_wait: std::time::Duration,
     pub body_idle: std::time::Duration,
@@ -110,6 +111,7 @@ impl App {
         crate::media_read::cleanup_staging(&store.root)?;
         crate::legacy_archive::cleanup_staging(&store.root)?;
         let legacy = Arc::new(crate::legacy_archive::Legacy::open(&store.root).await?);
+        let diagnostics = Arc::new(crate::diagnostics::Diagnostics::open(&store.root).await?);
         let auth = Arc::new(Auth::open(&store.root).await?);
         let uploads =
             Uploads::open(store.clone(), auth.clone(), max_upload_mb * 1024 * 1024).await?;
@@ -141,6 +143,7 @@ impl App {
             archive,
             network: Arc::new(crate::network::Network::from_env()),
             legacy,
+            diagnostics,
             transfer_slots: Arc::new(tokio::sync::Semaphore::new(8)),
             slot_wait: std::time::Duration::from_secs(30),
             body_idle: std::time::Duration::from_secs(30),
@@ -190,6 +193,9 @@ impl App {
                     {
                         tracing::warn!("delete_recovery_failed");
                     }
+                }
+                if tick % 3600 == 1 && app.diagnostics.prune().await.is_err() {
+                    tracing::warn!("diagnostics_prune_failed");
                 }
             }
         })
@@ -279,6 +285,31 @@ pub fn ingress(app: App) -> Router {
         )
         .route("/api/settings/devices/{id}/revoke", post(revoke))
         .route("/api/settings/devices/{id}", delete(remove_device))
+        .route(
+            "/api/devices/{id}/carrot-web",
+            get(http_diagnostics::carrot_web_device),
+        )
+        .route("/carrot-web", get(http_diagnostics::carrot_web_default))
+        .route(
+            "/api/diagnostics/events",
+            get(http_diagnostics::list_events),
+        )
+        .route(
+            "/api/diagnostics/events/{id}",
+            get(http_diagnostics::get_event).delete(http_diagnostics::delete_event),
+        )
+        .route(
+            "/api/diagnostics/snapshots",
+            get(http_diagnostics::list_snapshots),
+        )
+        .route(
+            "/api/diagnostics/snapshots/{id}",
+            get(http_diagnostics::get_snapshot).delete(http_diagnostics::delete_snapshot),
+        )
+        .route(
+            "/api/diagnostics/snapshots/{id}/diff",
+            get(http_diagnostics::diff_snapshot),
+        )
         .route("/api/uploads", post(begin_browser))
         .route("/api/uploads/{id}/files/{index}", put(browser_chunk))
         .route("/api/uploads/{id}/finish", post(browser_finish))
@@ -333,6 +364,22 @@ pub fn device(app: App) -> Router {
         )
         .route("/api/device/uploads/{id}/files/{index}", put(device_chunk))
         .route("/api/device/uploads/{id}/finish", post(device_finish))
+        .route(
+            "/api/device/diagnostics/crash",
+            post(http_diagnostics::ingest_crash),
+        )
+        .route(
+            "/api/device/diagnostics/event",
+            post(http_diagnostics::ingest_event),
+        )
+        .route(
+            "/api/device/diagnostics/snapshot",
+            post(http_diagnostics::ingest_snapshot),
+        )
+        .route(
+            "/api/device/heartbeat",
+            post(http_diagnostics::ingest_heartbeat),
+        )
         .fallback(|| async { missing("not_found") })
         .method_not_allowed_fallback(crate::parity::method_not_allowed)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
@@ -437,9 +484,12 @@ async fn diagnostics(mut request: Request, next: Next) -> Response {
         .headers_mut()
         .insert("x-request-id", request_id.parse().unwrap());
     if path == "/"
+        || path == "/carrot-web"
         || path.starts_with("/view/")
         || path.starts_with("/api/settings/")
         || path.starts_with("/api/device/")
+        || path.starts_with("/api/devices/")
+        || path.starts_with("/api/diagnostics/")
         || matches!(path.as_str(), "/api/logs" | "/api/progress" | "/health")
         || response.status().is_client_error()
         || response.status().is_server_error()
@@ -686,6 +736,7 @@ async fn devices(State(app): State<App>) -> Json<Value> {
     value["enabled"] = json!(app.device_https_enabled);
     value["host_port"] = json!(app.network.active_port);
     value["configuration_error"] = json!(app.network.port_error);
+    http_diagnostics::enrich_devices(&app, &mut value).await;
     Json(value)
 }
 async fn pairing(State(app): State<App>, method: Method) -> Json<Value> {
@@ -707,7 +758,11 @@ async fn revoke(State(app): State<App>, Path(id): Path<String>) -> Result<Json<V
     Ok(Json(result))
 }
 async fn remove_device(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
-    Ok(Json(app.auth.device_action(&id, true).await?))
+    let result = app.auth.device_action(&id, true).await?;
+    if app.diagnostics.remove_heartbeat(&id).await.is_err() {
+        tracing::warn!("heartbeat_cleanup_failed");
+    }
+    Ok(Json(result))
 }
 async fn begin_device(
     State(app): State<App>,
