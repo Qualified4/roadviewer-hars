@@ -189,7 +189,7 @@ const overlayGeometryCache=new Map(),wideBasisCache=new WeakMap();
 // road coordinates from the camera, this far behind it (openpilot's RADAR_TO_CAMERA). Without it a near lead's mark sat
 // well short of the car.
 const RADAR_TO_CAMERA=1.52;
-const CCNC_CAR_LENGTH=4.5,CCNC_CAR_WIDTH=1.8,CCNC_TRUCK_LENGTH=8,CCNC_TRUCK_WIDTH=2.3,CCNC_REFERENCE_HEIGHT=1.5;
+const CCNC_CAR_LENGTH=4.5,CCNC_CAR_WIDTH=1.8,CCNC_REFERENCE_HEIGHT=1.5;
 function wideProjectionBasis(info){
  if(!info||!['calibrated','recalibrating'].includes(info.calibrationStatus)||![info.rpy,info.wideRpy].every(a=>Array.isArray(a)&&a.length===3&&a.every(Number.isFinite)))return null;
  if(wideBasisCache.has(info))return wideBasisCache.get(info);
@@ -640,8 +640,18 @@ function blindspotLevels(frames,index,time){
 // there instead of fading out and rising again; positions glide between 20 Hz samples. A missing sample dims the
 // box at once so brief dropouts stay visible. The "부드러운 움직임" setting turns the motion off.
 const CCNC_SLOTS=['LF','FF','RF'];
-// ADRV_0x162 DETECT: 5 and 6 are the cluster's grey and white truck shapes.
-const ccncTruck=target=>Number(target.detect===5||target.detect===6);
+// ADRV_0x162 DETECT (opendbc CCNC_0x162 *_DETECT): the cluster's grey/white shape pairs. 5/6 truck, 7/8 person,
+// 9/10 bicycle, 11/12 motorcycle, anything else a car. Shape: [length m, width m, height as a multiple of the 차량 박스
+// 높이 setting (a car), truck]. Person, bicycle and motorcycle follow the Euro NCAP / ISO 19206 test targets with a rider
+// where there is one: about 0.6 x 0.6 x 1.75 m, 1.8 x 0.6 x 1.75 m and 2.2 x 0.8 x 1.5 m at the default 1.3 m.
+// The box (not its ground arc or label) takes the class colour: amber trucks, soft pink people, soft lime two-wheelers;
+// cars keep the slot colour. The tint goes last in the shape as premultiplied RGB and its weight, so it eases with the size.
+const CCNC_TINTS={truck:'#ffaa24',person:'#ff9ac6',bicycle:'#b6e86a',motorcycle:'#b6e86a'};
+const ccncTint=kind=>{const hex=CCNC_TINTS[kind];return hex?[...[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)),1]:[0,0,0,0]};
+const CCNC_SHAPES=Object.fromEntries(Object.entries({car:[CCNC_CAR_LENGTH,CCNC_CAR_WIDTH,1,0],truck:[8,2.3,2,1],person:[.6,.6,1.35,0],bicycle:[1.8,.6,1.35,0],motorcycle:[2.2,.8,1.15,0]}).map(([kind,shape])=>[kind,[...shape,...ccncTint(kind)]]));
+const CCNC_KINDS={5:'truck',6:'truck',7:'person',8:'person',9:'bicycle',10:'bicycle',11:'motorcycle',12:'motorcycle'};
+const ccncShape=target=>CCNC_SHAPES[CCNC_KINDS[target.detect]??'car'];
+const CCNC_SHAPE_RANGE=CCNC_SHAPES.car.map((_,j)=>{const values=Object.values(CCNC_SHAPES).map(shape=>shape[j]);return [Math.min(...values),Math.max(...values)]});
 function ccncSmoothMotion(){return motionAllowed()&&document.getElementById('ccncMotion')?.checked!==false}
 function mixColor(a,b,k){
  const parse=c=>[1,3,5].map(i=>parseInt(c.slice(i,i+2),16)),[x,y]=[parse(a),parse(b)];
@@ -694,16 +704,16 @@ function ccncBoxTransitions(frames,index,time){
  };
  // Ease each recent class change along the same car's history, including across a slot handoff.
  // Overlapping changes add their remaining offsets, so a reversal starts at the current shape.
- const truckAt=(i,slot,entry,at)=>{
-  let type=ccncTruck(entry.target),amount=type;
+ const shapeAt=(i,slot,entry,at)=>{
+  let type=ccncShape(entry.target),amount=[...type];
   while(at-frames[i].t<morph){
    const from=origin(i,slot);
    if(from.kind!=='same'&&from.kind!=='other')break;
-   const previous=ccncTruck(from.target??find(from.index,slot).target);
-   amount+=(previous-type)*(1-ease((at-frames[i].t)/morph));
+   const previous=ccncShape(from.target??find(from.index,slot).target),k=1-ease((at-frames[i].t)/morph);
+   amount=amount.map((v,j)=>v+(previous[j]-type[j])*k);
    type=previous;i=from.index;slot=from.slot??slot;
   }
-  return Math.max(0,Math.min(1,amount));
+  return amount.map((v,j)=>Math.max(CCNC_SHAPE_RANGE[j][0],Math.min(CCNC_SHAPE_RANGE[j][1],v)));
  };
  // A car that moved to another slot is drawn there only: its old slot neither lingers nor fades out.
  const movedAway=(slot,source)=>{
@@ -728,12 +738,12 @@ function ccncBoxTransitions(frames,index,time){
   // A missing sample is shown at once as a clear dip (40%), then the box fades out.
   const alpha=fading?.4*(1-ease((time-frames[source+1].t)/fade)):1;
   if(alpha<=0)continue;
-  const type=ccncTruck(entry.target);
-  let height=1,marker=entry.marker,color=ccncTargetColor(entry.target),truck=type,animated=fading,shift=null;
+  const type=ccncShape(entry.target);
+  let height=1,marker=entry.marker,color=ccncTargetColor(entry.target),shape=type,animated=fading,shift=null;
   if(motion){
    const appearTime=fading?frames[source+1].t:time,run=runOf(source,slot,Math.max(rise,slide));
-   truck=truckAt(source,slot,entry,appearTime);
-   animated||=truck!==type;
+   shape=shapeAt(source,slot,entry,appearTime);
+   animated||=shape.some((v,j)=>v!==type[j]);
    // Glide between this sample and the next one while playing.
    if(!fading){
     const before=time<frames[index].t?index-1:index,after=before+1;
@@ -752,9 +762,9 @@ function ccncBoxTransitions(frames,index,time){
     }else{height=ease(since/rise);if(height<1)animated=true}
    }
   }
-  const length=CCNC_CAR_LENGTH+(CCNC_TRUCK_LENGTH-CCNC_CAR_LENGTH)*truck,width=CCNC_CAR_WIDTH+(CCNC_TRUCK_WIDTH-CCNC_CAR_WIDTH)*truck;
-  if(truck>0)color=mixColor(color,'#ffaa24',truck);
-  entries.push({...entry,marker,color,height,alpha,animated,shift,truck,length,width});  // shift: sliding in from another slot (k 0..1)
+  const [length,width,heightScale,truck,r,g,b,tint]=shape;
+  const boxColor=tint>0?'#'+[r,g,b].map((v,i)=>Math.round(parseInt(color.slice(1+2*i,3+2*i),16)*(1-tint)+v).toString(16).padStart(2,'0')).join(''):color;
+  entries.push({...entry,marker,color,boxColor,height,alpha,animated,shift,truck,length,width,heightScale});  // shift: sliding in from another slot (k 0..1)
  }
  return entries;
 }

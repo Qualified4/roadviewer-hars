@@ -2,41 +2,6 @@
 (()=>{
  const layer=document.getElementById('videoOverlay'),context=layer.getContext('2d'),video=document.getElementById('video'),button=document.getElementById('videoOverlayToggle'),status=document.getElementById('overlayStatus');
  const rgba=(hex,a)=>{const v=parseInt(hex.slice(1,7),16);return `rgba(${v>>16},${v>>8&255},${v&255},${Math.max(0,Math.min(1,a)).toFixed(3)})`};
- // Position on the rear arc, height in metres, fraction of the arc's width, brightness.
- // Two broad glows sit behind the uneven groups of narrow beams.
- const truckBeams=[
-  [.31,.96,.52,.29],[.68,.65,.43,.13],
-  [.136,.37,.087,.12],[.239,.83,.096,.30],[.26,1.28,.054,.66],
-  [.286,1.06,.037,.39],[.354,1.42,.068,.72],[.392,.72,.090,.28],
-  [.549,1.12,.041,.39],[.557,.88,.027,.17],[.725,.89,.063,.35],[.813,.38,.068,.12]
- ];
- let truckLight=null;
- function truckLightTexture(color,core){
-  // Keep one small canvas. The morph tints it in place as its colours change.
-  if(!truckLight){
-   const texture=document.createElement('canvas');texture.width=44;texture.height=120;
-   const brush=texture.getContext('2d'),profile=brush.createLinearGradient(0,0,texture.width,0);
-   for(let i=0;i<=24;i++){
-    const x=i/24,u=Math.abs(2*x-1),soft=Math.exp(-7*u*u)*(1-u*u)**1.6,center=Math.exp(-49*u*u);
-    profile.addColorStop(x,rgba('#ffffff',.59*soft+.41*center));
-   }
-   truckLight={texture,brush,profile};
-  }
-  const {texture,brush,profile}=truckLight;
-  if(truckLight.color!==color||truckLight.core!==core){
-   brush.globalCompositeOperation='copy';brush.fillStyle=profile;
-   brush.fillRect(0,0,texture.width,texture.height);
-   const rise=brush.createLinearGradient(0,texture.height,0,0);
-   for(let i=0;i<=8;i++){
-    const pos=i/8,remaining=1-pos;
-    rise.addColorStop(pos,rgba(mixColor(color,core,.6*remaining**2),remaining**1.7));
-   }
-   brush.globalCompositeOperation='source-in';brush.fillStyle=rise;
-   brush.fillRect(0,0,texture.width,texture.height);
-   truckLight.color=color;truckLight.core=core;
-  }
-  return texture;
- }
  let boxOpacity=.3;
  const opacitySlider=document.getElementById('ccncOpacity'),opacityValue=document.getElementById('ccncOpacityValue');
  try{const saved=localStorage.getItem('roadviewer-ccnc-opacity');if(saved!==null&&Number.isFinite(Number(saved)))boxOpacity=Math.max(0,Math.min(1,Number(saved)))}catch{}
@@ -172,7 +137,7 @@ let bsdHeight=.8;
   // Without ground ribbons (older data): the same passes as strokes.
   function lightLine(points,color,alpha=1,range=extent(points),dash=[],halo=true){if(!range)return;const style=fadeStyle(range,color);if(halo){strokeLine(points,style,9,.1*alpha,dash);strokeLine(points,style,3.6,.3*alpha,dash)}strokeLine(points,style,1.6,alpha,dash)}
   // A short mark at one distance (lead line or arc, vehicle mark, target bars): glow, halo and core, scaled by its size on screen.
-  function lightMark(points,style,scale,alpha=1,core=style){strokeLine(points,style,16*scale,.06*alpha);strokeLine(points,style,9*scale,.12*alpha);strokeLine(points,style,4.5*scale,.3*alpha);strokeLine(points,core,1.4+.8*scale,alpha)}
+  function lightMark(points,style,scale,alpha=1){strokeLine(points,style,16*scale,.06*alpha);strokeLine(points,style,9*scale,.12*alpha);strokeLine(points,style,4.5*scale,.3*alpha);strokeLine(points,style,1.4+.8*scale,alpha)}
   // The same mark with its glow in four even steps: lightMark's wide outer strokes showed as separate rings. The glow
   // reaches 12 (between lightMark's 9 and 16) and is as bright next to the core (about .42).
   function softMark(points,color,scale,alpha=1){
@@ -444,7 +409,7 @@ let bsdHeight=.8;
     leadMarkAt=road.distance;
     const arriving=ccncEntries.find(e=>e.shift&&sameCar(e.target));
     leadShape={points:mark.length===MARK?mark:Array.from({length:MARK},(_,i)=>[a[0]+(b[0]-a[0])*i/(MARK-1),a[1]+(b[1]-a[1])*i/(MARK-1)]),color,scale,merge:!!arriving&&!wasLead(arriving.shift.index,arriving.shift.x)};
-    if(!leadShape.merge||arriving.truck>0)lightMark(mark,sideFade(mark,color),scale,leadShape.merge?arriving.truck:1);
+    if(!leadShape.merge)lightMark(mark,sideFade(mark,color),scale);
     // TARGET 라벨 on: this label names the lead and the same car's FF box label steps aside (off: the FF label shows).
     targetLabelShown=on('targetLabels');if(targetLabelShown)groundLabel(`TARGET · ${road.distance.toFixed(1)} m`,(a[0]+b[0])/2,Math.max(...mark.map(p=>p[1]))+10+9*scale,color,1,labelSize(road.distance+RADAR_TO_CAMERA),sections?.[0]?.every(Boolean)&&sections[1]?.every(Boolean)?flatAt(road.distance+RADAR_TO_CAMERA,groundBasis(sections[0][0],sections[0][1],sections[0][0].map((v,k)=>(v-sections[1][0][k])/.5))):flatAt(road.distance+RADAR_TO_CAMERA));
    }
@@ -538,14 +503,14 @@ let bsdHeight=.8;
   // A vehicle (LF · FF · RF): a short arc of light on the ground around its rear and its label on the ground; with
   // 차량 박스 on, the 3D box stands on that mark as light: 1 px edges, brightest at the ground and fading upward (the top
   // nearly invisible), far face and depth edges dimmer, faces almost clear. LF/RF are dimmer than FF.
-  function drawBox({marker,color,target,height:growth,alpha:opacity,shift,truck,length,width}){
-   if(fcwActive&&target.slot==='FF')color='#ef4444';
-   const animatedHeight=boxHeight*growth*(1+truck),boxes=on('vehicleBoxes'),dim=target.slot==='FF'?1:.65;
+  function drawBox({marker,color,boxColor=color,target,height:growth,alpha:opacity,shift,truck,length,width,heightScale}){
+   if(fcwActive&&target.slot==='FF')color=boxColor='#ef4444';
+   const animatedHeight=boxHeight*growth*heightScale,boxes=on('vehicleBoxes'),dim=target.slot==='FF'?1:.65;
    if(!marker.box.every(p=>p?.length===3&&p.every(Number.isFinite)))return;
    const [b0,b1,b2]=marker.box,C=b0.map((v,k)=>(v+b1[k])/2),S=b0.map((v,k)=>(b1[k]-v)/CCNC_CAR_WIDTH),F=b0.map((v,k)=>(b2[k]-v)/CCNC_CAR_LENGTH);
    const up=b0.map((v,k)=>(marker.box[4][k]-v)/CCNC_REFERENCE_HEIGHT);
    // The projective basis is linear in metres. Scale about the rear centre before perspective division.
-   const base=truck===0?marker.box.slice(0,4):[0,length].flatMap(d=>[-width/2,width/2].map(s=>C.map((v,k)=>v+F[k]*d+S[k]*s)));
+   const base=length===CCNC_CAR_LENGTH&&width===CCNC_CAR_WIDTH?marker.box.slice(0,4):[0,length].flatMap(d=>[-width/2,width/2].map(s=>C.map((v,k)=>v+F[k]*d+S[k]*s)));
    const lift=(p,h,direction=up)=>p.map((v,k)=>v+direction[k]*h);
    const corners=[...base,...base.map((p,i)=>lift(p,animatedHeight,marker.box[i+4].map((v,k)=>(v-marker.box[i][k])/CCNC_REFERENCE_HEIGHT)))].map(proj);
    if(!corners.every(Boolean))return;
@@ -554,38 +519,16 @@ let bsdHeight=.8;
    const ring=(w,depth,back)=>Array.from({length:MARK},(_,i)=>{const a=Math.PI*i/(MARK-1);return C.map((v,k)=>v-S[k]*w*Math.cos(a)+F[k]*(depth*(1-Math.sin(a))-back))});
    const arc=ring(.6*width,1,.3),mark=arc.map(proj);
    const markAlpha=opacity*dim*(boxes?1:.4+.6*growth);
-   let points=mark,tone=color,size=scale,strength=markAlpha,skip=sameCar(target),sharesLeadMark=skip;
+   let points=mark,tone=color,size=scale,strength=markAlpha,skip=sameCar(target);
    if(shift&&mark.every(Boolean)){
     if(skip&&leadShape){  // arriving at the lead: the ring grows into the lead mark (or dissolves into one already shown)
      points=blend(mark,leadShape.points,shift.k);tone=mixColor(color,leadShape.color,shift.k);size=scale+(leadShape.scale-scale)*shift.k;
      strength=leadShape.merge?markAlpha+(1-markAlpha)*shift.k:markAlpha*(1-shift.k);skip=false;
     }else if(shift.slot==='FF'&&wasLead(shift.index,shift.x)&&!skip){  // it was the lead and left: the lead mark's shape shrinks to the ring
-     const wide=ring(1.3,1.1,0).map(proj),k=1-shift.k;if(wide.every(Boolean)){points=blend(mark,wide,k);tone=mixColor(color,'#7be5ff',k);strength=markAlpha+(opacity-markAlpha)*k;sharesLeadMark=true}
+     const wide=ring(1.3,1.1,0).map(proj),k=1-shift.k;if(wide.every(Boolean)){points=blend(mark,wide,k);tone=mixColor(color,'#7be5ff',k);strength=markAlpha+(opacity-markAlpha)*k}
     }
    }
-   const groundCore=truck>0?mixColor(color,'#ffd45c',.4*truck):color;
-   if(points.every(Boolean)&&!skip&&(!sharesLeadMark||truck<1)){
-    const style=sideFade(points,tone),core=truck>0&&!sharesLeadMark?sideFade(points,groundCore):style;
-    lightMark(points,style,size,strength*(sharesLeadMark?1-truck:1),core);
-   }
-   if(truck>0&&mark.every(Boolean)){
-    const alpha=markAlpha*truck;
-    if(sharesLeadMark)lightMark(mark,sideFade(mark,color),scale,alpha,sideFade(mark,groundCore));
-    if(growth>0){
-     const texture=truckLightTexture(color,groundCore),arcWidth=Math.abs(mark.at(-1)[0]-mark[0][0]);
-     for(const [position,height,spread,strength] of truckBeams){
-      const index=position*(MARK-1),i=Math.floor(index),fraction=index-i;
-      const source=arc[i].map((v,k)=>v+(arc[i+1][k]-v)*fraction);
-      const bottom=proj(source),top=proj(lift(source,height*growth));
-      if(!bottom||!top)continue;
-      const dx=top[0]-bottom[0],dy=top[1]-bottom[1],rise=Math.hypot(dx,dy),width=arcWidth*spread;
-      if(rise<.5||width<1)continue;
-      context.save();context.translate(...bottom);context.rotate(Math.atan2(dx,-dy));
-      context.globalAlpha=alpha*strength;context.drawImage(texture,-width/2,-rise,width,rise);
-      context.restore();
-     }
-    }
-   }
+   if(points.every(Boolean)&&!skip)lightMark(points,sideFade(points,tone),size,strength);
    if(boxes){
     const faces=(animatedHeight===0?[[0,1,3,2]]:[[0,1,5,4],[4,5,7,6],[1,3,7,5],[2,0,4,6],[3,2,6,7],[0,2,3,1]]).map(face=>{
      const points=face.map(i=>corners[i]),area=points.reduce((sum,p,i)=>{const q=points[(i+1)%points.length];return sum+p[0]*q[1]-q[0]*p[1]},0);
@@ -599,7 +542,7 @@ let bsdHeight=.8;
      const top=truck>0&&upper.length>0?oldTop+(Math.max(...upper.map(i=>corners[i][1]))-oldTop)*truck:oldTop;
      if(top>=bottom)continue;
      const gradient=context.createLinearGradient(0,bottom,0,top);
-     gradient.addColorStop(0,rgba(color,(.35+.22*truck)*boxOpacity));gradient.addColorStop(1,rgba(color,0));context.fillStyle=gradient;context.globalAlpha=opacity*dim*(roof?1-truck:1);
+     gradient.addColorStop(0,rgba(boxColor,(.35+.22*truck)*boxOpacity));gradient.addColorStop(1,rgba(boxColor,0));context.fillStyle=gradient;context.globalAlpha=opacity*dim*(roof?1-truck:1);
      context.beginPath();points.forEach(([x,y],i)=>i?context.lineTo(x,y):context.moveTo(x,y));context.closePath();context.fill();
     }
     const edges=new Map();
@@ -607,7 +550,7 @@ let bsdHeight=.8;
     for(const {a,b,front} of edges.values()){
      if(a>=4&&truck===1)continue;
      const base=opacity*dim*(front?1:.4*(1-.5*boxOpacity)),level=i=>i<4?.95:.1*(1-truck);
-     const style=a<4&&b>=4?(()=>{const g=context.createLinearGradient(...corners[a],...corners[b]);g.addColorStop(0,rgba(color,level(a)));g.addColorStop(1,rgba(color,level(b)));return g})():rgba(color,level(a));
+     const style=a<4&&b>=4?(()=>{const g=context.createLinearGradient(...corners[a],...corners[b]);g.addColorStop(0,rgba(boxColor,level(a)));g.addColorStop(1,rgba(boxColor,level(b)));return g})():rgba(boxColor,level(a));
      if(b<4)strokeLine([corners[a],corners[b]],style,3,.2*base);
      strokeLine([corners[a],corners[b]],style,1,base,[],1);  // already a hairline: 1 px on every picture size
     }
