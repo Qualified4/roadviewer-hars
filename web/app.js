@@ -309,6 +309,16 @@ function expandReplayData(replay){
  // in the first LEADING_FILL s take a value they lack from the first frame that has it within that window, never later.
  const start=replay.frames[0]?.t??0,leading=replay.frames.filter(frame=>frame.t-start<=LEADING_FILL);
  for(const frame of leading)for(const key of Object.keys(frame))if(frame[key]===null){const source=leading.find(f=>f.t>frame.t&&f[key]!=null);if(source)frame[key]=source[key]}
+ if(!Array.isArray(replay.fcwEvents)){
+  const derived=[];
+  for(const frame of replay.frames){
+   if(frame.fcw!==true||!Number.isFinite(frame.t))continue;
+   const prev=derived.at(-1);
+   if(prev&&frame.t-prev.end<=.25){prev.end=frame.t;prev.ticks++}
+   else derived.push({start:frame.t,end:frame.t,ticks:1,alertText1:frame.fcwAlert?.text1,alertText2:frame.fcwAlert?.text2,alertType:frame.fcwAlert?.type,alertStatus:frame.fcwAlert?.status});
+  }
+  replay.fcwEvents=derived;
+ }
  return replay;
 }
 const videoLabels={front:'고화질 전방',qcamera:'전방 · 저용량',wide:'와이드'};
@@ -441,7 +451,7 @@ async function loadData(){const id=location.pathname.split('/').filter(Boolean).
   throw Error(issue?.message||'로그를 불러오지 못했습니다. 목록을 확인하세요.');
  }
  playbackLeaseSupported=res.headers.get('X-RoadViewer-Playback')==='1';
- data=expandReplayData(await readReplayJson(res));showError('');document.body.classList.remove('replay-loading');renderRecordingName($('routeName'),data.route,recordingNameFiles).id='route';placeholderTitle();$('details').textContent=`${data.frames.length.toLocaleString()} 모델 프레임 · ${data.video?'영상 있음':'영상 없음'}`;$('seek').max=data.duration;$('end').textContent=clock(data.duration);$('warnings').textContent=data.warnings.join('\n');$('warnings').hidden=!data.warnings.length;$('noVideo').hidden=!!data.video;v.hidden=!data.video;t=0;const source=setupVideoSources();if(source){selectVideo(source)}else{videoSource=null;setPlaybackState(true,'재생 준비 완료')}updateVideoBuffer();setTime(0)}
+ data=expandReplayData(await readReplayJson(res));showError('');document.body.classList.remove('replay-loading');renderRecordingName($('routeName'),data.route,recordingNameFiles).id='route';placeholderTitle();$('details').textContent=`${data.frames.length.toLocaleString()} 모델 프레임 · ${data.video?'영상 있음':'영상 없음'}`;$('seek').max=data.duration;$('end').textContent=clock(data.duration);$('warnings').textContent=data.warnings.join('\n');$('warnings').hidden=!data.warnings.length;$('noVideo').hidden=!!data.video;v.hidden=!data.video;renderFcwTimeline();t=0;const source=setupVideoSources();if(source){selectVideo(source)}else{videoSource=null;setPlaybackState(true,'재생 준비 완료')}updateVideoBuffer();setTime(0)}
 // Transport presses glow and fade instead of rippling ([data-glow], ripple.js); the keys light their buttons too.
 const flash=button=>window.rvGlow?.(button);
 $('play').onclick=toggle;$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);$('seek').oninput=()=>{setTime(Number($('seek').value));last=performance.now()};$('speed').onchange=()=>v.playbackRate=Number($('speed').value);
@@ -463,7 +473,7 @@ function seekFromX(point){
  const bar=document.querySelector('.seekbar');let touchId=null;
  const own=e=>[...e.changedTouches].find(t=>t.identifier===touchId);
  bar.addEventListener('touchstart',e=>{
-  if(loading||touchId!==null||e.target.closest('.bookmark-marker'))return;
+  if(loading||touchId!==null||e.target.closest('.bookmark-marker,.fcw-marker'))return;
   const t=e.changedTouches[0];touchId=t.identifier;e.preventDefault();
   seekPointer='touch';pauseVideo();seekFromX(t);
  },{passive:false});
@@ -882,6 +892,52 @@ function renderDriveHud(frame,available){
   ev.dataset.active=active;ev.setAttribute('aria-label',`EV 모드 ${active==='true'?'켜짐':'꺼짐'}`);
  }
 }
+function fcwSpanAt(time){
+ const events=data?.fcwEvents;if(!Array.isArray(events)||!Number.isFinite(time))return null;
+ return events.find(ev=>time>=ev.start-.025&&time<=ev.end+.025)||null;
+}
+function fcwLabelParts(alert,span){
+ const t1=alert?.text1||span?.alertText1||'',t2=alert?.text2||span?.alertText2||'';
+ if(t1&&t2)return {title:`${t1} · ${t2}`,sub:'FCW'};
+ if(t1)return {title:t1,sub:'FCW'};
+ return {title:'전방 충돌 경고',sub:'FCW'};
+}
+function renderFcwTimeline(){
+ const markers=$('fcwMarkers'),legend=$('legendFcw'),summary=$('fcwSummary');
+ markers.replaceChildren();summary.replaceChildren();
+ const events=Array.isArray(data?.fcwEvents)?data.fcwEvents:[],duration=data?.duration;
+ legend.hidden=!events.length;
+ summary.hidden=!events.length;
+ if(!events.length||!(duration>0))return;
+ const label=document.createElement('span');label.className='fcw-summary-label';label.textContent=`전방 충돌 경고 · FCW ${events.length}건`;summary.append(label);
+ for(const ev of events){
+  const a=Math.max(0,Math.min(duration,ev.start)),b=Math.max(a,Math.min(duration,ev.end));
+  const parts=fcwLabelParts(null,ev),dur=Math.max(0,b-a),detail=`${clock(a)} · ${parts.title}${dur>=.05?` (${dur.toFixed(1)}s)`:''}`;
+  const marker=document.createElement('button');marker.type='button';marker.className='fcw-marker';
+  marker.style.left=(a/duration*100)+'%';marker.style.width=((b-a)/duration*100)+'%';
+  marker.title=detail;marker.setAttribute('aria-label',`FCW 경고 ${detail}`);
+  marker.onclick=()=>{if(!data||loading)return;setTime(ev.start);last=performance.now()};
+  markers.append(marker);
+  const jump=document.createElement('button');jump.type='button';jump.className='fcw-jump';
+  jump.textContent=`${clock(a)}${dur>=.05?` · ${dur.toFixed(1)}s`:''}${ev.alertText1?` · ${ev.alertText1}`:''}`;
+  jump.title=`${detail} 시점으로 이동`;jump.setAttribute('aria-label',jump.title);
+  jump.onclick=()=>{if(!data||loading)return;setTime(ev.start);last=performance.now()};
+  summary.append(jump);
+ }
+}
+function renderFcwHud(frame,available){
+ const el=$('videoFcw');
+ const span=available?fcwSpanAt(frame.t):null;
+ const active=available&&(frame.fcw===true||!!span);
+ el.hidden=!active;
+ if(!active){delete el.dataset.fcwActive;return}
+ const parts=fcwLabelParts(frame.fcwAlert,span);
+ const titleEl=$('videoFcwTitle'),subEl=$('videoFcwSub');
+ if(titleEl.textContent!==parts.title)titleEl.textContent=parts.title;
+ if(subEl.textContent!==parts.sub)subEl.textContent=parts.sub;
+ el.dataset.fcwActive='true';
+ el.setAttribute('aria-label',`${parts.title} (${parts.sub})`);
+}
 let renderedFrame='',telemetryAt=-Infinity;
 function render(lazy){
  // Playback (lazy) updates the vehicle graphs at most 30 times a second, whatever the display rate.
@@ -1037,6 +1093,7 @@ function render(lazy){
  renderSteering(f);
  $('egoSpeed').textContent=frameAvailable(f)&&Number.isFinite(f.egoSpeedKph)?f.egoSpeedKph.toFixed(1):'—';
  renderDriveHud(f,frameAvailable(f));
+ renderFcwHud(f,frameAvailable(f));
  if(valid&&f.selected)length($('lead'),f.selected.x,1,false);else $('lead').textContent='앞차 미감지';$('lead').title=f.selected?(f.selected.radar?'레이더 사용':'비전 기반'):'';$('frame').textContent=frameAvailable(f)?'FRAME '+f.id:'FRAME —';
 }
 // Folded details keep their rows untouched. Open tables retain row/cell identity across model frames.

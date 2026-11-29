@@ -512,10 +512,12 @@ pub async fn prepare(
         let ev_mode_available=car_states.iter().any(|row| row.valid && row.value["evModeValid"] == true);
         let counts=std::mem::take(&mut decoded.counts);
         drop(decoded);
+        let fcw_events = replay::fcw_events(&frames);
         let mut data=json!({"route":label,"key":&store::sha(cache_seed)[..20],"duration":duration,"logStart":log_start,"logEnd":log_end,"video":video,"videos":videos,"defaultVideo":default_video,"warnings":warnings,"counts":counts});
         // json!(frames) serializes a borrowed value and clones the entire replay.
         // Transfer ownership instead; compact the sole frame tree in place.
         data["frames"]=Value::Array(frames);
+        if !fcw_events.is_empty() {data["fcwEvents"]=json!(fcw_events);}
         if gear_available {data["gearAvailable"]=json!(true);}
         if ev_mode_available {data["evModeAvailable"]=json!(true);}
         replay::compact(&mut data);

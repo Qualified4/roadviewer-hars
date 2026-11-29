@@ -1,5 +1,5 @@
 {
  "about": "Every browser-groups.json entry runs once and must pass. test_gate_rules.py checks the manifest and the verdict rules.",
- "entries": 51,
+ "entries": 52,
  "restart_allowed": ["maps[map_parts=many,leak]"]
 }

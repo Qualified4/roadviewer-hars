@@ -452,6 +452,131 @@ pub fn origin(decoded: &Decoded) -> anyhow::Result<f64> {
         .context("이 로그에 modelV2 데이터가 없습니다.")
 }
 
+fn is_fcw_alert_type(alert_type: &str) -> bool {
+    alert_type.split('/').next().is_some_and(|head| {
+        head.eq_ignore_ascii_case("fcw") || head.eq_ignore_ascii_case("stockfcw")
+    })
+}
+
+fn onroad_has_fcw(events: &Value) -> bool {
+    arr(events).iter().any(|ev| {
+        ev["name"].as_str().is_some_and(|name| {
+            name.eq_ignore_ascii_case("fcw") || name.eq_ignore_ascii_case("stockfcw")
+        })
+    })
+}
+
+pub fn fcw_events(frames: &[Value]) -> Vec<Value> {
+    struct Span {
+        start: f64,
+        end: f64,
+        ticks: usize,
+        plan_ticks: usize,
+        text1: Option<String>,
+        text2: Option<String>,
+        alert_type: Option<String>,
+        alert_status: Option<String>,
+        sources: std::collections::BTreeSet<String>,
+    }
+    let mut spans: Vec<Span> = Vec::new();
+    for frame in frames {
+        if frame["fcw"] != true {
+            continue;
+        }
+        let Some(t) = num(&frame["t"]) else {
+            continue;
+        };
+        let span = match spans.last_mut() {
+            Some(prev) if t - prev.end <= 0.25 => {
+                prev.end = t;
+                prev.ticks += 1;
+                prev
+            }
+            _ => {
+                spans.push(Span {
+                    start: t,
+                    end: t,
+                    ticks: 1,
+                    plan_ticks: 0,
+                    text1: None,
+                    text2: None,
+                    alert_type: None,
+                    alert_status: None,
+                    sources: std::collections::BTreeSet::new(),
+                });
+                spans.last_mut().unwrap()
+            }
+        };
+        for src in arr(&frame["fcwSources"]).iter().filter_map(Value::as_str) {
+            if src == "longitudinalPlan" {
+                span.plan_ticks += 1;
+            }
+            span.sources.insert(src.to_owned());
+        }
+        if let Some(alert) = frame.get("fcwAlert").and_then(Value::as_object) {
+            if span.text1.is_none() {
+                span.text1 = alert
+                    .get("text1")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+            if span.text2.is_none() {
+                span.text2 = alert
+                    .get("text2")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+            if span.alert_type.is_none() {
+                span.alert_type = alert
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+            if span.alert_status.is_none() {
+                span.alert_status = alert
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+        }
+    }
+    spans
+        .into_iter()
+        .map(|s| {
+            let mut obj = serde_json::Map::new();
+            obj.insert("start".into(), json!(r(s.start, 3)));
+            obj.insert("end".into(), json!(r(s.end, 3)));
+            obj.insert("ticks".into(), json!(s.ticks));
+            if s.plan_ticks > 0 {
+                obj.insert("planTicks".into(), json!(s.plan_ticks));
+            }
+            if let Some(v) = s.text1 {
+                obj.insert("alertText1".into(), json!(v));
+            }
+            if let Some(v) = s.text2 {
+                obj.insert("alertText2".into(), json!(v));
+            }
+            if let Some(v) = s.alert_type {
+                obj.insert("alertType".into(), json!(v));
+            }
+            if let Some(v) = s.alert_status {
+                obj.insert("alertStatus".into(), json!(v));
+            }
+            if !s.sources.is_empty() {
+                obj.insert(
+                    "sources".into(),
+                    json!(s.sources.into_iter().collect::<Vec<_>>()),
+                );
+            }
+            Value::Object(obj)
+        })
+        .collect()
+}
+
 pub fn frames(
     decoded: &Decoded,
     mut progress: impl FnMut(usize, usize),
@@ -614,11 +739,64 @@ pub fn frames(
         let gap = held(&bars, stamp);
         let plan = view.past("longitudinalPlan", stamp, 150e6, false);
         let car = view.past("carState", stamp, 150e6, false);
+        let sd = view.past("selfdriveState", stamp, 150e6, false);
+        let onroad = view.past("onroadEvents", stamp, 150e6, false);
         let gap_target = plan
             .and_then(|v| num(&v["desiredDistance"]))
             .filter(|v| *v > 0.)
             .map(|v| r(v, 1));
         let mut frame = json!({"t":r(time-origin,6),"id":m["frameId"],"egoSpeedKph":speed,"steering":steering.at(&view,stamp),"valid":row.valid,"position":points2(m.get("position").unwrap_or(&empty))?,"lanes":lines("laneLines")?,"laneY0":firsts("laneLines"),"lp":m["laneLineProbs"],"edges":lines("roadEdges")?,"edgeY0":firsts("roadEdges"),"es":m["roadEdgeStds"],"leads":leads,"selected":selected,"radarTargets":targets,"liveTracks":tracks,"liveTracksValid":live_valid,"liveTracksDeltaMs":live_delta,"ccncTargets":restore(&held(&commands,stamp),m,row.valid),"ccncRearTargets":if commands.is_empty(){Value::Null}else{held(&rears,stamp)},"ccncRoad":held(&roads,stamp),"roadSignals":held(&signals,stamp),"gap":if gap.as_u64().is_some_and(|v|(1..=4).contains(&v)){gap}else{Value::Null},"gapTarget":gap_target,"cameraInfo":info,"overlay":overlay(&info,m)?});
+        let plan_fcw = plan.is_some_and(|v| v["fcw"] == true);
+        let stock_fcw = car.is_some_and(|v| v["stockFcw"] == true);
+        let onroad_fcw = onroad.is_some_and(onroad_has_fcw);
+        let sd_alert_type = sd
+            .and_then(|v| v["alertType"].as_str())
+            .filter(|s| !s.is_empty());
+        let sd_fcw = sd_alert_type.is_some_and(is_fcw_alert_type);
+        if plan_fcw || stock_fcw || onroad_fcw || sd_fcw {
+            frame["fcw"] = json!(true);
+            let mut sources = Vec::new();
+            if plan_fcw {
+                sources.push("longitudinalPlan");
+            }
+            if onroad_fcw {
+                sources.push("onroadEvents");
+            }
+            if sd_fcw {
+                sources.push("selfdriveState");
+            }
+            if stock_fcw {
+                sources.push("carState");
+            }
+            frame["fcwSources"] = json!(sources);
+            if sd_fcw {
+                let mut alert = serde_json::Map::new();
+                if let Some(t1) = sd
+                    .and_then(|v| v["alertText1"].as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    alert.insert("text1".into(), json!(t1));
+                }
+                if let Some(t2) = sd
+                    .and_then(|v| v["alertText2"].as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    alert.insert("text2".into(), json!(t2));
+                }
+                if let Some(at) = sd_alert_type {
+                    alert.insert("type".into(), json!(at));
+                }
+                if let Some(st) = sd
+                    .and_then(|v| v["alertStatus"].as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    alert.insert("status".into(), json!(st));
+                }
+                if !alert.is_empty() {
+                    frame["fcwAlert"] = Value::Object(alert);
+                }
+            }
+        }
         // Store HUD changes only. An explicit default clears the previous value after a gap.
         let hud = [
             (
