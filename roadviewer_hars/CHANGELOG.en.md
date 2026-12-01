@@ -1,3 +1,8 @@
+## 2.4.2
+
+- Library list: replaced the 7-way per-frame paint fold animation on drive cards with lightweight `overflow: hidden` + compositor `transform`/`opacity` motion and clamped long-drive fold travel to the viewport height. Added `content-visibility: auto` on segment rows (`.log-row`), animation-frame chunked mounting for drives over 20 segments, async row thumbnail decoding, and batched tag overflow measurement to eliminate layout thrashing (#98).
+- Replay overlay: aligned 3D vehicle boxes with the forward driving path tangent first and added confidence-based lane/path tangent fallback for adjacent-lane vehicles (#99).
+
 ## 2.4.1
 
 - Graphs tab: on short portrait screens the graph list now ends just above the playback bar (12 px) even when scrolled to the bottom; its height and the page bottom padding are refitted when the playback bar or video size changes. The fixed 320 px minimum height is gone (#96).
