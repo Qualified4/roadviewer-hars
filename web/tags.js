@@ -24,23 +24,53 @@ function recordingTagBadges(tags=[],limit=4){
  }
  return group;
 }
-// One measurement per group: the chips' own widths (unsqueezed while .is-measuring) against the line's width. At least
-// one chip stays; it alone may be cut short with "…".
-function fitTagGroup(group){
- const chips=[...group.querySelectorAll(':scope>.recording-tag')],more=group.querySelector(':scope>.tag-overflow');
- if(!more||!group.clientWidth)return;
- // The line's exact width: clientWidth is rounded, and at a fractional width (screen scaling such as 125 %) a row a
- // fraction of a pixel too wide counted as fitting, squeezing every chip by a hair and ending each with "…".
- const width=group.getBoundingClientRect().width,key=width.toFixed(2)+'/'+chips.length;if(group.dataset.fit===key)return;
- for(const chip of chips)chip.hidden=false;more.hidden=false;more.textContent='+'+chips.length;group.classList.add('is-measuring');
- const room=width,gap=parseFloat(getComputedStyle(group).columnGap)||0,widths=chips.map(chip=>chip.getBoundingClientRect().width),spare=more.getBoundingClientRect().width+gap;
- group.classList.remove('is-measuring');
- let shown=chips.length,used=widths.reduce((sum,width)=>sum+width,0)+gap*(chips.length-1);
- if(used>room+.01){used=spare;shown=0;while(shown<chips.length&&used+widths[shown]+(shown?gap:0)<=room+.01){used+=widths[shown]+(shown?gap:0);shown++}shown=Math.max(1,shown)}
- chips.forEach((chip,i)=>{chip.hidden=i>=shown});more.hidden=shown===chips.length;more.textContent='+'+(chips.length-shown);more.title=chips.slice(shown).map(chip=>chip.textContent).join(', ');
- group.dataset.fit=key;
+// Batch measurement across all resized groups (Read widths -> Write measuring state -> Read chip widths -> Write final
+// visibility) so unfolding a long drive with tagged rows triggers one layout instead of N forced synchronous layouts.
+// Groups inside a folding card's segment list wait for rv:foldend so the 300 ms fold stays free of layout thrashing.
+const deferredTagGroups=new Set();
+function fitTagGroups(groups){
+ const items=[];
+ // Phase 1 (Read): gather exact container widths and skip unchanged/hidden groups.
+ for(const group of groups){
+  if(!group?.isConnected)continue;
+  if(group.closest('.log-route.is-folding>.log-route-segments')){deferredTagGroups.add(group);continue}
+  const chips=[...group.querySelectorAll(':scope>.recording-tag')],more=group.querySelector(':scope>.tag-overflow');
+  if(!more||!group.clientWidth)continue;
+  // The line's exact width: clientWidth is rounded, and at a fractional width (screen scaling such as 125 %) a row a
+  // fraction of a pixel too wide counted as fitting, squeezing every chip by a hair and ending each with "…".
+  const width=group.getBoundingClientRect().width,key=width.toFixed(2)+'/'+chips.length;
+  if(group.dataset.fit===key)continue;
+  items.push({group,chips,more,room:width,key});
+ }
+ if(!items.length)return;
+ // Phase 2 (Write): reveal every chip and enter measuring mode for all groups before any layout read.
+ for(const {group,chips,more} of items){
+  for(const chip of chips)chip.hidden=false;
+  more.hidden=false;more.textContent='+'+chips.length;group.classList.add('is-measuring');
+ }
+ // Phase 3 (Read): measure all chip widths and +N width in one shared layout pass.
+ for(const item of items){
+  const {group,chips,more}=item;
+  item.gap=parseFloat(getComputedStyle(group).columnGap)||0;
+  item.widths=chips.map(chip=>chip.getBoundingClientRect().width);
+  item.spare=more.getBoundingClientRect().width+item.gap;
+ }
+ // Phase 4 (Write): apply final visibility and exit measuring mode.
+ for(const {group,chips,more,room,key,gap,widths,spare} of items){
+  group.classList.remove('is-measuring');
+  let shown=chips.length,used=widths.reduce((sum,width)=>sum+width,0)+gap*(chips.length-1);
+  if(used>room+.01){used=spare;shown=0;while(shown<chips.length&&used+widths[shown]+(shown?gap:0)<=room+.01){used+=widths[shown]+(shown?gap:0);shown++}shown=Math.max(1,shown)}
+  chips.forEach((chip,i)=>{chip.hidden=i>=shown});more.hidden=shown===chips.length;more.textContent='+'+(chips.length-shown);more.title=chips.slice(shown).map(chip=>chip.textContent).join(', ');
+  group.dataset.fit=key;
+ }
 }
-const tagFit=new ResizeObserver(entries=>{for(const entry of entries)fitTagGroup(entry.target)});
+function fitTagGroup(group){fitTagGroups([group])}
+const tagFit=new ResizeObserver(entries=>fitTagGroups(entries.map(entry=>entry.target)));
+document.addEventListener('rv:foldend',()=>{
+ if(!deferredTagGroups.size)return;
+ const pending=[...deferredTagGroups];deferredTagGroups.clear();
+ fitTagGroups(pending);
+});
 // +N: every tag of the log (or route) in a small popup beside the button. It opens downwards, or upwards when it does
 // not fit above the bottom tabs; a press outside, Escape, scrolling or resizing closes it. The list replaces its tag
 // chips on every poll, so the popup stands on its own once shown.

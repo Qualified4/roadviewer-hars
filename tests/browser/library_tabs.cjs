@@ -205,24 +205,25 @@ const {showTab,waitForSteadyLayout}=require('./browser-helpers.cjs');
    await page.waitForTimeout(400);const after=await open();await page.mouse.click(spot.gap.x,spot.gap.y);await page.waitForTimeout(400);
    assert.equal(await open(),after,'a tap between the buttons does not fold the card');
    await page.mouse.click(spot.x,spot.y);await page.waitForFunction(b=>document.querySelector('.log-route[data-route="0000041b--a1b2c3d4e5"]').open===b,before);await page.waitForTimeout(400)}
-  // While a card folds, its header's lower corners ease to square (and back) and the list slides out from behind it the sliding list on an opaque background (on phones the list's clip can trail its slide); shades under the divider and over
-  // the closing edge follow how folded the card is: fading out as it opens, coming in as it closes; none remain at rest.
-  {const shade=()=>card.evaluate(e=>{const s=e.querySelector(':scope>summary'),of=name=>s.getAnimations({subtree:true}).find(a=>a.effect.target===s&&a.effect.pseudoElement===name)?.effect.getKeyframes().map(f=>Number(f.opacity));
-    const list=e.querySelector('.log-route-segments'),after=list.getAnimations({subtree:true}).find(a=>a.effect.target===list&&a.effect.pseudoElement==='::after')?.effect.getKeyframes().map(f=>Number(f.opacity)),before=of('::before'),heights=s.getAnimations({subtree:true}).find(a=>a.effect.target===s&&a.effect.pseudoElement==='::after')?.effect.getKeyframes().map(f=>parseFloat(f.height));
-    const css=getComputedStyle(s),corner=s.getAnimations().find(a=>!a.effect.pseudoElement)?.effect.getKeyframes().map(f=>parseFloat(f.borderBottomLeftRadius));return {corners:corner&&[corner[0],corner.at(-1)],behind:getComputedStyle(e.querySelector('.log-route-segments')).zIndex,folding:e.classList.contains('is-folding'),z:css.zIndex,opaque:css.backgroundImage!=='none'||!/rgba\(0, 0, 0, 0\)|transparent/.test(css.backgroundColor),divider:css.boxShadow.includes('inset'),after:after&&[after[0],after.at(-1)],strip:heights&&[heights[0],heights.at(-1)],same:JSON.stringify(after)===JSON.stringify(before)}});
+  // While a card folds, the card clips cleanly via overflow:hidden while the elevated header stays on top (z-index: 1,
+  // opaque surface) and the segment list animates only compositor-friendly transform + opacity (no per-frame clip-path
+  // or dynamic pseudo-element shadow repaints); nothing remains after the fold.
+  {const foldState=()=>card.evaluate(e=>{const s=e.querySelector(':scope>summary'),list=e.querySelector('.log-route-segments');
+    const bodyAnim=list.getAnimations().find(a=>!a.effect.pseudoElement),frames=bodyAnim?.effect.getKeyframes()||[];
+    const pseudoAnims=e.getAnimations({subtree:true}).filter(a=>a.effect.pseudoElement&&(a.effect.target===s||a.effect.target===list)).length;
+    const css=getComputedStyle(s);
+    return {folding:e.classList.contains('is-folding'),overflow:e.style.overflow,z:css.zIndex,opaque:css.backgroundImage!=='none'||!/rgba\(0, 0, 0, 0\)|transparent/.test(css.backgroundColor),pseudoAnims,hasClip:frames.some(f=>f.clipPath&&f.clipPath!=='none'),opacity:frames.length?[Number(frames[0].opacity),Number(frames.at(-1).opacity)]:null}});
    const wasOpen=await card.evaluate(e=>e.open);
-   // The card's outline is drawn around the header and the visible panel (summary::after) while it folds.
-   const [head,stripFull]=await card.evaluate(e=>{const o=e.open,s=e.querySelector(':scope>summary').offsetHeight;e.open=true;const h=e.clientHeight-s;e.open=o;return [s,h]});
-   const near=(a,b)=>a&&Math.abs(a[0]-b[0])<3&&Math.abs(a[1]-b[1])<3;
-   if(wasOpen){await card.locator('.log-route-chevron').click();await card.evaluate(e=>e.classList.contains('is-folding')?new Promise(done=>{const o=new MutationObserver(()=>{if(!e.classList.contains('is-folding')){o.disconnect();done()}});o.observe(e,{attributes:true,attributeFilter:['class']})}):null)}
+   const waitFold=()=>card.evaluate(e=>e.classList.contains('is-folding')?new Promise(done=>{const o=new MutationObserver(()=>{if(!e.classList.contains('is-folding')){o.disconnect();done()}});o.observe(e,{attributes:true,attributeFilter:['class']})}):null);
+   if(wasOpen){await card.locator('.log-route-chevron').click();await waitFold()}
    await card.locator('.log-route-chevron').click();
-   {const s=await shade();assert(near(s.strip,[head,head+stripFull]),'opening: the drawn outline grows from the header to the whole card '+JSON.stringify(s.strip));delete s.strip;assert.deepEqual(s,{corners:[16,0],behind:'auto',folding:true,z:'1',opaque:true,divider:true,after:[1,0],same:true},'opening: header on top, shades fade out')}
-   await card.evaluate(e=>e.classList.contains('is-folding')?new Promise(done=>{const o=new MutationObserver(()=>{if(!e.classList.contains('is-folding')){o.disconnect();done()}});o.observe(e,{attributes:true,attributeFilter:['class']})}):null);
+   assert.deepEqual(await foldState(),{folding:true,overflow:'hidden',z:'1',opaque:true,pseudoAnims:0,hasClip:false,opacity:[0,1]},'opening: lightweight overflow clip + compositor transform/opacity without pseudo-element shadow repaints');
+   await waitFold();
    await card.locator('.log-route-chevron').click();
-   {const s=await shade();assert(near(s.strip,[head+stripFull,head]),'closing: the drawn outline shrinks back to the header '+JSON.stringify(s.strip));delete s.strip;assert.deepEqual(s,{corners:[0,16],behind:'auto',folding:true,z:'1',opaque:true,divider:true,after:[0,1],same:true},'closing: header on top, shades come in')}
-   await card.evaluate(e=>e.classList.contains('is-folding')?new Promise(done=>{const o=new MutationObserver(()=>{if(!e.classList.contains('is-folding')){o.disconnect();done()}});o.observe(e,{attributes:true,attributeFilter:['class']})}):null);
-   assert.deepEqual(await card.evaluate(e=>[e.open,e.classList.contains('is-folding'),getComputedStyle(e.querySelector(':scope>summary'),'::after').content]),[false,false,'none'],'nothing remains after the fold');
-   if(wasOpen){await card.locator('.log-route-chevron').click();await card.evaluate(e=>e.classList.contains('is-folding')?new Promise(done=>{const o=new MutationObserver(()=>{if(!e.classList.contains('is-folding')){o.disconnect();done()}});o.observe(e,{attributes:true,attributeFilter:['class']})}):null)}}
+   assert.deepEqual(await foldState(),{folding:true,overflow:'hidden',z:'1',opaque:true,pseudoAnims:0,hasClip:false,opacity:[1,0]},'closing: lightweight overflow clip + compositor transform/opacity without pseudo-element shadow repaints');
+   await waitFold();
+   assert.deepEqual(await card.evaluate(e=>[e.open,e.classList.contains('is-folding'),e.style.overflow,getComputedStyle(e.querySelector(':scope>summary'),'::after').content]),[false,false,'','none'],'nothing remains after the fold');
+   if(wasOpen){await card.locator('.log-route-chevron').click();await waitFold()}}
   assert.deepEqual(errors,[]);
   // Tapping a ready row plays it.
   await page.locator('.log-row[data-id="041b0"] .log-meta').click();await page.waitForURL('https://rv.test/view/041b0/');

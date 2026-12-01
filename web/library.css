@@ -535,19 +535,12 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
    screen recording scripted taps: 5 blank frames per 24 taps and 3 thumbnail blinks per 33 without this, none with it,
    in both themes, at the same frame pacing. Turning content-visibility off instead changed nothing. */
 .log-route,.route-thumb,.log-route-chevron svg{will-change:transform}
-/* The divider is a colour property so a fold can fade it (disclosure.js) instead of it popping in and out with [open]. */
+/* The header stays elevated (z-index: 1) on its own opaque surface so the segment list slides behind it while the card
+   itself clips cleanly with overflow:hidden and keeps its fixed shadow (no per-frame clip-path or blur-shadow repaints). */
 @property --divider{syntax:'<color>';inherits:false;initial-value:transparent}
 .log-route>summary{position:relative;z-index:1;background:var(--surface);box-shadow:var(--surface-highlight),inset 0 -1px 0 var(--divider)}
-.log-route[open]>summary{--divider:var(--line);border-bottom-left-radius:0;border-bottom-right-radius:0}
+.log-route[open]:not(.is-closing)>summary{--divider:var(--line);border-bottom-left-radius:0;border-bottom-right-radius:0}
 @property --fold-shadow{syntax:'*';inherits:false}
-.log-route.is-folding{background:none;box-shadow:none}
-.log-route.is-folding>summary::before,.log-route.is-folding>summary::after,.log-route.is-folding>.log-route-segments::after{content:'';position:absolute;left:0;right:0;pointer-events:none}
-.log-route.is-folding>summary::before{top:0;bottom:0;border-radius:inherit;opacity:0}
-/* The card's outer outline and shadow without its inset top highlight, which the header carries itself (the dark
-   theme's glass edge), so it is lit the same at rest and while folding instead of twice as bright. */
-.log-route.is-folding>summary::after{top:0;height:100%;border-radius:var(--route-r);box-shadow:var(--surface-outline)}
-.log-route.is-folding>.log-route-segments{position:relative}
-.log-route.is-folding>.log-route-segments::after{top:0;height:0;border-radius:0 0 var(--route-r) var(--route-r);opacity:0}
 .log-route-segments{margin-top:calc(-1 * var(--route-r));padding-top:var(--route-r);border-radius:0 0 14px 14px;background:linear-gradient(var(--well),var(--well)),var(--surface)}
 
 /* Actions: primary mint 재생, secondary 변환, quiet icon buttons for pin and ⋯. */
@@ -570,8 +563,9 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
 .recording-more[open]>summary{color:var(--text)}
 .recording-more>summary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 
-/* Segment rows inside an expanded route. */
+/* Segment rows inside an expanded route. Off-screen rows skip layout and paint unless their ⋯ menu is open. */
 .log-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:10px 14px 10px 24px;border-top:1px solid var(--line)}
+.log-route-segments>.log-row:not(:has(.recording-more[open])){content-visibility:auto;contain-intrinsic-size:auto 76px}
 .log-route-segments>.log-row:first-child{border-top:0}
 .log-thumb{flex:0 0 64px;width:64px;height:36px;border-radius:6px}
 .log-thumb .thumb-placeholder svg{width:14px;height:14px}
