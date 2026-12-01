@@ -411,9 +411,9 @@ const thumbnailUrl=m=>m&&(m.thumbnail||m.thumbnail_available)?`api/logs/${m.id}/
 function setThumbnail(box,url){
  if(box.dataset.src===(url||''))return;box.dataset.src=url||'';
  box.querySelector('img')?.remove();box.classList.remove('has-thumb');if(!url)return;
- // Once a picture shows, the placeholder goes: a fold re-paints the card and an async-decoded picture could leave a
- // frame without it, flashing the camera icon (phones and tablets). Sync decoding keeps re-paints whole too.
- const img=document.createElement('img');img.alt='';img.loading='lazy';img.decoding='sync';
+ // Once a picture shows, the placeholder goes: card headers (.route-thumb) decode synchronously so folds never flash
+ // the placeholder icon, while segment rows (.log-thumb) decode asynchronously so unfolding long drives never blocks.
+ const img=document.createElement('img');img.alt='';img.loading='lazy';img.decoding=box.classList.contains('log-thumb')?'async':'sync';
  img.onload=()=>{if(img.isConnected)box.classList.add('has-thumb')};img.onerror=()=>{img.remove();box.classList.remove('has-thumb')};img.src=url;box.prepend(img);
 }
 // The card shows the drive's first picture: the lowest-numbered ready segment that has (or will have) a thumbnail.
@@ -621,17 +621,52 @@ function buildRow(entry,update=true){
 // A card's body holds its rows in the card's segment order. A folded card whose rows are only partly built keeps the
 // ones already shown (minus removed logs) and takes the new ones once all are built: every change to the list costs a
 // frame's paint of the whole page (about 40 ms at phone speed), so the background adds each card at once.
-function placeRows(group){
- const complete=group.element.open||group.entries.every(entry=>entry.row);
+function placeRows(group,forcePartial=false){
+ const complete=forcePartial||group.element.open||group.entries.every(entry=>entry.row);
  reconcileLogs(group.body,group.entries.filter(entry=>entry.row&&(complete||entry.row.parentNode===group.body)).map(entry=>entry.row));
 }
+const UNFOLD_CHUNK_THRESHOLD=20,UNFOLD_CHUNK_INITIAL=14,UNFOLD_CHUNK_STEP=14;
+function cancelGroupChunks(group){
+ if(!group?._chunkRaf)return;
+ cancelAnimationFrame(group._chunkRaf);group._chunkRaf=0;
+}
+function scheduleGroupChunks(group){
+ if(group._chunkRaf||group.entries.every(entry=>entry.row))return;
+ group._chunkRaf=requestAnimationFrame(()=>{
+  group._chunkRaf=0;
+  if(!group.element.isConnected||(!group.element.open&&group.element._foldTarget!==true))return;
+  const start=performance.now();let built=0;
+  for(const entry of group.entries){
+   if(entry.row)continue;
+   if(built&&(built>=UNFOLD_CHUNK_STEP||performance.now()-start>=6))break;
+   buildRow(entry);built++;
+  }
+  if(built)placeRows(group,true);
+  if(group.entries.some(entry=>!entry.row))scheduleGroupChunks(group);
+ });
+}
 function buildGroupRows(group){
+ cancelGroupChunks(group);
  if(!group||group.entries.every(entry=>entry.row))return;
  group.entries.forEach(entry=>buildRow(entry));placeRows(group);
 }
 // Rows shown by unfolding are not new: they skip the new-row entrance (motion.css) and only follow the fold.
+// Drives longer than UNFOLD_CHUNK_THRESHOLD mount a viewport's worth of visible rows immediately and stream the rest
+// across animation frames so the tap frame never freezes.
 function prepareUnfold(group){
  if(group.element.open&&group.element._foldTarget!==false)return;
+ if(group.entries.length>UNFOLD_CHUNK_THRESHOLD&&group.entries.some(entry=>!entry.row)){
+  let built=0;
+  for(const entry of group.entries){
+   if(entry.row){entry.row.classList.add('is-update');continue}
+   if(entry.hidden)continue;
+   if(built>=UNFOLD_CHUNK_INITIAL)break;
+   buildRow(entry);built++;
+  }
+  placeRows(group,true);
+  if(group.entries.some(entry=>!entry.row))scheduleGroupChunks(group);
+  return;
+ }
  buildGroupRows(group);group.entries.forEach(entry=>entry.row.classList.add('is-update'));
 }
 function buildAllRows(){for(const group of logGroups.values())buildGroupRows(group)}
@@ -652,10 +687,10 @@ function buildSlice(deadline){
   if(touched.size&&performance.now()-start>=budget)break outer;
   buildRow(entry);touched.add(group);
  }
- touched.forEach(placeRows);scheduleRowBuild();
+ touched.forEach(group=>placeRows(group));scheduleRowBuild();
 }
 // A card opened by code (or anything else that sets [open]) gets its rows before the next paint.
-new MutationObserver(records=>{for(const {target} of records)if(target.open&&target.matches('details.log-route'))buildGroupRows(logGroups.get(target.dataset.route))}).observe($('list'),{subtree:true,attributes:true,attributeFilter:['open']});
+new MutationObserver(records=>{for(const {target} of records)if(target.open&&target.matches('details.log-route')){const group=logGroups.get(target.dataset.route);if(group&&!group._chunkRaf)buildGroupRows(group)}}).observe($('list'),{subtree:true,attributes:true,attributeFilter:['open']});
 // Keep the row/title/state connected when metadata changes so CSS animations retain their live timeline.
 const listError='로그 목록을 읽을 수 없습니다.';let listFailures=0,listErrorShown=null,listShown=null;
 async function refresh({poll=false}={}){
