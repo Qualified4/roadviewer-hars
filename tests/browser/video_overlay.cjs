@@ -739,6 +739,56 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
    await cdp.send('Emulation.setEmitTouchEventsForMouse',{enabled:false});await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:false});await cdp.send('Emulation.setDeviceMetricsOverride',{width:941,height:704,deviceScaleFactor:2.625,mobile:false});await settle();
    const mouse=await size();assert(!mouse.coarse&&mouse.px===mouse.full,'a mouse device keeps the full density '+JSON.stringify(mouse));
    await cdp.send('Emulation.clearDeviceMetricsOverride');await settle()}
+   // 3D vehicle box heading: FF prefers modelV2.position tangent, LF/RF prefer confident laneLines tangent (falling back to position), with end clamping and NaN/zero-vector guards.
+   {const boxHeadings=await page.evaluate(()=>{
+     const basis=[[.5,.5,1],[1,0,0],[0,1,0]],xs=[0,5,10,15,20,25,30,35,40,45,50,55,60];
+     const mkLine=(fn,offset=0)=>xs.map(x=>[x,fn(x)+offset,0]);
+     const unit=(dx,dy)=>{const n=Math.hypot(dx,dy);return [dx/n,dy/n]};
+     const headingOf=box=>{
+      const [b0,,b2]=box,dx=(b2[2]-b0[2])/CCNC_CAR_LENGTH,dy=((b2[0]-.5*b2[2])-(b0[0]-.5*b0[2]))/CCNC_CAR_LENGTH;
+      return [dx,dy];
+     };
+     const run=(targets,lp,lanes,position)=>{
+      const frame={t:0,id:0,valid:true,lp,es:[],ccncTargets:targets};
+      const overlay=buildReplayOverlay(frame,{basis,height:1.3,lanes,edges:[],position});
+      return Object.fromEntries(overlay.markers.filter(m=>m.kind==='ccnc').map(m=>[targets[m.index].slot,{heading:headingOf(m.box),finite:m.box.every(p=>p&&p.length===3&&p.every(Number.isFinite))}]));
+     };
+     // 1. Curve road: FF follows path, LF/RF follow confident curved lanes; near/beyond far end clamps to [55, 60].
+     const curveFn=x=>.008*x*x;
+     const curveLanes=[-5.4,-1.8,1.8,5.4].map(o=>mkLine(curveFn,o));
+     const curvePos=mkLine(curveFn,0);
+     const curveMid=run([{slot:'LF',x:20-RADAR_TO_CAMERA,y:curveFn(20)-3.6},{slot:'FF',x:20-RADAR_TO_CAMERA,y:curveFn(20)},{slot:'RF',x:20-RADAR_TO_CAMERA,y:curveFn(20)+3.6}],[.9,.9,.9,.9],curveLanes,curvePos);
+     const curveEnd=run([{slot:'FF',x:75-RADAR_TO_CAMERA,y:curveFn(60)},{slot:'LF',x:58-RADAR_TO_CAMERA,y:curveFn(58)-3.6}],[.9,.9,.9,.9],curveLanes,curvePos);
+     // 2. Low-confidence lanes: lanes point straight/wrong, but lp < 0.5 forces LF/RF to fall back to curved modelV2.position.
+     const straightLanes=[-5.4,-1.8,1.8,5.4].map(o=>mkLine(()=>0,o));
+     const lowConf=run([{slot:'LF',x:20-RADAR_TO_CAMERA,y:-3.6},{slot:'FF',x:20-RADAR_TO_CAMERA,y:0},{slot:'RF',x:20-RADAR_TO_CAMERA,y:3.6}],[.2,.3,.4,.1],straightLanes,curvePos);
+     // 3. Ego lane change: path angles right (dy/dx = 0.25) while lanes stay straight with high confidence -> FF turns with path, LF/RF stay straight.
+     const lcPos=mkLine(x=>.25*x,0);
+     const laneChange=run([{slot:'LF',x:20-RADAR_TO_CAMERA,y:-3.6},{slot:'FF',x:20-RADAR_TO_CAMERA,y:5},{slot:'RF',x:20-RADAR_TO_CAMERA,y:3.6}],[.85,.9,.9,.85],straightLanes,lcPos);
+     const laneChangeInnerOnly=run([{slot:'LF',x:20-RADAR_TO_CAMERA,y:-3.6},{slot:'RF',x:20-RADAR_TO_CAMERA,y:3.6}],[.1,.9,.9,.1],straightLanes,lcPos);
+     // 4. Fallbacks & NaN / zero-vector guards: FF falls back to lanes when path is empty; degenerate data falls back to [1, 0].
+     const ffLaneFallback=run([{slot:'FF',x:20-RADAR_TO_CAMERA,y:curveFn(20)}],[.2,.9,.9,.2],curveLanes,[]);
+     const degenerate=run([{slot:'LF',x:20-RADAR_TO_CAMERA,y:-3.6},{slot:'FF',x:20-RADAR_TO_CAMERA,y:0},{slot:'RF',x:20-RADAR_TO_CAMERA,y:3.6}],[NaN,.9,NaN,.9],[[[10,0,0],[10,5,0]],[[10,NaN,0],[20,0,0]],[],[[10,0,0],[10,0,0]]],[[10,0,0],[10,3,0],[NaN,1,0]]);
+     return {
+      curveMid,curveEnd,lowConf,laneChange,laneChangeInnerOnly,ffLaneFallback,degenerate,
+      expMid:unit(5,curveFn(25)-curveFn(20)),
+      expEnd:unit(5,curveFn(60)-curveFn(55)),
+      expLc:unit(5,.25*5)
+     };
+    });
+    const close=(a,b,msg)=>{assert(Math.hypot(a[0]-b[0],a[1]-b[1])<1e-5,`${msg}: got ${JSON.stringify(a)} expected ${JSON.stringify(b)}`)};
+    for(const slot of ['LF','FF','RF'])close(boxHeadings.curveMid[slot].heading,boxHeadings.expMid,`curve mid ${slot}`);
+    close(boxHeadings.curveEnd.FF.heading,boxHeadings.expEnd,'FF clamps tangent at far end');
+    close(boxHeadings.curveEnd.LF.heading,boxHeadings.expEnd,'LF clamps tangent near far end');
+    for(const slot of ['LF','FF','RF'])close(boxHeadings.lowConf[slot].heading,boxHeadings.expMid,`low-confidence lane fallback ${slot}`);
+    close(boxHeadings.laneChange.FF.heading,boxHeadings.expLc,'FF follows ego lane-change path');
+    close(boxHeadings.laneChange.LF.heading,[1,0],'LF stays aligned to straight lane during ego lane change');
+    close(boxHeadings.laneChange.RF.heading,[1,0],'RF stays aligned to straight lane during ego lane change');
+    close(boxHeadings.laneChangeInnerOnly.LF.heading,[1,0],'LF uses confident inner lane when outer lane confidence is low');
+    close(boxHeadings.laneChangeInnerOnly.RF.heading,[1,0],'RF uses confident inner lane when outer lane confidence is low');
+    close(boxHeadings.ffLaneFallback.FF.heading,boxHeadings.expMid,'FF falls back to lane tangent when position is empty');
+    for(const slot of ['LF','FF','RF']){assert(boxHeadings.degenerate[slot].finite,`degenerate ${slot} box remains finite`);close(boxHeadings.degenerate[slot].heading,[1,0],`degenerate ${slot} falls back to [1,0]`)}
+   }
   assert.deepEqual(errors,[]);console.log('PASS: overlay drawing/layout, playback and paused motion, reversal, reduced motion, missing calibration and saved settings');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

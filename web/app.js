@@ -223,13 +223,51 @@ function buildReplayOverlay(frame,g){
  }
  if(targetSections.length){const [center,side]=targetSections[0];targetLine=[-1,1].map(sign=>{const p=center.map((v,k)=>v+sign*.9*side[k]);return [p[0]/p[2],p[1]/p[2]]})}
  const markers=[];
+ const tangent=(points,x,span=5)=>{
+  if(!Array.isArray(points)||points.length<2||!Number.isFinite(x))return null;
+  let minX=Infinity,maxX=-Infinity;
+  for(let i=1;i<points.length;i++){
+   const a=points[i-1],b=points[i];
+   if(a?.length===3&&b?.length===3&&[...a,...b].every(Number.isFinite)&&b[0]>a[0]){
+    if(a[0]<minX)minX=a[0];if(b[0]>maxX)maxX=b[0];
+   }
+  }
+  if(!(maxX>minX))return null;
+  const x0=maxX-minX<=span?minX:Math.max(minX,Math.min(x,maxX-span));
+  const x1=maxX-minX<=span?maxX:x0+span;
+  const a=sample(points,x0),b=sample(points,x1);if(!a||!b)return null;
+  const dx=b[0]-a[0],dy=b[1]-a[1],length=Math.hypot(dx,dy);
+  if(!(dx>0)||!Number.isFinite(length)||length<1e-6)return null;
+  const fx=dx/length,fy=dy/length;
+  return Number.isFinite(fx)&&Number.isFinite(fy)?[fx,fy]:null;
+ };
+ const laneTangent=(indices,x,minConfidence=.5)=>{
+  let sx=0,sy=0,weight=0;
+  for(const i of indices){
+   const p=frame.lp?.[i];
+   if(minConfidence>0&&!(Number.isFinite(p)&&p>=minConfidence))continue;
+   const t=tangent(g.lanes?.[i],x);if(!t)continue;
+   const w=Number.isFinite(p)&&p>0?p:1;
+   sx+=t[0]*w;sy+=t[1]*w;weight+=w;
+  }
+  if(!(weight>0))return null;
+  const length=Math.hypot(sx,sy);
+  if(!Number.isFinite(length)||length<1e-6)return null;
+  const fx=sx/length,fy=sy/length;
+  return Number.isFinite(fx)&&Number.isFinite(fy)?[fx,fy]:null;
+ };
+ // FF follows modelV2.position first (lane tangent fallback); LF/RF prefer confident lane lines so an ego lane change does not twist side cars.
+ const vehicleHeading=(slot,x)=>{
+  if(slot==='LF')return laneTangent([0,1],x,.5)||laneTangent([2],x,.5)||tangent(path,x)||[1,0];
+  if(slot==='RF')return laneTangent([2,3],x,.5)||laneTangent([1],x,.5)||tangent(path,x)||[1,0];
+  return tangent(path,x)||laneTangent([1,2],x,.5)||laneTangent([1,2],x,0)||[1,0];
+ };
  for(const [kind,targets] of [['model',frame.leads||[]],['selected',frame.selected?[frame.selected]:[]],['radar',frame.radarTargets||[]],['raw',frame.liveTracks||[]],['ccnc',frame.ccncTargets||[]]])targets.forEach((target,index)=>{
   // The model's leads are already in road coordinates; radar tracks, the radar lead and the CCNC cars are from the radar.
   const x=target.x+(kind==='model'?0:RADAR_TO_CAMERA),y=target.y??-target.yRel,p=[x,y,ground(x)],point=x>0?screen(p):null;if(!point)return;
   const marker={kind,index,point,projection:project(p)};
   if(kind==='ccnc'){
-   let fx=1,fy=0;
-   if(inner.length===2){const samples=inner.map(line=>[sample(line,x),sample(line,x+5)]);if(samples.every(pair=>pair.every(Boolean))){const lateral=samples.reduce((sum,[a,b])=>sum+b[1]-a[1],0)/2,length=Math.hypot(5,lateral);fx=5/length;fy=lateral/length}}
+   const [fx,fy]=vehicleHeading(target.slot,x);
    marker.box=[];for(const up of [0,CCNC_REFERENCE_HEIGHT])for(const dx of [0,CCNC_CAR_LENGTH])for(const dy of [-CCNC_CAR_WIDTH/2,CCNC_CAR_WIDTH/2])marker.box.push(project([x+dx*fx-dy*fy,y+dx*fy+dy*fx,ground(x+dx*fx)-up]));
   }
   markers.push(marker);
