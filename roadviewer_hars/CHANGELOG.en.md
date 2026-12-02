@@ -1,3 +1,10 @@
+## 2.5.0
+
+- Device update ingestion API: added `POST /api/device/update-events` to receive openpilot update progress events with RV1 HMAC-SHA256 authentication, 8 KiB payload limit, dedicated `update_events` rate limiting, 13 derived update states, `(device_id, update_id, seq)` deduplication/ordering, and atomic persistence to `.diagnostics/updates.json` (#101).
+- Home Assistant Core event publishing: enabled `homeassistant_api: true` in `roadviewer_hars/config.yaml` and added non-blocking `roadviewer_openpilot_update` HA Core event publishing with 30s undelivered state redelivery, `pending_after` burst coalescing (up to 10s with `catchup`/`skipped_states`), and download progress throttling (#101).
+- Timeout watchdog and rollback inference: added a 10s-loop timeout watchdog that transitions stalled updates to `stalled` and infers post-`exchange`/`succeeded` rollback recovery (`inferred`) from subsequent device heartbeats (#101).
+- Devices tab UI: exposed update status via `/api/settings/devices`, `/api/diagnostics/updates`, and `/api/progress`, displaying live progress, messages, and heartbeat-inferred badges on device cards while automatically tightening device polling from 15s to 2.5s while an update is active (#101).
+
 ## 2.4.2
 
 - Library list: replaced the 7-way per-frame paint fold animation on drive cards with lightweight `overflow: hidden` + compositor `transform`/`opacity` motion and clamped long-drive fold travel to the viewport height. Added `content-visibility: auto` on segment rows (`.log-row`), animation-frame chunked mounting for drives over 20 segments, async row thumbnail decoding, and batched tag overflow measurement to eliminate layout thrashing (#98).
