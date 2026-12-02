@@ -1,3 +1,10 @@
+## 2.5.0
+
+- 장치 업데이트 수신 API: openpilot 업데이트 진행 이벤트를 수신하는 `POST /api/device/update-events`를 추가했습니다(RV1 HMAC-SHA256 인증, 8 KiB 본문 제한·`update_events` 전용 레이트 제한, 13개 `state` 파생, `(device_id, update_id, seq)` 중복 제거·순서 보장, `.diagnostics/updates.json` 원자적 영속화)(#101).
+- Home Assistant Core 이벤트 발행: `roadviewer_hars/config.yaml`에 `homeassistant_api: true`를 활성화하고, 업데이트 상태 변화를 HA Core 이벤트(`roadviewer_openpilot_update`)로 비동기 발행하도록 추가했습니다(30초 주기 미전달 상태 재전달, `pending_after` 최대 10초 버스트 보류·`catchup`/`skipped_states` 요약, 다운로드 진행률 스로틀링)(#101).
+- 타임아웃·복귀 감시: 10초 루프 단일 타임아웃 감시로 응답 지연 시 `stalled`로 전환하고, `exchange`/`succeeded` 이후 하트비트 커밋·시간 비교로 롤백 복귀를 자동 추정(`inferred`)합니다(#101).
+- 장치 탭 UI: `/api/settings/devices`·`/api/diagnostics/updates`·`/api/progress`에 업데이트 상태를 노출하고, 장치 카드에 실시간 진행률·메시지·하트비트 추정 배지를 표시하며 업데이트 진행 중 장치 목록 폴링 주기를 15초에서 2.5초로 자동 단축합니다(#101).
+
 ## 2.4.2
 
 - 주행 목록: 주행 카드 펼침·접힘의 7중 페인트 애니메이션을 `overflow: hidden`과 `transform`·`opacity` 중심으로 경량화하고, 장거리 주행의 애니메이션 높이를 뷰포트 기준으로 클램프했습니다. 구간 행(`.log-row`)에 `content-visibility: auto`와 20구간 초과 시 프레임 단위 청크 마운트를 적용하고, 행 썸네일 비동기 디코딩 및 태그 오버플로우 배치 측정으로 레이아웃 스래싱을 제거했습니다(#98).
