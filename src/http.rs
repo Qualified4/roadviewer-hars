@@ -94,6 +94,8 @@ pub struct App {
     pub network: Arc<crate::network::Network>,
     pub legacy: Arc<crate::legacy_archive::Legacy>,
     pub diagnostics: Arc<crate::diagnostics::Diagnostics>,
+    pub updates: Arc<crate::updates::Updates>,
+    pub ha_events: Arc<crate::ha_events::HaEventClient>,
     transfer_slots: Arc<tokio::sync::Semaphore>,
     pub slot_wait: std::time::Duration,
     pub body_idle: std::time::Duration,
@@ -113,6 +115,8 @@ impl App {
         crate::legacy_archive::cleanup_staging(&store.root)?;
         let legacy = Arc::new(crate::legacy_archive::Legacy::open(&store.root).await?);
         let diagnostics = Arc::new(crate::diagnostics::Diagnostics::open(&store.root).await?);
+        let updates = Arc::new(crate::updates::Updates::open(&store.root).await?);
+        let ha_events = Arc::new(crate::ha_events::HaEventClient::from_env());
         let auth = Arc::new(Auth::open(&store.root).await?);
         let uploads =
             Uploads::open(store.clone(), auth.clone(), max_upload_mb * 1024 * 1024).await?;
@@ -146,6 +150,8 @@ impl App {
             network: Arc::new(crate::network::Network::from_env()),
             legacy,
             diagnostics,
+            updates,
+            ha_events,
             transfer_slots: Arc::new(tokio::sync::Semaphore::new(8)),
             slot_wait: std::time::Duration::from_secs(30),
             body_idle: std::time::Duration::from_secs(30),
@@ -162,6 +168,25 @@ impl App {
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             warm_track_cache(&warm_app).await;
+        });
+        let ha_app = self.clone();
+        tokio::spawn(async move {
+            let notify = ha_app.updates.notifier();
+            loop {
+                ha_app
+                    .updates
+                    .dispatch_due(&ha_app.ha_events, crate::store::now())
+                    .await;
+                if let Some(deadline) = ha_app.updates.next_burst_deadline().await {
+                    let wait_s = (deadline - crate::store::now()).max(0.05);
+                    tokio::select! {
+                        _ = notify.notified() => {}
+                        _ = tokio::time::sleep(std::time::Duration::from_secs_f64(wait_s)) => {}
+                    }
+                } else {
+                    notify.notified().await;
+                }
+            }
         });
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
@@ -199,6 +224,16 @@ impl App {
                 if tick % 3600 == 1 && app.diagnostics.prune().await.is_err() {
                     tracing::warn!("diagnostics_prune_failed");
                 }
+                let t = crate::store::now();
+                if app
+                    .updates
+                    .check_timeouts(&app.diagnostics, t)
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("update_timeout_check_failed");
+                }
+                app.updates.enqueue_redeliveries(t).await;
             }
         })
     }
@@ -312,6 +347,10 @@ pub fn ingress(app: App) -> Router {
             "/api/diagnostics/snapshots/{id}/diff",
             get(http_diagnostics::diff_snapshot),
         )
+        .route(
+            "/api/diagnostics/updates",
+            get(http_diagnostics::list_updates),
+        )
         .route("/api/uploads", post(begin_browser))
         .route("/api/uploads/{id}/files/{index}", put(browser_chunk))
         .route("/api/uploads/{id}/finish", post(browser_finish))
@@ -381,6 +420,10 @@ pub fn device(app: App) -> Router {
         .route(
             "/api/device/heartbeat",
             post(http_diagnostics::ingest_heartbeat),
+        )
+        .route(
+            "/api/device/update-events",
+            post(http_diagnostics::ingest_update_event),
         )
         .route("/carrot-web", get(http_diagnostics::carrot_web_portal))
         .fallback(|| async { missing("not_found") })
@@ -733,7 +776,13 @@ async fn list(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
         .into_response())
 }
 async fn progress(State(app): State<App>) -> Json<Value> {
-    Json(json!({"progress":app.jobs.progress.read().await.clone()}))
+    let progress = app.jobs.progress.read().await.clone();
+    let device_updates = app.updates.active_summaries().await;
+    if device_updates.is_empty() {
+        Json(json!({"progress": progress}))
+    } else {
+        Json(json!({"progress": progress, "device_updates": device_updates}))
+    }
 }
 async fn devices(State(app): State<App>) -> Json<Value> {
     let mut value = app.auth.manage().await;
@@ -765,6 +814,9 @@ async fn remove_device(State(app): State<App>, Path(id): Path<String>) -> Result
     let result = app.auth.device_action(&id, true).await?;
     if app.diagnostics.remove_heartbeat(&id).await.is_err() {
         tracing::warn!("heartbeat_cleanup_failed");
+    }
+    if app.updates.remove_device(&id).await.is_err() {
+        tracing::warn!("update_state_cleanup_failed");
     }
     Ok(Json(result))
 }

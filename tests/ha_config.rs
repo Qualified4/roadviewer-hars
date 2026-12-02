@@ -59,3 +59,20 @@ fn portal_redirect_nginx_block_enforces_proxy_ip_and_host() {
         );
     }
 }
+
+#[test]
+fn addon_config_enables_homeassistant_api_for_core_events() {
+    let config_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("roadviewer_hars")
+        .join("config.yaml");
+    let text = std::fs::read_to_string(&config_path).unwrap();
+    assert!(
+        text.lines().any(|line| line.trim() == "hassio_api: true"),
+        "config.yaml must keep hassio_api: true"
+    );
+    assert!(
+        text.lines()
+            .any(|line| line.trim() == "homeassistant_api: true"),
+        "config.yaml must enable homeassistant_api: true for HA Core event publishing"
+    );
+}
