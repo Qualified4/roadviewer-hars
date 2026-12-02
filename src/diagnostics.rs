@@ -297,6 +297,18 @@ impl Diagnostics {
         max_requests: usize,
         window_s: f64,
     ) -> Result<()> {
+        self.check_rate_limit_with_retry(device_id, bucket, max_requests, window_s)
+            .await
+            .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "rate_limited"))
+    }
+
+    pub async fn check_rate_limit_with_retry(
+        &self,
+        device_id: &str,
+        bucket: &'static str,
+        max_requests: usize,
+        window_s: f64,
+    ) -> std::result::Result<(), u64> {
         let time = now();
         let mut map = self.rate_limits.lock().await;
         let entries = map.entry((device_id.to_owned(), bucket)).or_default();
@@ -304,7 +316,11 @@ impl Diagnostics {
             entries.pop_front();
         }
         if entries.len() >= max_requests {
-            return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
+            let retry_after = entries
+                .front()
+                .map(|oldest| ((*oldest + window_s - time).ceil().max(1.0)) as u64)
+                .unwrap_or(1);
+            return Err(retry_after);
         }
         entries.push_back(time);
         Ok(())

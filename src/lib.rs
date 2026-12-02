@@ -7,6 +7,7 @@ pub mod diagnostics;
 pub mod error;
 pub mod fault;
 pub mod ha;
+pub mod ha_events;
 pub mod http;
 pub mod http_archive;
 pub mod http_diagnostics;
@@ -33,6 +34,7 @@ pub mod terminal_duration;
 pub mod thumbnail;
 pub mod track;
 pub mod transfer;
+pub mod updates;
 pub mod upload;
 
 // Generated schemas reference each other through crate-level modules.

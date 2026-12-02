@@ -1139,6 +1139,21 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
 .device-carrot-web{display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:6px 12px;border-radius:10px;font-size:12px;font-weight:600;text-decoration:none;letter-spacing:.01em;border:1px solid var(--line-strong);background:var(--raised);color:var(--text)}
 .device-carrot-web.primary{background:var(--primary-bg);color:var(--primary-text);border-color:transparent;box-shadow:none}
 .device-carrot-web:disabled{opacity:.48;cursor:not-allowed}
+.device-update{margin-top:10px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--well);display:flex;flex-direction:column;gap:6px;max-width:520px}
+.device-update-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;line-height:1.4}
+.device-update-state{font-weight:600;color:var(--text)}
+.device-update-state[data-tone=active],.device-update-state[data-tone=done]{color:var(--accent-text)}
+.device-update-state[data-tone=warn]{color:var(--warn-text)}
+.device-update-state[data-tone=danger]{color:var(--danger-text)}
+.device-update-state[data-tone=ready]{color:var(--text-2)}
+.device-update-inferred{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;background:var(--warn-soft);color:var(--warn-text);font-size:11px;font-weight:500}
+.device-update-metric{margin-left:auto;font-size:12px;font-weight:500;font-variant-numeric:tabular-nums;color:var(--text-2)}
+.device-update-bar{position:relative;height:4px;border-radius:999px;background:var(--track);overflow:hidden}
+.device-update-fill{height:100%;border-radius:999px;background:var(--accent);transition:width .25s ease}
+.device-update-fill.is-indeterminate{width:34%;animation:rvUpdateSlide 1.4s ease-in-out infinite}
+@keyframes rvUpdateSlide{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}
+@media(prefers-reduced-motion:reduce){.device-update-fill.is-indeterminate{animation:none;width:100%;opacity:.45}}
+.device-update-detail{margin:0;font-size:12px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
 
 .diag-panel{padding:20px;display:flex;flex-direction:column;gap:14px}
 .diag-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}

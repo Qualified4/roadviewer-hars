@@ -11,6 +11,10 @@ use crate::{
     error::{ApiError, Result, bad, missing},
     http::App,
     store::now,
+    updates::{
+        MAX_UPDATE_EVENT_BODY, UPDATE_EVENTS_RATE_LIMIT, UPDATE_EVENTS_RATE_WINDOW_S,
+        parse_update_event,
+    },
 };
 use axum::{
     Json,
@@ -287,6 +291,7 @@ pub async fn ingest_heartbeat(
     let car_name = opt_meta(&obj, "car_name", 128)?;
     let ts = req_ts(&obj)?;
 
+    let hb_commit = commit.clone();
     let response = app
         .diagnostics
         .record_heartbeat(
@@ -302,7 +307,88 @@ pub async fn ingest_heartbeat(
             },
         )
         .await?;
+    if !hb_commit.trim().is_empty() {
+        let device_name = optional_device_name(&app, &device_id).await;
+        if app
+            .updates
+            .on_heartbeat(&device_id, device_name.as_deref(), &hb_commit, now())
+            .await
+            .is_err()
+        {
+            tracing::warn!(device_id = %device_id, "heartbeat_rollback_inference_failed");
+        }
+    }
     Ok(Json(response))
+}
+
+pub async fn ingest_update_event(
+    State(app): State<App>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    if body.len() > MAX_UPDATE_EVENT_BODY {
+        return ApiError(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large").into_response();
+    }
+    let device_id = match app
+        .auth
+        .authenticate(
+            &headers,
+            "POST",
+            "/api/device/update-events",
+            uri.query().is_some(),
+            &body,
+        )
+        .await
+    {
+        Ok(id) => id,
+        Err(err) => return err.into_response(),
+    };
+    if let Err(retry_after) = app
+        .diagnostics
+        .check_rate_limit_with_retry(
+            &device_id,
+            "update_events",
+            UPDATE_EVENTS_RATE_LIMIT,
+            UPDATE_EVENTS_RATE_WINDOW_S,
+        )
+        .await
+    {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(h::RETRY_AFTER, retry_after.to_string())],
+            Json(json!({"error": "rate_limited"})),
+        )
+            .into_response();
+    }
+    let input = match parse_update_event(&body) {
+        Ok(input) => input,
+        Err(err) => return err.into_response(),
+    };
+    let device_name = optional_device_name(&app, &device_id).await;
+    match app
+        .updates
+        .ingest_event(&device_id, device_name.as_deref(), input)
+        .await
+    {
+        Ok(response) => (StatusCode::OK, Json(response)).into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+pub async fn list_updates(
+    State(app): State<App>,
+    Query(q): Query<BTreeMap<String, String>>,
+) -> Json<Value> {
+    let device_id = q
+        .get("device_id")
+        .filter(|v| !v.is_empty())
+        .map(String::as_str);
+    let limit = q
+        .get("limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(20);
+    Json(app.updates.diagnostics_snapshot(device_id, limit).await)
 }
 
 pub async fn carrot_web_device(State(app): State<App>, Path(id): Path<String>) -> Result<Response> {
@@ -432,12 +518,13 @@ pub async fn delete_snapshot(
 
 pub async fn enrich_devices(app: &App, manage: &mut Value) {
     let heartbeats = app.diagnostics.heartbeats_snapshot().await;
+    let updates = app.updates.device_summaries().await;
     let time = now();
     if let Some(devices) = manage.get_mut("devices").and_then(Value::as_array_mut) {
         for device in devices {
-            let id = device["device_id"].as_str().unwrap_or("");
+            let id = device["device_id"].as_str().unwrap_or("").to_owned();
             let revoked = device["revoked"] == true;
-            if let Some(hb) = heartbeats.get(id) {
+            if let Some(hb) = heartbeats.get(&id) {
                 let valid = !revoked && validate_rfc1918_ipv4(&hb.local_ip).is_ok() && hb.port >= 1;
                 device["online"] = json!(!revoked && hb.is_online(time));
                 device["carrot_web_available"] = json!(valid);
@@ -456,6 +543,7 @@ pub async fn enrich_devices(app: &App, manage: &mut Value) {
                 device["carrot_web_available"] = json!(false);
                 device["heartbeat"] = Value::Null;
             }
+            device["update_status"] = updates.get(&id).cloned().unwrap_or(Value::Null);
         }
     }
 }
@@ -477,7 +565,7 @@ fn carrot_web_redirect(hb: &Heartbeat) -> Result<Response> {
         .into_response())
 }
 
-async fn device_display_name(app: &App, device_id: &str) -> String {
+async fn optional_device_name(app: &App, device_id: &str) -> Option<String> {
     let manage = app.auth.manage().await;
     manage["devices"]
         .as_array()
@@ -485,9 +573,15 @@ async fn device_display_name(app: &App, device_id: &str) -> String {
         .flatten()
         .find(|d| d["device_id"] == device_id)
         .and_then(|d| d["name"].as_str())
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(device_id)
-        .to_owned()
+        .map(str::to_owned)
+}
+
+async fn device_display_name(app: &App, device_id: &str) -> String {
+    optional_device_name(app, device_id)
+        .await
+        .unwrap_or_else(|| device_id.to_owned())
 }
 
 fn parse_object(body: &[u8]) -> Result<Map<String, Value>> {

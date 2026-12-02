@@ -499,7 +499,95 @@ archiveForm.onsubmit=async e=>{
  }finally{editorSaving=false;$('storageEditorFields').disabled=false;updateEditor()}
 };
 
-let devicePollTimer=null;
+const DEVICE_POLL_IDLE_MS=15000,DEVICE_POLL_ACTIVE_MS=2500;
+const UPDATE_STATE_LABELS={
+ preparing:'업데이트 준비 중',
+ waiting_network:'네트워크 대기 중',
+ downloading:'다운로드 중',
+ verifying:'검증 중',
+ ready:'재부팅 대기',
+ rebooting:'재부팅 중',
+ swapping:'버전 교환 중',
+ stabilizing:'안정화 확인 중',
+ rolling_back:'이전 버전 복귀 중',
+ completed:'업데이트 완료',
+ failed:'업데이트 실패',
+ rolled_back:'이전 버전으로 복귀',
+ stalled:'업데이트 응답 없음',
+};
+function updateStateTone(state){
+ if(state==='completed')return 'done';
+ if(state==='failed')return 'danger';
+ if(state==='stalled'||state==='rolled_back'||state==='rolling_back')return 'warn';
+ if(state==='ready')return 'ready';
+ return 'active';
+}
+function hasActiveDeviceUpdate(){
+ return Array.isArray(window.rvLastDevices)&&window.rvLastDevices.some(d=>!d.revoked&&d.update_status&&d.update_status.active===true);
+}
+function renderDeviceUpdate(u){
+ const box=document.createElement('div');
+ box.className='device-update';
+ box.dataset.state=u.state||'';
+ const head=document.createElement('div');head.className='device-update-head';
+ const label=document.createElement('span');
+ label.className='device-update-state';
+ label.dataset.tone=updateStateTone(u.state);
+ label.textContent=UPDATE_STATE_LABELS[u.state]||u.state||'업데이트';
+ head.append(label);
+ if(u.inferred===true){
+  const badge=document.createElement('span');
+  badge.className='device-update-inferred';
+  badge.textContent='하트비트로 확인';
+  head.append(badge);
+ }
+ const hasPct=Number.isInteger(u.progress_pct)&&u.progress_pct>=0&&u.progress_pct<=100;
+ const metricParts=[];
+ if(hasPct)metricParts.push(`${u.progress_pct}%`);
+ if(Number.isFinite(u.downloaded_bytes)&&Number.isFinite(u.total_bytes)&&u.total_bytes>0){
+  metricParts.push(`${storageSize(u.downloaded_bytes)} / ${storageSize(u.total_bytes)}`);
+ }
+ if(metricParts.length){
+  const metric=document.createElement('span');
+  metric.className='device-update-metric';
+  metric.textContent=metricParts.join(' · ');
+  head.append(metric);
+ }
+ box.append(head);
+ const showBar=u.active===true&&u.state!=='ready'&&u.state!=='stalled';
+ if(showBar||hasPct){
+  const bar=document.createElement('div');
+  bar.className='device-update-bar';
+  bar.setAttribute('role','progressbar');
+  bar.setAttribute('aria-valuemin','0');
+  bar.setAttribute('aria-valuemax','100');
+  const fill=document.createElement('div');
+  fill.className='device-update-fill';
+  if(hasPct){
+   bar.setAttribute('aria-valuenow',String(u.progress_pct));
+   fill.style.width=`${u.progress_pct}%`;
+  }else{
+   fill.classList.add('is-indeterminate');
+  }
+  bar.append(fill);
+  box.append(bar);
+ }
+ const detailParts=[];
+ if(u.message)detailParts.push(u.message);
+ else if(u.error_code)detailParts.push(u.error_code);
+ if(u.from_sha&&u.to_sha)detailParts.push(`${u.from_sha.slice(0,7)} → ${u.to_sha.slice(0,7)}`);
+ else if(u.running_sha)detailParts.push(u.running_sha.slice(0,7));
+ if(Number.isFinite(u.received_at)&&u.received_at>0)detailParts.push(relativeTimeText(u.received_at));
+ if(detailParts.length){
+  const detail=document.createElement('p');
+  detail.className='device-update-detail';
+  detail.textContent=detailParts.join(' · ');
+  box.append(detail);
+ }
+ return box;
+}
+
+let devicePollTimer=null,devicePollIntervalMs=DEVICE_POLL_IDLE_MS;
 function relativeTimeText(epochSec){
  if(!Number.isFinite(epochSec)||epochSec<=0)return '없음';
  const diff=Math.max(0,Math.floor(Date.now()/1000-epochSec));
@@ -510,8 +598,11 @@ function relativeTimeText(epochSec){
 }
 function syncDevicePolling(){
  const shouldPoll=!deviceDetails.hidden&&!document.hidden&&(window.rvDeviceView?.()??'list')==='list';
- if(shouldPoll&&!devicePollTimer){
-  devicePollTimer=setInterval(()=>{if(!deviceDetails.hidden&&!document.hidden&&(window.rvDeviceView?.()??'list')==='list')void loadDevices().catch(()=>{})},15000);
+ const targetMs=hasActiveDeviceUpdate()?DEVICE_POLL_ACTIVE_MS:DEVICE_POLL_IDLE_MS;
+ if(shouldPoll&&(!devicePollTimer||devicePollIntervalMs!==targetMs)){
+  if(devicePollTimer)clearInterval(devicePollTimer);
+  devicePollIntervalMs=targetMs;
+  devicePollTimer=setInterval(()=>{if(!deviceDetails.hidden&&!document.hidden&&(window.rvDeviceView?.()??'list')==='list')void loadDevices().catch(()=>{})},targetMs);
  }else if(!shouldPoll&&devicePollTimer){
   clearInterval(devicePollTimer);devicePollTimer=null;
  }
@@ -552,6 +643,9 @@ async function loadDevices(){
   }
   meta.textContent=parts.join(' · ');
   info.append(head,meta);
+  if(!d.revoked&&d.update_status&&typeof d.update_status==='object'){
+   info.append(renderDeviceUpdate(d.update_status));
+  }
 
   const actions=document.createElement('div');actions.className='device-row-actions';
   if(!d.revoked){
@@ -582,8 +676,10 @@ async function loadDevices(){
   actions.append(button);
   row.append(info,actions);return row;
  }));
+ syncDevicePolling();
 }
 window.rvSyncDevicePolling=syncDevicePolling;
+window.rvDevicePollIntervalMs=()=>devicePollTimer?devicePollIntervalMs:null;
 document.addEventListener('visibilitychange',syncDevicePolling);
 deviceDetails.addEventListener('toggle',()=>{if(!deviceDetails.hidden){loadNetwork();loadDevices().catch(e=>$('deviceStatus').textContent=e.message);syncDevicePolling()}
 if(typeof onPageDispose==='function')onPageDispose(()=>{if(devicePollTimer){clearInterval(devicePollTimer);devicePollTimer=null}});syncDevicePolling()});

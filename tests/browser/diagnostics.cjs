@@ -11,10 +11,12 @@ const {showTab}=require('./browser-helpers.cjs');
     device_id:'dev1',name:'EV6 CarrotPilot',dongle_id:'dg-ev6',registered_at:nowSec-86400,last_seen:nowSec-12,revoked:false,
     online:true,carrot_web_available:true,
     heartbeat:{local_ip:'192.168.1.42',port:7000,branch:'ccnc/map-arch-v2',commit:'bd0c18655abcdef',car_name:'HYUNDAI_EV6',is_onroad:true,ts:nowSec-12,received_at:nowSec-12},
+    update_status:{update_id:'upd-ui-1',state:'downloading',phase:'download',status:'running',component:'delta',progress_pct:45,downloaded_bytes:8400000,total_bytes:20000000,from_sha:'1111111111111111111111111111111111111111',to_sha:'2222222222222222222222222222222222222222',running_sha:null,message:'변경 파일 받는 중',error_code:null,inferred:false,received_at:nowSec-3,active:true},
    },
    {
     device_id:'dev2',name:'Backup Comma',dongle_id:'dg-bak',registered_at:nowSec-172800,last_seen:null,revoked:false,
     online:false,carrot_web_available:false,heartbeat:null,
+    update_status:{update_id:'upd-ui-2',state:'rolled_back',phase:'rollback',status:'succeeded',component:null,progress_pct:null,downloaded_bytes:null,total_bytes:null,from_sha:'1111111111111111111111111111111111111111',to_sha:'2222222222222222222222222222222222222222',running_sha:'1111111',message:'이전 버전으로 복귀 확인 (하트비트)',error_code:null,inferred:true,received_at:nowSec-30,active:false},
    },
   ];
   let events=[
@@ -118,6 +120,14 @@ const {showTab}=require('./browser-helpers.cjs');
   assert.equal(await cwLink.getAttribute('rel'),'noopener noreferrer');
   assert(await page.locator('button.device-carrot-web').isDisabled());
   assert.match(await page.locator('.device-row').first().locator('.device-meta').textContent(),/192\.168\.1\.42:7000/);
+  // Update progress card + inferred badge + active 2.5s polling -> 15s polling when done.
+  assert.equal(await page.locator('.device-row').first().locator('.device-update-state').textContent(),'다운로드 중');
+  assert.equal(await page.locator('.device-row').first().locator('.device-update-bar').getAttribute('aria-valuenow'),'45');
+  assert.equal(await page.locator('.device-row').nth(1).locator('.device-update-inferred').textContent(),'하트비트로 확인');
+  assert.equal(await page.evaluate(()=>window.rvDevicePollIntervalMs()),2500);
+  devices[0].update_status={...devices[0].update_status,state:'completed',phase:'stabilize',status:'succeeded',progress_pct:null,active:false,message:'업데이트 완료'};
+  await page.waitForFunction(()=>window.rvDevicePollIntervalMs()===15000,{timeout:6000});
+  assert.equal(await page.locator('.device-row').first().locator('.device-update-state').textContent(),'업데이트 완료');
 
   // 2. Diagnostics / Crash sub-tab: list, kind filter, search highlight, wrap, delete.
   await page.locator('#deviceSubNav button[data-device-view=diagnostics]').click();
