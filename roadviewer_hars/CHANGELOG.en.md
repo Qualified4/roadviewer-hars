@@ -1,3 +1,8 @@
+## 2.5.1
+
+- Replay driving clock: added the actual driving time (`HH:MM:SS`, `tabular-nums`, shadowed text matching the speed readout) at the top center of the replay view, derived from the `rlog` reference timestamp or segment start time plus playback offset without overlapping FCW alerts, the minimap, or top controls (#103).
+- Standstill lead-vehicle box yaw fix: fixed 3D lead-vehicle (FF) boxes skewing when `modelV2.position` contracts longitudinally at a stop by adding a 5m minimum span guard in `web/app.js` `tangent()` with high-confidence lane/straight-ahead fallback and a standstill regression test (#104).
+
 ## 2.5.0
 
 - Device update ingestion API: added `POST /api/device/update-events` to receive openpilot update progress events with RV1 HMAC-SHA256 authentication, 8 KiB payload limit, dedicated `update_events` rate limiting, 13 derived update states, `(device_id, update_id, seq)` deduplication/ordering, and atomic persistence to `.diagnostics/updates.json` (#101).
