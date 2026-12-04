@@ -514,6 +514,10 @@ pub async fn prepare(
         drop(decoded);
         let fcw_events = replay::fcw_events(&frames);
         let mut data=json!({"route":label,"key":&store::sha(cache_seed)[..20],"duration":duration,"logStart":log_start,"logEnd":log_end,"video":video,"videos":videos,"defaultVideo":default_video,"warnings":warnings,"counts":counts});
+        // started_at describes the first log event. Replay zero can instead be a camera frame.
+        if let (Some(wall), Some(mono)) = (summary["started_at"].as_f64(), summary["first_mono"].as_u64()) {
+            data["timelineStartedAt"] = json!(replay::r(wall + (origin + start - mono as f64 / 1e9), 6));
+        }
         // json!(frames) serializes a borrowed value and clones the entire replay.
         // Transfer ownership instead; compact the sole frame tree in place.
         data["frames"]=Value::Array(frames);

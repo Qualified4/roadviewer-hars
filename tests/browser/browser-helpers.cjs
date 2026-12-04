@@ -49,4 +49,24 @@ async function showTab(page,tab){
 }
 // Leaving a tab and coming back reloads it, like folding and unfolding the old panels did.
 async function reopenTab(page,tab){await showTab(page,'logs');await showTab(page,tab)}
-module.exports={settleLayout,waitForSteadyLayout,openRouteGroups,showTab,reopenTab};
+async function assertRecordedTimeLayout(page){
+ const assert=require('node:assert/strict');
+ await page.locator('#recordedTime').waitFor({state:'visible'});
+ const layout=await page.evaluate(()=>{
+  const time=document.getElementById('recordedTime'),stage=time.parentElement;
+  const box=time.getBoundingClientRect(),picture=stage.getBoundingClientRect();
+  const turned=!!stage.closest('.is-turned'),center=r=>turned?r.top+r.height/2:r.left+r.width/2;
+  const collisions=[...document.querySelectorAll('.app-bar,.video-title,.video-hud,#videoMap,.video-tools,.video-fullscreen,.playback')]
+   .filter(el=>(!document.fullscreenElement||document.fullscreenElement.contains(el))&&el.checkVisibility({opacityProperty:true})).filter(el=>{
+    const r=el.getBoundingClientRect();
+    return r.width>0&&r.height>0&&box.left<r.right&&box.right>r.left&&box.top<r.bottom&&box.bottom>r.top;
+   }).map(el=>el.id||el.className);
+  const style=getComputedStyle(time);
+  return {offset:center(box)-center(picture),collisions,pointerEvents:style.pointerEvents,numeric:style.fontVariantNumeric};
+ });
+ assert(Math.abs(layout.offset)<1,'recorded time stays centered on the picture');
+ assert.deepEqual(layout.collisions,[],'recorded time clears the controls and minimap');
+ assert.equal(layout.pointerEvents,'none');
+ assert.equal(layout.numeric,'tabular-nums');
+}
+module.exports={assertRecordedTimeLayout,settleLayout,waitForSteadyLayout,openRouteGroups,showTab,reopenTab};
