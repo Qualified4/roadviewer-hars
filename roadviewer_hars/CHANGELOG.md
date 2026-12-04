@@ -1,3 +1,8 @@
+## 2.5.1
+
+- 재생 화면 주행 시각 표시: 재생 화면 중앙 상단에 실제 주행 시각(`HH:MM:SS`, `tabular-nums`, 속도 표시와 동일한 그림자 텍스트)을 표시하도록 추가했습니다(`rlog` 기준 시각 또는 세그먼트 시작 시각 + 재생 위치로 산출하며 FCW 경고·미니맵·상단 컨트롤과 겹치지 않도록 배치)(#103).
+- 정차 중 FF 차량 박스 방향 보정: 정차 중 `modelV2.position`이 종방향으로 수축할 때 선행(FF) 차량 3D 박스 방향이 틀어지던 문제를 수정했습니다(`web/app.js` `tangent()`에 5m 최소 스팬 가드와 고신뢰 차선·정면 폴백을 적용하고 정차 회귀 테스트를 추가)(#104).
+
 ## 2.5.0
 
 - 장치 업데이트 수신 API: openpilot 업데이트 진행 이벤트를 수신하는 `POST /api/device/update-events`를 추가했습니다(RV1 HMAC-SHA256 인증, 8 KiB 본문 제한·`update_events` 전용 레이트 제한, 13개 `state` 파생, `(device_id, update_id, seq)` 중복 제거·순서 보장, `.diagnostics/updates.json` 원자적 영속화)(#101).
