@@ -769,8 +769,16 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
      // 4. Fallbacks & NaN / zero-vector guards: FF falls back to lanes when path is empty; degenerate data falls back to [1, 0].
      const ffLaneFallback=run([{slot:'FF',x:20-RADAR_TO_CAMERA,y:curveFn(20)}],[.2,.9,.9,.2],curveLanes,[]);
      const degenerate=run([{slot:'LF',x:20-RADAR_TO_CAMERA,y:-3.6},{slot:'FF',x:20-RADAR_TO_CAMERA,y:0},{slot:'RF',x:20-RADAR_TO_CAMERA,y:3.6}],[NaN,.9,NaN,.9],[[[10,0,0],[10,5,0]],[[10,NaN,0],[20,0,0]],[],[[10,0,0],[10,0,0]]],[[10,0,0],[10,3,0],[NaN,1,0]]);
+     // 5. The noisy standstill path is too short for a heading; use a confident lane or face forward.
+     const stoppedTarget=[{slot:'FF',x:5-RADAR_TO_CAMERA,y:0}];
+     const stoppedPath=[[0,0,0],[.11,.04,0],[.07,-.02,0],[.19,-.04,0]];
+     const nearStraightLanes=[-5.4,-1.8,1.8,5.4].map(o=>mkLine(x=>.002*x,o));
+     const stoppedLane=run(stoppedTarget,[.2,.9,.8,.2],nearStraightLanes,stoppedPath);
+     const stoppedLowConf=run(stoppedTarget,[.2,.3,.4,.2],nearStraightLanes,stoppedPath);
+     const stoppedNoLanes=run(stoppedTarget,[],[],stoppedPath);
      return {
       curveMid,curveEnd,lowConf,laneChange,laneChangeInnerOnly,ffLaneFallback,degenerate,
+      stoppedLane,stoppedLowConf,stoppedNoLanes,expStoppedLane:unit(5,.01),
       expMid:unit(5,curveFn(25)-curveFn(20)),
       expEnd:unit(5,curveFn(60)-curveFn(55)),
       expLc:unit(5,.25*5)
@@ -788,6 +796,9 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
     close(boxHeadings.laneChangeInnerOnly.RF.heading,[1,0],'RF uses confident inner lane when outer lane confidence is low');
     close(boxHeadings.ffLaneFallback.FF.heading,boxHeadings.expMid,'FF falls back to lane tangent when position is empty');
     for(const slot of ['LF','FF','RF']){assert(boxHeadings.degenerate[slot].finite,`degenerate ${slot} box remains finite`);close(boxHeadings.degenerate[slot].heading,[1,0],`degenerate ${slot} falls back to [1,0]`)}
+    close(boxHeadings.stoppedLane.FF.heading,boxHeadings.expStoppedLane,'stopped FF follows confident lanes');
+    close(boxHeadings.stoppedLowConf.FF.heading,[1,0],'stopped FF faces forward with low-confidence lanes');
+    close(boxHeadings.stoppedNoLanes.FF.heading,[1,0],'stopped FF faces forward without lanes');
    }
   assert.deepEqual(errors,[]);console.log('PASS: overlay drawing/layout, playback and paused motion, reversal, reduced motion, missing calibration and saved settings');
  }finally{await browser.close()}
