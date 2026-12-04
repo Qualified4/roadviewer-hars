@@ -411,7 +411,7 @@ details[open]:not(.is-closing)>summary>.icon-more .more-dot{opacity:0}details[op
 /* Video stage: always dark; everything drawn on it uses the glass style. */
 .replay-page .video-wrap{overflow:clip;container-type:inline-size;aspect-ratio:var(--video-ar,1.594);background:#06090d;color:var(--hud-text);border-radius:16px}
 #noVideo{color:rgba(242,244,246,.72);z-index:1}
-.video-tools{position:absolute;top:12px;left:12px;z-index:3;display:flex;align-items:center;flex-wrap:wrap;gap:8px;max-width:calc(100% - 190px)}
+.video-tools{position:absolute;top:12px;left:12px;z-index:5;display:flex;align-items:center;flex-wrap:wrap;gap:8px;max-width:calc(100% - 190px)}
 .video-source{display:flex;min-width:0}
 /* One family on top of the video: camera pill, 겹쳐 보기 group and the speed box share the glass, pill radius and height. */
 .video-tools,.video-hud,.video-fullscreen{--hud-h:36px}
@@ -449,7 +449,7 @@ details[open]:not(.is-closing)>summary>.icon-more .more-dot{opacity:0}details[op
 @media(hover:hover) and (pointer:fine){#errorRefresh:enabled:hover{background:rgba(255,255,255,.22)}}
 .replay-page #warnings{border-radius:18px;max-height:5.4em;overflow:auto;white-space:pre-wrap;background:rgba(28,22,12,.86);color:#FDE68A;border:1px solid rgba(245,196,81,.35)}
 #overlayStatus:empty{display:none}
-.video-fullscreen{position:absolute;right:12px;bottom:12px;z-index:3;display:inline-flex;align-items:center;justify-content:center;width:var(--hud-h);height:var(--hud-h);min-height:0;padding:0;border-radius:50%}
+.video-fullscreen{position:absolute;right:12px;bottom:12px;z-index:5;display:inline-flex;align-items:center;justify-content:center;width:var(--hud-h);height:var(--hud-h);min-height:0;padding:0;border-radius:50%}
 .video-fullscreen .exit,.video-fullscreen.is-active .enter{display:none}.video-fullscreen.is-active .exit{display:block}
 .camera-panel:fullscreen{display:flex;flex-direction:column;width:100%;height:100%;border-radius:0;background:#000}
 .camera-panel:fullscreen .video-wrap{flex:1;min-height:0;aspect-ratio:auto;border-radius:0;background:#000}
@@ -769,7 +769,7 @@ select,.rv-choice-trigger{font-weight:500}
 @media(pointer:coarse){.road-toolbar .rv-choice-trigger,.road-toolbar .layer-menu>summary,.road-legend>summary{min-height:44px}}
 /* Over the video: the title (segment chooser) top left, camera and overlay chips bottom left, speed and the steering wheel
    side by side top right. The speed is white figures with the wheel's dark edge, no pill. */
-.video-title{--hud-h:36px;position:absolute;top:12px;left:12px;z-index:3;max-width:calc(100% - 190px);min-width:0}
+.video-title{--hud-h:36px;position:absolute;top:12px;left:12px;z-index:5;max-width:calc(100% - 190px);min-width:0}
 @media(pointer:coarse){.replay-page .video-title{--hud-h:46px}}
 .video-title h1{margin:0;font-size:14px;font-weight:700;line-height:1.2;min-width:0}
 .video-title .app-title-button{height:var(--hud-h);min-height:var(--hud-h);max-width:100%;margin:0;padding:0 12px 0 14px;gap:6px;border-radius:999px;color:var(--hud-text);background:var(--glass-bg);border:1px solid var(--glass-border);-webkit-backdrop-filter:var(--glass-filter);backdrop-filter:var(--glass-filter);box-shadow:var(--glass-shadow)}
@@ -814,14 +814,14 @@ select,.rv-choice-trigger{font-weight:500}
 .replay-page.hud-idle .video-gap{translate:0 calc(-1 * var(--gap-cover,0px))}
 .video-wrap.video-map-large .video-gap{opacity:0}
 .recorded-time{
- position:absolute;top:var(--recorded-time-top,8px);left:var(--recorded-time-left,50%);
+ position:absolute;top:8px;left:50%;
  z-index:4;transform:translateX(-50%);padding:4px 8px;
  font-size:12px;font-weight:600;line-height:16px;letter-spacing:.025em;font-variant-numeric:tabular-nums;
  white-space:nowrap;pointer-events:none
 }
-.camera-panel:fullscreen .recorded-time{top:calc(var(--recorded-time-top,8px) + env(safe-area-inset-top))}
-.camera-panel.is-turned:fullscreen .recorded-time{top:calc(var(--recorded-time-top,8px) + env(safe-area-inset-right))}
-.video-wrap:is(.video-map-large,:has(>.video-fcw:not([hidden]))) .recorded-time,.recorded-time.no-room{visibility:hidden}
+.camera-panel:fullscreen .recorded-time{top:calc(8px + env(safe-area-inset-top))}
+.camera-panel.is-turned:fullscreen .recorded-time{top:calc(8px + env(safe-area-inset-right))}
+.video-wrap:is(.video-map-large,:has(>.video-fcw:not([hidden]))) .recorded-time{visibility:hidden}
 /* RVL FCW 4-edge (360°) ambient + top-centre warning banner (#ef4444 / #620e18). */
 @keyframes rv-fcw-enter{from{opacity:.65}to{opacity:1}}
 @keyframes rv-fcw-pulse{0%,100%{opacity:1}50%{opacity:.78}}
@@ -872,7 +872,6 @@ button.fcw-jump{display:inline-flex;align-items:center;gap:5px;min-height:28px;p
 .replay-page.media-shrunk :is(.video-title,.video-tools,.video-hud,.video-fullscreen){--hud-h:40px}
 .replay-page.media-shrunk .camera-panel:not(:fullscreen) .video-title{top:4px}
 .replay-page.media-shrunk .camera-panel:not(:fullscreen) :is(.video-tools,.video-fullscreen){bottom:4px}
-.replay-page.media-shrunk .recorded-time{padding:0}
 .replay-page.media-shrunk .video-hud .steering-status{width:40px;height:40px}.replay-page.media-shrunk .video-hud .steering-status svg{left:-12px;width:64px;height:40px}
 .replay-page.media-shrunk .video-hud .ego-speed strong{font-size:18px}
 .replay-page.transport-mini .playback #playbackControls{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;column-gap:10px}
@@ -1182,6 +1181,6 @@ button.fcw-jump{display:inline-flex;align-items:center;gap:5px;min-height:28px;p
 .video-wrap.has-video-map .ego-speed{font-weight:550;letter-spacing:.015em;font-variant-numeric:tabular-nums}
 .video-wrap.has-video-map .ego-speed strong{font-weight:650;letter-spacing:inherit}
 .video-wrap.has-video-map .video-messages{z-index:4}
-.video-wrap.has-video-map .video-title{z-index:4;max-width:calc(100% - min(310px,41cqw) - 32px)}
+.video-wrap.has-video-map .video-title{max-width:calc(100% - min(310px,41cqw) - 32px)}
 .video-wrap.video-map-large .video-tools{opacity:0;visibility:hidden;pointer-events:none}
 @media(prefers-reduced-motion:reduce){.video-map,.map-car-body{transition:none}}

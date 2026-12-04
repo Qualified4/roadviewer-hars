@@ -152,53 +152,6 @@ function renderRecordedTime(){
  recordedTime.dateTime=date.toISOString();
  recordedTime.textContent=`${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
-const fitRecordedTime=(()=>{
- const stage=$('videoStage'),map=$('videoMap');
- const title=stage.querySelector('.video-title'),hud=stage.querySelector('.video-hud');
- const tools=stage.querySelector('.video-tools'),below=[tools,stage.querySelector('.video-fullscreen')];
- const gap=4,edge=8;
- function fit(){
-  if(recordedTime.hidden)return;
-  // Keep subpixel positions in the picture's coordinate system, including turned fullscreen.
-  const stageBox=stage.getBoundingClientRect(),turned=!!stage.closest('.is-turned');
-  function bounds(el){
-   const box=el.getBoundingClientRect();
-   return turned
-    ?{left:box.top-stageBox.top,right:box.bottom-stageBox.top,top:stageBox.right-box.right,bottom:stageBox.right-box.left}
-    :{left:box.left-stageBox.left,right:box.right-stageBox.left,top:box.top-stageBox.top,bottom:box.bottom-stageBox.top};
-  }
-  const width=turned?stageBox.height:stageBox.width,height=turned?stageBox.width:stageBox.height;
-  const time=bounds(recordedTime),half=(time.right-time.left)/2;
-  const mapBox=bounds(map),hudBox=bounds(hud);
-  const mapVisible=mapBox.right>mapBox.left&&getComputedStyle(map).visibility==='visible';
-  const idle=document.body.classList.contains('hud-idle');
-  const above=idle?[hudBox]:[bounds(title),hudBox];
-  const lower=idle?[]:below.map(bounds);
-  let center=width/2;
-  const crosses=box=>box.right>box.left&&box.left<center+half+gap&&box.right>center-half-gap;
-  const rightEdge=Math.min(mapVisible&&crosses(mapBox)?mapBox.left:width,idle&&crosses(hudBox)?hudBox.left:width);
-  if(rightEdge<width)center=rightEdge/2;
-  function place(){
-   const top=Math.max(edge,...above.filter(crosses).map(box=>box.bottom+gap));
-   const bottom=Math.min(height,...lower.filter(crosses).map(box=>box.top-gap));
-   recordedTime.style.setProperty('--recorded-time-left',center===width/2?'50%':center+'px');
-   recordedTime.style.setProperty('--recorded-time-top',top+'px');
-   return center-half>=edge&&bounds(recordedTime).bottom<=bottom+.5;
-  }
-  let fits=place();
-  if(!fits&&!idle){
-   // In the narrow collapsed landscape stage the camera tools may wrap to two rows.
-   const start=lower[0].right+gap,end=mapVisible?mapBox.left-edge:width-gap;
-   if(end-start>=2*half){center=(start+end)/2;fits=place()}
-  }
-  recordedTime.classList.toggle('no-room',!fits);
- }
- const resize=new ResizeObserver(fit);
- for(const el of [stage,recordedTime,map,title,hud,...below])resize.observe(el);
- new MutationObserver(fit).observe(map,{attributes:true,attributeFilter:['class','hidden']});
- document.addEventListener('fullscreenchange',fit);
- return fit;
-})();
 v.addEventListener('timeupdate',renderRecordedTime);
 let playedWidth='';
 function setTime(time,seekVideo=true,lazy=false){
@@ -1299,7 +1252,7 @@ let barFoldChanged=()=>{};
   ||(hover.matches&&stage.querySelector('.video-map-grip:hover'))||document.querySelector('.rv-choice-dialog[open]'));
  function sync(){
   const idle=playing()&&!root.classList.contains('hud-awake');
-  if(root.classList.contains('hud-idle')!==idle){root.classList.toggle('hud-idle',idle);fitRecordedTime()}
+  root.classList.toggle('hud-idle',idle)
   // The bar stays folded for the whole playback (touches only bring back the video controls), so the picture does not
   // jump on every tap; keyboard focus in the bar unfolds it.
   const folded=playing()&&short.matches&&!document.fullscreenElement&&!appBar.contains(document.activeElement);
@@ -1370,7 +1323,7 @@ let barFoldChanged=()=>{};
   frame=0;
   // How much of the picture's bottom the transport bar covers (paused, with the app bar shown).
   {const on=root.classList.contains('compact-media'),cover=on?Math.max(0,Math.round(stage.getBoundingClientRect().bottom-transport.getBoundingClientRect().top)):0;
-   if(cover!==videoCover){videoCover=cover;root.style.setProperty('--video-cover',cover+'px');fitRecordedTime()}}
+   if(cover!==videoCover){videoCover=cover;root.style.setProperty('--video-cover',cover+'px')}}
   if(!root.classList.contains('compact-media')||!fullHeight){if(shrink!==0){shrink=0;root.style.setProperty('--shrink-d','0px');set('media-shrunk',false)}return}
   const barBottom=Math.max(0,appBar.getBoundingClientRect().bottom),range=fullHeight*(1-MIN);
   const d=Math.round(Math.max(0,Math.min(range,barBottom-cameraPanel.getBoundingClientRect().top)));

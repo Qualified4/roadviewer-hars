@@ -62,29 +62,19 @@ async function assertRecordedTimeLayout(page){
   const box=time.getBoundingClientRect(),picture=stage.getBoundingClientRect();
   const turned=!!stage.closest('.is-turned'),center=r=>turned?r.top+r.height/2:r.left+r.width/2;
   const localTop=turned?picture.right-box.right:box.top-picture.top;
-  const half=(turned?box.height:box.width)/2,width=turned?picture.height:picture.width;
-  const rightObstacles=stage.closest('.hud-idle')?['#videoMap','.video-hud']:['#videoMap'];
-  const edges=rightObstacles.map(sel=>stage.querySelector(sel)).filter(el=>el.checkVisibility()).map(el=>{
-   const r=el.getBoundingClientRect();return turned?r.top-picture.top:r.left-picture.left;
-  }).filter(edge=>edge<width/2+half+4);
-  const expectedCenter=Math.min(width,...edges)/2;
-  const collisions=[...document.querySelectorAll('.app-bar,.video-title,.video-hud,#videoMap,.video-tools,.video-fullscreen,.playback')]
-   .filter(el=>(!document.fullscreenElement||document.fullscreenElement.contains(el))&&el.checkVisibility({opacityProperty:true})).filter(el=>{
-    const r=el.getBoundingClientRect();
-    return r.width>0&&r.height>0&&box.left<r.right&&box.right>r.left&&box.top<r.bottom&&box.bottom>r.top;
-   }).map(el=>el.id||el.className);
-  const rightOfTools=stage.closest('.media-shrunk')&&box.left>=stage.querySelector('.video-tools').getBoundingClientRect().right+3;
   const style=getComputedStyle(time),speed=getComputedStyle(stage.querySelector('.ego-speed'));
-  return {offset:center(box)-center(picture)+width/2-expectedCenter,rightOfTools,collisions,localTop,
-   hidden:time.classList.contains('no-room')||style.visibility!=='visible',text:time.textContent,zIndex:style.zIndex,pointerEvents:style.pointerEvents,numeric:style.fontVariantNumeric,
+  const controls=['.video-title','.video-tools','.video-fullscreen'].map(sel=>Number(getComputedStyle(stage.querySelector(sel)).zIndex));
+  const canvas=Number(getComputedStyle(stage.querySelector('#videoOverlay')).zIndex)||0;
+  return {offset:center(box)-center(picture),localTop,top:parseFloat(style.top),fullscreen:!!document.fullscreenElement,
+   text:time.textContent,zIndex:Number(style.zIndex),controls,canvas,pointerEvents:style.pointerEvents,numeric:style.fontVariantNumeric,
    background:style.backgroundColor,image:style.backgroundImage,border:style.borderWidth,boxShadow:style.boxShadow,
    backdrop:style.backdropFilter,stroke:style.webkitTextStrokeWidth,shadow:style.textShadow,speedShadow:speed.textShadow,color:style.color,speedColor:speed.color};
  });
- assert(Math.abs(layout.offset)<1||layout.rightOfTools,'recorded time is centered where there is space, including beside wrapped camera tools '+JSON.stringify(layout));
- assert.equal(layout.hidden,false);
+ assert(Math.abs(layout.offset)<1,'recorded time is horizontally centered '+JSON.stringify(layout));
+ assert(Math.abs(layout.localTop-layout.top)<1,'recorded time follows the local top inset');
+ if(!layout.fullscreen)assert(Math.abs(layout.top-8)<1,'recorded time is 8px below the picture top');
  assert.match(layout.text,/^\d{2}:\d{2}:\d{2}$/);
- assert.equal(layout.zIndex,'4');
- assert.deepEqual(layout.collisions,[],'recorded time clears the controls and minimap');
+ assert(layout.zIndex>layout.canvas&&layout.controls.every(z=>layout.zIndex<z),'recorded time sits above the canvas and behind the controls');
  assert.equal(layout.pointerEvents,'none');
  assert.equal(layout.numeric,'tabular-nums');
  assert.equal(layout.background,'rgba(0, 0, 0, 0)');
@@ -96,6 +86,5 @@ async function assertRecordedTimeLayout(page){
  assert.notEqual(layout.shadow,'none');
  assert.equal(layout.shadow,layout.speedShadow,'recorded time shares the ego speed text shadow');
  assert.equal(layout.color,layout.speedColor);
- return layout;
 }
 module.exports={assertRecordedTimeLayout,settleLayout,waitForSteadyLayout,openRouteGroups,showTab,reopenTab};

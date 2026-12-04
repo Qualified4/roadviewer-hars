@@ -856,6 +856,7 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    assert(await open.isVisible());
    await seek(24);
    await open.tap();await close.waitFor();
+   assert(await page.locator('#recordedTime').isHidden(),'the expanded map takes priority over the clock');
    await assertFollow(page,true);
    await assertToolbar(page,'#videoMap .video-map-toolbar');
    const miniFollow=mini.locator('.video-map-follow');
@@ -872,6 +873,7 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    await tapNative(page,routeA[1][18],routeA[1][19],.5);
    await waitSeek(page,18.5);
    await open.waitFor(); // Auto-collapse is the default.
+   await assertRecordedTimeLayout(page);
    await page.evaluate(()=>Object.defineProperty(screen.orientation,'lock',{configurable:true,value:()=>Promise.reject(new DOMException('refused','NotSupportedError'))}));
    await page.locator('#fullscreenButton').tap();
    await page.waitForFunction(()=>document.fullscreenElement?.classList.contains('is-turned'));
@@ -967,12 +969,9 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
      throw new Error(JSON.stringify(await page.evaluate(()=>({ready:document.getElementById('video').readyState,videoError:document.getElementById('video').error?.message,ar:document.querySelector('.replay-page').style.getPropertyValue('--video-ar'),sources:[...document.getElementById('videoSource').options].map(o=>o.value)}))),{cause:error});
     });
     assert.equal(await page.locator('#videoSource option').count(),3);
-    const checkClock=async(shrunk,idle,map)=>{
-     await waitForSteadyLayout(page,'#videoStage,#recordedTime,#videoMap,.video-title,.video-tools');
-     const {localTop}=await assertRecordedTimeLayout(page);
-     const height=await page.locator('#videoStage').evaluate(el=>el.clientHeight);
-     assert(idle?Math.abs(localTop-8)<1:localTop>=7&&localTop<height*.5,
-      `${width}px shrunk=${shrunk} idle=${idle} map=${map}: clock top ${localTop}/${height}`);
+    const checkClock=async()=>{
+     await waitForSteadyLayout(page,'#videoStage,#recordedTime');
+     await assertRecordedTimeLayout(page);
     };
     for(const map of clockShots?[true]:[false,true]){
      await page.locator('#overlayHeightSettings').tap();
@@ -984,32 +983,43 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
      for(const shrunk of clockShots?[false]:[false,true]){
       await page.evaluate(shrunk=>scrollTo(0,shrunk?document.documentElement.scrollHeight:0),shrunk);
       await page.waitForFunction(shrunk=>document.querySelector('.replay-page').classList.contains('media-shrunk')===shrunk,shrunk);
-      await checkClock(shrunk,false,map);
+      await checkClock();
       if(clockShots){
-       await page.screenshot({path:path.join(clockShots,'mobile-clock-portrait-controls.png')});
+       await page.screenshot({path:path.join(clockShots,'mobile-clock-v2-controls.png')});
        await page.locator('#play').tap();
        await page.waitForFunction(()=>!document.getElementById('video').paused);
       }else await setHudPlaying(page,true);
       await assertReplayHud(page,false);
-      await checkClock(shrunk,true,map);
-      if(clockShots)await page.screenshot({path:path.join(clockShots,'mobile-clock-portrait-hud-idle.png')});
+      await checkClock();
+      if(clockShots)await page.screenshot({path:path.join(clockShots,'mobile-clock-v2-hud-idle.png')});
       else{
        // Focusing a real video control wakes the HUD while playback is still on.
        await page.locator('#videoOverlayToggle').evaluate(button=>{button.focus();button.blur()});
        await page.waitForFunction(()=>document.querySelector('.replay-page').classList.contains('hud-awake'));
        await assertReplayHud(page,true);
-       await checkClock(shrunk,false,map);
+       await checkClock();
        await setHudPlaying(page,false);
       }
      }
      await page.evaluate(()=>scrollTo(0,0));
      await page.waitForFunction(()=>!document.querySelector('.replay-page').classList.contains('media-shrunk'));
     }
+    if(width===390&&!clockShots){
+     await waitForSteadyLayout(page,'#videoStage,#recordedTime,#nextLog');
+     const clock=await page.locator('#recordedTime').boundingBox();
+     const button=await page.locator('#nextLog:enabled').boundingBox();
+     const left=Math.max(clock.x,button.x),top=Math.max(clock.y,button.y);
+     const right=Math.min(clock.x+clock.width,button.x+button.width);
+     const bottom=Math.min(clock.y+clock.height,button.y+button.height);
+     assert(left<right&&top<bottom,'the centered clock overlaps the next log button');
+     await page.touchscreen.tap((left+right)/2,(top+bottom)/2);
+     await page.waitForURL(base+'view/'+logs[2].id+'/');
+    }
     await page.close();
    }
    await context.close();
    fs.writeFileSync(dataPath,originalData);
-   console.log('PASS: recorded time clears the visible mobile HUD and minimap, including collapsed layouts');
+   console.log('PASS: recorded time stays centered with the mobile HUD and minimap, including collapsed layouts');
   }
   if(PARTS.includes('native')||(PARTS.includes('main')&&SCHEMES.includes('dark'))){
    const context=await browser.newContext({viewport:{width:1440,height:900},colorScheme:'dark'});
