@@ -994,9 +994,12 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
       await checkClock(shrunk,true,map);
       if(clockShots)await page.screenshot({path:path.join(clockShots,'mobile-clock-portrait-hud-idle.png')});
       else{
-       await setHudPlaying(page,false);
+       // Focusing a real video control wakes the HUD while playback is still on.
+       await page.locator('#videoOverlayToggle').evaluate(button=>{button.focus();button.blur()});
+       await page.waitForFunction(()=>document.querySelector('.replay-page').classList.contains('hud-awake'));
        await assertReplayHud(page,true);
        await checkClock(shrunk,false,map);
+       await setHudPlaying(page,false);
       }
      }
      await page.evaluate(()=>scrollTo(0,0));
