@@ -823,6 +823,12 @@ select,.rv-choice-trigger{font-weight:500}
 }
 .camera-panel.is-turned:fullscreen .recorded-time{top:calc(var(--recorded-time-top,8px) + env(safe-area-inset-right))}
 .video-wrap:is(.video-map-large,:has(>.video-fcw:not([hidden]))) .recorded-time,.recorded-time.no-room{visibility:hidden}
+@container(max-width:520px){
+ /* Keep one timestamp row between the flush minimap and the video controls. */
+ .video-wrap:has(>.recorded-time:not([hidden])) .video-map:not(.is-large){
+  max-height:max(0px,calc(var(--vmap-room,240px) - 28px - env(safe-area-inset-top)))
+ }
+}
 /* RVL FCW 4-edge (360°) ambient + top-centre warning banner (#ef4444 / #620e18). */
 @keyframes rv-fcw-enter{from{opacity:.65}to{opacity:1}}
 @keyframes rv-fcw-pulse{0%,100%{opacity:1}50%{opacity:.78}}

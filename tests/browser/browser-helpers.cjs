@@ -51,7 +51,12 @@ async function showTab(page,tab){
 async function reopenTab(page,tab){await showTab(page,'logs');await showTab(page,tab)}
 async function assertRecordedTimeLayout(page){
  const assert=require('node:assert/strict');
- await page.locator('#recordedTime').waitFor({state:'visible'});
+ await page.locator('#recordedTime').waitFor({state:'visible',timeout:3000}).catch(async error=>{
+  const geometry=await page.evaluate(()=>Object.fromEntries(['#recordedTime','#videoStage','.video-title','.video-hud','#videoMap','.video-tools','.video-fullscreen'].map(sel=>{
+   const e=document.querySelector(sel);return [sel,[e.offsetLeft,e.offsetTop,e.offsetWidth,e.offsetHeight]];
+  })));
+  throw new Error(`recorded time geometry ${JSON.stringify(geometry)}`,{cause:error});
+ });
  const layout=await page.evaluate(()=>{
   const time=document.getElementById('recordedTime'),stage=time.parentElement;
   const box=time.getBoundingClientRect(),picture=stage.getBoundingClientRect();
