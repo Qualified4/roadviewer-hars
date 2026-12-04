@@ -779,7 +779,8 @@ select,.rv-choice-trigger{font-weight:500}
 .video-tools{top:auto;bottom:12px;max-width:calc(100% - 76px)}
 .video-messages{bottom:calc(12px + var(--hud-h) + 8px)}
 .video-hud{flex-direction:row;align-items:center;gap:4px}
-.video-hud .ego-speed{height:auto;padding:0 2px;background:none;border:0;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;color:#F2F4F6;text-shadow:0 0 1px rgba(0,0,0,.75),0 1px 3px rgba(0,0,0,.55)}
+.video-hud .ego-speed{height:auto;padding:0 2px;background:none;border:0;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}
+.video-hud .ego-speed,.recorded-time{color:#F2F4F6;text-shadow:0 0 1px rgba(0,0,0,.75),0 1px 3px rgba(0,0,0,.55)}
 .video-hud .ego-speed strong{color:#F2F4F6;font-weight:500}.video-hud .ego-speed span{color:rgba(242,244,246,.92)}
 @container(max-width:520px){.video-title{top:8px;left:8px;max-width:calc(100% - 150px)}.video-title h1{font-size:12.5px}.video-title .app-title-button{padding:0 10px 0 12px}.video-tools{top:auto;bottom:8px}.video-messages{bottom:calc(8px + var(--hud-h) + 6px)}}
 /* Playing: those controls fade out until the video is touched (app.js); the speed, wheel and messages stay. */
@@ -812,6 +813,20 @@ select,.rv-choice-trigger{font-weight:500}
 .replay-page.media-shrunk .video-gap{--hud-h:40px}
 .replay-page.hud-idle .video-gap{translate:0 calc(-1 * var(--gap-cover,0px))}
 .video-wrap.video-map-large .video-gap{opacity:0}
+.recorded-time{
+ position:absolute;top:calc(var(--recorded-time-top,8px) + env(safe-area-inset-top));left:50%;
+ z-index:3;transform:translateX(-50%);padding:4px 8px;
+ font-size:12px;font-weight:600;line-height:16px;letter-spacing:.025em;font-variant-numeric:tabular-nums;
+ white-space:nowrap;pointer-events:none
+}
+.camera-panel.is-turned:fullscreen .recorded-time{top:calc(var(--recorded-time-top,8px) + env(safe-area-inset-right))}
+.video-wrap:is(.video-map-large,:has(>.video-fcw:not([hidden]))) .recorded-time,.recorded-time.no-room{visibility:hidden}
+@container(max-width:520px){
+ /* Keep one timestamp row between the flush minimap and the video controls. */
+ .video-wrap:has(>.recorded-time:not([hidden])) .video-map:not(.is-large){
+  max-height:max(0px,calc(var(--vmap-room,240px) - 28px - env(safe-area-inset-top)))
+ }
+}
 /* RVL FCW 4-edge (360°) ambient + top-centre warning banner (#ef4444 / #620e18). */
 @keyframes rv-fcw-enter{from{opacity:.65}to{opacity:1}}
 @keyframes rv-fcw-pulse{0%,100%{opacity:1}50%{opacity:.78}}

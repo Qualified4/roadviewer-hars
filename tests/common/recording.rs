@@ -12,6 +12,7 @@ pub const FRAMES: u32 = 20;
 pub const BASE: u64 = 10_000_000_000;
 pub const STEP: u64 = 50_000_000;
 pub const NEXT_GAP: u64 = 47_000_000;
+pub const RECORDING_START: u64 = 1_700_000_000;
 
 pub fn encode(args: &[&str], out: &Path) -> Vec<u8> {
     assert!(
@@ -42,6 +43,10 @@ pub fn rlog() -> Vec<u8> {
             fill(event);
             serialize::write_message(&mut zst, &msg).unwrap();
         };
+        emit(BASE - 2_000_000_000, &|e| {
+            e.init_clocks()
+                .set_wall_time_nanos(RECORDING_START * 1_000_000_000);
+        });
         for i in 0..=FRAMES {
             let (frame, eof) = (100 + i, BASE + u64::from(i) * STEP);
             // The camera frame after the last encoded one is logged, not encoded.

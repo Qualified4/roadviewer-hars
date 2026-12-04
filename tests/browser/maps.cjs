@@ -4,7 +4,7 @@
 // network) unless RV_MAP_REAL_TILES=1; the positions are synthetic, never a real drive.
 // RV_MAP_PARTS=native runs the focused desktop scenario, RV_TESLA_SHOTS also captures desktop and mobile.
 const fs=require('fs'),os=require('os'),path=require('path'),zlib=require('zlib'),assert=require('node:assert/strict'),{spawn}=require('child_process'),{chromium}=require('playwright');
-const {settleLayout,waitForSteadyLayout}=require('./browser-helpers.cjs');
+const {assertRecordedTimeLayout,settleLayout,waitForSteadyLayout}=require('./browser-helpers.cjs');
 // OpenFreeMap stubs: a style per theme (a background, a GeoJSON street grid around the routes and a symbol layer of
 // street names, so 글자 숨기기 has layers to hide), its TileJSON, empty vector tiles and empty glyph ranges.
 // RV_MAP_REAL_TILES=1 lets the browser fetch the real OpenFreeMap styles and tiles instead (with RV_MAP_SHOTS, to look).
@@ -822,10 +822,12 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    await page.waitForFunction(()=>window.rvTestMini?.getLayer('background')&&rvTestMini.getPaintProperty('background','background-color')==='#0E1219'&&rvTestMini.hasImage('rv-vehicle'));
    assert.equal(await mini.locator('.leaflet-container').count(),0);
    await assertMiniCorner(page);
+   await assertRecordedTimeLayout(page);
    assert.equal(await page.evaluate(()=>rvTestMini.getPitch()),56);
    assert((await mini.boundingBox()).width<=174.5);
    if(scheme==='dark'){
     await setHudPlaying(page,true);await assertReplayHud(page,false);
+    await assertRecordedTimeLayout(page);
     const picture=async()=>{
      const box=await page.locator('#videoStage').boundingBox();
      await page.touchscreen.tap(box.x+box.width*.42,box.y+box.height*.55);
@@ -1021,6 +1023,7 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    await page.waitForFunction(async()=>((await rvTestMini.getSource('rv-bookmarks').getData()).features.length===2));
    await page.evaluate(()=>scrollTo(0,0));await settleLayout(page);
    await assertMiniCorner(page,'arrow');
+   await assertRecordedTimeLayout(page);
    await screenshot(page,'01-desktop-3d-minimap');
 
    const grip=mini.getByRole('button',{name:'작은 지도 크기 조절'});
@@ -1049,6 +1052,7 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    const wide=await mini.boundingBox();
    assert(wide.width>collapsed.width+130&&Math.abs(wide.height-collapsed.height)<1,'horizontal drag changes only width');
    await assertMiniFade(page,mini);
+   await assertRecordedTimeLayout(page);
    await screenshot(page,'05-desktop-wide-minimap');
    await dragGrip(255,0);
    const narrow=await mini.boundingBox();
@@ -1148,6 +1152,7 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    await page.goto(base+'view/'+withVideo+'/');await page.locator('#play:enabled').waitFor();
    await page.locator('#overlayHeightSettings').tap();await page.getByLabel('영상 위 작은 지도').check();await page.locator('#overlayHeightClose').tap();
    await page.waitForFunction(()=>window.rvTestMini?.getLayer('background')&&rvTestMini.getPaintProperty('background','background-color')==='#0E1219'&&rvTestMini.hasImage('rv-vehicle'));
+   await assertRecordedTimeLayout(page);
    await screenshot(page,'03-mobile-3d-minimap');
    await page.locator('#seek').evaluate(el=>{el.value='34';el.dispatchEvent(new Event('input'))});
    await waitSeek(page,34,.02);

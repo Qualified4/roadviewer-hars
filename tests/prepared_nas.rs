@@ -389,11 +389,14 @@ async fn manual_conversion_with_auto_off_resumes_on_ownership_recovery() {
         .join(record)
         .join(location.generation);
     assert!(generation.join("summary.json").is_file());
+    let (status, replay) = server
+        .request("GET", &format!("/api/logs/{record}/data"), Value::Null)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(m["started_at"], json!(recording::RECORDING_START as f64));
+    // The first frame is two seconds after the first event in the recording.
     assert_eq!(
-        server
-            .request("GET", &format!("/api/logs/{record}/data"), Value::Null)
-            .await
-            .0,
-        200
+        replay["timelineStartedAt"],
+        json!(recording::RECORDING_START as f64 + 2.)
     );
 }

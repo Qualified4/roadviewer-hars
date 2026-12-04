@@ -49,4 +49,40 @@ async function showTab(page,tab){
 }
 // Leaving a tab and coming back reloads it, like folding and unfolding the old panels did.
 async function reopenTab(page,tab){await showTab(page,'logs');await showTab(page,tab)}
-module.exports={settleLayout,waitForSteadyLayout,openRouteGroups,showTab,reopenTab};
+async function assertRecordedTimeLayout(page){
+ const assert=require('node:assert/strict');
+ await page.locator('#recordedTime').waitFor({state:'visible',timeout:3000}).catch(async error=>{
+  const geometry=await page.evaluate(()=>Object.fromEntries(['#recordedTime','#videoStage','.video-title','.video-hud','#videoMap','.video-tools','.video-fullscreen'].map(sel=>{
+   const e=document.querySelector(sel);return [sel,[e.offsetLeft,e.offsetTop,e.offsetWidth,e.offsetHeight]];
+  })));
+  throw new Error(`recorded time geometry ${JSON.stringify(geometry)}`,{cause:error});
+ });
+ const layout=await page.evaluate(()=>{
+  const time=document.getElementById('recordedTime'),stage=time.parentElement;
+  const box=time.getBoundingClientRect(),picture=stage.getBoundingClientRect();
+  const turned=!!stage.closest('.is-turned'),center=r=>turned?r.top+r.height/2:r.left+r.width/2;
+  const collisions=[...document.querySelectorAll('.app-bar,.video-title,.video-hud,#videoMap,.video-tools,.video-fullscreen,.playback')]
+   .filter(el=>(!document.fullscreenElement||document.fullscreenElement.contains(el))&&el.checkVisibility({opacityProperty:true})).filter(el=>{
+    const r=el.getBoundingClientRect();
+    return r.width>0&&r.height>0&&box.left<r.right&&box.right>r.left&&box.top<r.bottom&&box.bottom>r.top;
+   }).map(el=>el.id||el.className);
+  const style=getComputedStyle(time),speed=getComputedStyle(stage.querySelector('.ego-speed'));
+  return {offset:center(box)-center(picture),collisions,pointerEvents:style.pointerEvents,numeric:style.fontVariantNumeric,
+   background:style.backgroundColor,image:style.backgroundImage,border:style.borderWidth,boxShadow:style.boxShadow,
+   backdrop:style.backdropFilter,stroke:style.webkitTextStrokeWidth,shadow:style.textShadow,speedShadow:speed.textShadow,color:style.color,speedColor:speed.color};
+ });
+ assert(Math.abs(layout.offset)<1,'recorded time stays centered on the picture');
+ assert.deepEqual(layout.collisions,[],'recorded time clears the controls and minimap');
+ assert.equal(layout.pointerEvents,'none');
+ assert.equal(layout.numeric,'tabular-nums');
+ assert.equal(layout.background,'rgba(0, 0, 0, 0)');
+ assert.equal(layout.image,'none');
+ assert.equal(layout.border,'0px');
+ assert.equal(layout.boxShadow,'none');
+ assert.equal(layout.backdrop,'none');
+ assert.equal(layout.stroke,'0px');
+ assert.notEqual(layout.shadow,'none');
+ assert.equal(layout.shadow,layout.speedShadow,'recorded time shares the ego speed text shadow');
+ assert.equal(layout.color,layout.speedColor);
+}
+module.exports={assertRecordedTimeLayout,settleLayout,waitForSteadyLayout,openRouteGroups,showTab,reopenTab};

@@ -1,11 +1,13 @@
 const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('playwright');
-const {settleLayout:settle}=require('./browser-helpers.cjs');
+const {assertRecordedTimeLayout,settleLayout:settle}=require('./browser-helpers.cjs');
+
+const started=Date.parse('2026-12-04T08:15:42Z')/1000;
 
 (async()=>{
  const browser=await chromium.launch({headless:true});
  try{
   const runCase=async(viewport,label,dataPayload,checkOverlap)=>{
-   const page=await browser.newPage({viewport}),errors=[];
+   const page=await browser.newPage({viewport,timezoneId:'Asia/Seoul',isMobile:viewport.width===390,hasTouch:viewport.width===390}),errors=[];
    page.on('pageerror',e=>errors.push(e.message));
    const times=Array.from({length:61},(_,i)=>i*.5);
    const telemetry={
@@ -19,7 +21,10 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
    await page.route('https://rv.test/**',route=>{
     const p=new URL(route.request().url()).pathname;
     if(p.endsWith('/bookmarks'))return route.fulfill({json:{bookmarks:[]}});
-    if(p==='/api/logs')return route.fulfill({json:{logs:[]}});
+    if(p==='/api/logs')return route.fulfill({json:{logs:[
+     {id:'fcw-test',name:'00000395--0d0eda17c5 / 구간 7',status:'ready',uploaded:started,started_at:checkOverlap?started-3600:0},
+     {id:'next',name:'00000395--0d0eda17c5 / 구간 8',status:'ready',started_at:started+60}
+    ]}});
     if(p.endsWith('/telemetry'))return route.fulfill({json:telemetry});
     if(p.endsWith('/data'))return route.fulfill({json:dataPayload});
     if(p.endsWith('/video')){
@@ -41,7 +46,16 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
    await page.waitForFunction(()=>!document.getElementById('play').disabled);
    await settle(page);
 
+   const time=page.locator('#recordedTime');
    if(dataPayload.fcwEvents?.length){
+    await assertRecordedTimeLayout(page);
+    assert.equal(await time.textContent(),'17:15:42',`${label}: aligned replay clock takes priority over list metadata`);
+    await page.locator('#play').click();
+    await page.waitForFunction(()=>!video.paused&&document.getElementById('recordedTime').textContent==='17:15:43');
+    await page.locator('#play').click();
+    await page.locator('#seek').evaluate(el=>{el.value='.5';el.dispatchEvent(new Event('input'))});
+    await page.waitForFunction(()=>!video.seeking);
+    assert.equal(await time.textContent(),'17:15:42',`${label}: seeking backward updates the clock`);
     await page.waitForFunction(()=>document.querySelector('#eventTrack .event-fcw'));
     assert.equal(await page.locator('#fcwMarkers .fcw-marker').count(),1,`${label}: timeline fcw marker`);
     if(viewport.width>=720)assert.equal(await page.locator('#legendFcw').isVisible(),true,`${label}: fcw legend visible`);
@@ -78,11 +92,13 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
      assert.equal(overlaps(rects.fcw,rects.hud),false,`${label}: videoFcw must not overlap .video-hud`);
      assert.equal(overlaps(rects.fcw,rects.gap),false,`${label}: videoFcw must not overlap #videoDriveHud`);
     }
+    assert(await time.isHidden(),`${label}: FCW has display priority`);
     // Inactive after FCW
     await page.evaluate(()=>setTime(15));
     assert.equal(await page.locator('#videoFcw').isHidden(),true,`${label}: hidden after FCW`);
     assert.equal(await page.locator('#videoFcwAmbient').evaluate(el=>el.classList.contains('is-active')),false,`${label}: ambient inactive after FCW`);
     await page.waitForFunction(()=>getComputedStyle(document.getElementById('videoFcwAmbient')).visibility==='hidden');
+    assert(await time.isVisible(),`${label}: recorded time returns after FCW`);
     // Jump via roadView summary button
     await page.locator('#fcwSummary .fcw-jump').first().click();
     assert.equal(await page.locator('#videoFcw').isVisible(),true,`${label}: summary jump activates FCW`);
@@ -93,6 +109,15 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
     assert.equal(await page.locator('#fcwSummary').isHidden(),true,`${label}: summary hidden on legacy data`);
     assert.equal(await page.locator('#videoFcw').isHidden(),true,`${label}: HUD hidden on legacy data`);
     assert.equal(await page.locator('#videoFcwAmbient').isHidden(),true,`${label}: ambient hidden on legacy data`);
+    assert(await time.isHidden(),'a missing recording date with an upload date and zero start stays hidden');
+    await page.locator('#segmentStrip [data-id="next"]').click();
+    await page.waitForURL('**/view/next/');
+    await page.waitForFunction(()=>!document.getElementById('play').disabled);
+    await assertRecordedTimeLayout(page);
+    assert.equal(await time.textContent(),'17:16:42','the next segment uses its own recording start');
+    await page.locator('#seek').evaluate(el=>{el.value='1.25';el.dispatchEvent(new Event('input'))});
+    await page.waitForFunction(()=>!video.seeking);
+    assert.equal(await time.textContent(),'17:16:43','legacy data adds the video position to the segment start');
    }
    assert.deepEqual(errors,[],`${label}: no page errors`);
    await page.close();
@@ -111,13 +136,14 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
   const fcwData={
    route:'FCW test',
    key:'fcw-v1',
+   timelineStartedAt:started+.25,
    duration:30,
    logStart:0,
    logEnd:30,
    warnings:[],
    gearAvailable:true,
    evModeAvailable:true,
-   video:{start:0,duration:30},
+   video:{start:.08,duration:30},
    fcwEvents:[{start:10,end:12,ticks:5,planTicks:5,alertText1:'브레이크!',alertText2:'추돌 위험',alertType:'fcw/permanent',alertStatus:'critical',sources:['longitudinalPlan','onroadEvents','selfdriveState']}],
    frames
   };

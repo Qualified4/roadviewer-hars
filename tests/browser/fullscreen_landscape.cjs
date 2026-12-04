@@ -1,4 +1,5 @@
 const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('playwright');
+const {assertRecordedTimeLayout}=require('./browser-helpers.cjs');
 // Full screen on phones and tablets shows the video in landscape: the browser's orientation lock where it works, and a
 // quarter-turned frame where it is refused (the Home Assistant app's Android WebView), with touch seeking along the turn.
 const serve=route=>{
@@ -7,7 +8,7 @@ const serve=route=>{
  if(p==='/api/logs')return route.fulfill({json:{logs:[{id:'one',name:'00000395--0d0eda17c5 / 구간 7',status:'ready',pinned:false}]}});
  if(p.endsWith('/video'))return route.fulfill({body:fs.readFileSync(process.env.RV_TEST_VIDEO||'/tmp/roadviewer-test.mp4'),contentType:'video/mp4'});
  if(p.endsWith('/telemetry'))return route.fulfill({status:404,json:{error:'차량 정보 없음'}});
- if(p.endsWith('/data'))return route.fulfill({json:{route:'test',key:'overlay',duration:2,warnings:[],video:{start:0,duration:2},frames:[{t:0,id:0,valid:true,lanes:[],edges:[],lp:[],es:[],leads:[],liveTracksValid:false}]}});
+ if(p.endsWith('/data'))return route.fulfill({json:{route:'test',key:'overlay',timelineStartedAt:1796372142,duration:2,warnings:[],video:{start:0,duration:2},frames:[{t:0,id:0,valid:true,lanes:[],edges:[],lp:[],es:[],leads:[],liveTracksValid:false}]}});
  const name=p.startsWith('/view/')?'index.html':p.replace('/assets/','');
  return route.fulfill({body:fs.readFileSync('roadviewer/app/web/'+name),contentType:name.endsWith('.html')?'text/html':name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':name.endsWith('.png')?'image/png':'image/svg+xml'});
 };
@@ -45,12 +46,12 @@ async function checkIdleOverlays(page){
  });
  const settle=()=>page.waitForFunction(()=>['.video-gap','.video-messages','.playback'].every(selector=>
   document.querySelector(selector).getAnimations().every(a=>a.playState==='finished')));
- await settle();const shown=await measure(),lift=Math.max(0,shown.transport-shown.below);
+ await settle();await assertRecordedTimeLayout(page);const shown=await measure(),lift=Math.max(0,shown.transport-shown.below);
  assert(Math.abs(shown.height-shown.bottom-(lift+shown.hud+20))<1,'visible gap clears both control rows: '+JSON.stringify(shown));
  // Exercise the app's playback-state observer without a short fixture video ending during the assertion.
  await page.evaluate(()=>{document.body.classList.remove('hud-awake');document.getElementById('play').dataset.playing='true'});
  await page.waitForFunction(()=>document.body.classList.contains('hud-idle'));
- await settle();const hidden=await measure();
+ await settle();await assertRecordedTimeLayout(page);const hidden=await measure();
  assert(Math.abs(hidden.height-hidden.bottom-(12+hidden.safe))<1,
   'hidden fullscreen gap keeps only the outer safe-area margin: '+JSON.stringify(hidden));
  assert(Math.abs(hidden.bottom-shown.bottom-(lift+shown.hud+8-hidden.safe))<1,'gap moves through the transport and video controls');

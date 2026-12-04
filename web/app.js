@@ -131,12 +131,49 @@ function renderTime(lazy=false){
  const label=`${now} / ${total} · 눌러서 전체 길이 표시/숨기기`;if(el.getAttribute('aria-label')!==label){el.title=label;el.setAttribute('aria-label',label)}
 }
 $('time').onclick=()=>{timeTotal=!timeTotal;try{timeTotal?localStorage.setItem('roadviewer-time-total','1'):localStorage.removeItem('roadviewer-time-total')}catch{}renderTime()};renderTime();
+const recordedTime=$('recordedTime');
+let segmentStartedAt=null,recordedSecond=null;
+const validRecordedTime=seconds=>Number.isFinite(seconds)&&seconds>=1420070400&&seconds<253402300800;
+function renderRecordedTime(){
+ if(!data)return;
+ const source=data.video,exact=validRecordedTime(data.timelineStartedAt);
+ // While a seek is pending, show its target. Otherwise the media clock follows the picture.
+ const mediaTime=source&&videoAvailable()?(v.readyState>=1&&!v.seeking&&pendingVideoSeek===null
+  ?v.currentTime:Math.max(0,t-source.start)):null;
+ const start=exact?data.timelineStartedAt:segmentStartedAt;
+ const videoStart=source?.start??0;
+ const elapsed=exact?(mediaTime===null?t:videoStart+mediaTime):mediaTime??Math.max(0,t-videoStart);
+ const seconds=validRecordedTime(start)?start+elapsed:null;
+ const second=validRecordedTime(seconds)?Math.floor(seconds):null;
+ if(second===recordedSecond)return;
+ recordedSecond=second;recordedTime.hidden=second===null;
+ if(second===null){recordedTime.textContent='';recordedTime.removeAttribute('datetime');return}
+ const date=new Date(second*1000),pad=n=>String(n).padStart(2,'0');
+ recordedTime.dateTime=date.toISOString();
+ recordedTime.textContent=`${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+{
+ const stage=$('videoStage'),above=stage.querySelectorAll('.video-title,.video-hud,#videoMap');
+ const below=stage.querySelectorAll('.video-tools,.video-fullscreen');
+ // Stage-local dimensions also work when fullscreen rotates the entire player.
+ const fit=new ResizeObserver(()=>{
+  if(recordedTime.hidden)return;
+  const left=(stage.clientWidth-recordedTime.offsetWidth)/2,right=stage.clientWidth-left;
+  const crosses=el=>el.offsetWidth>0&&el.offsetLeft<right+4&&el.offsetLeft+el.offsetWidth>left-4;
+  const top=Math.max(8,...Array.from(above,el=>crosses(el)?el.offsetTop+el.offsetHeight+4:0));
+  const bottom=Math.min(stage.clientHeight,...Array.from(below,el=>crosses(el)?el.offsetTop-4:stage.clientHeight));
+  recordedTime.style.setProperty('--recorded-time-top',top+'px');
+  recordedTime.classList.toggle('no-room',recordedTime.offsetTop+recordedTime.offsetHeight>bottom);
+ });
+ for(const el of [stage,recordedTime,...above,...below])fit.observe(el);
+}
+v.addEventListener('timeupdate',renderRecordedTime);
 let playedWidth='';
 function setTime(time,seekVideo=true,lazy=false){
  if(!data)return;t=Math.max(0,Math.min(time,data.duration));idx=nearest(t);
  const seek=$('seek'),width=`${data.duration>0?(t/data.duration*100).toFixed(3):0}%`;
  if(Math.abs(seek.valueAsNumber-t)>=5e-4)seek.value=t;if(width!==playedWidth){playedWidth=width;$('seekPlayed').style.width=width}
- renderTime(lazy);if(t>=data.duration&&seekPointer===null&&playing)pause();syncVideo(seekVideo);render(lazy);window.renderBookmarks?.();
+ renderTime(lazy);if(t>=data.duration&&seekPointer===null&&playing)pause();syncVideo(seekVideo);renderRecordedTime();render(lazy);window.renderBookmarks?.();
 }
 function step(n){if(loading)return;pause();if(data)setTime(data.frames[Math.max(0,Math.min(data.frames.length-1,idx+n))].t)}
 let playbackLeaseAt=-Infinity,playbackLeaseSupported=false;
@@ -1797,6 +1834,7 @@ async function loadLogNavigation({reuseRecent=false}={}){
   }
   const {logs}=list.data;
   const active=logs.find(log=>log.id===current);
+  segmentStartedAt=active?.started_at;renderRecordedTime();
   window.rvMaps?.replayLog?.(active,logs);  // Reconcile eager track load / cache revision with the live list.
   recordingNameFiles=active?.files||{};
   updateTagCatalog(logs);
