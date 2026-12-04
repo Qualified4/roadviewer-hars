@@ -188,7 +188,7 @@ const fitRecordedTime=(()=>{
   let fits=place();
   if(!fits&&!idle){
    // In the narrow collapsed landscape stage the camera tools may wrap to two rows.
-   const start=lower[0].right+gap,end=(mapVisible?mapBox.left:width)-edge;
+   const start=lower[0].right+gap,end=mapVisible?mapBox.left-edge:width-gap;
    if(end-start>=2*half){center=(start+end)/2;fits=place()}
   }
   recordedTime.classList.toggle('no-room',!fits);
