@@ -66,12 +66,23 @@ async function assertRecordedTimeLayout(page){
     const r=el.getBoundingClientRect();
     return r.width>0&&r.height>0&&box.left<r.right&&box.right>r.left&&box.top<r.bottom&&box.bottom>r.top;
    }).map(el=>el.id||el.className);
-  const style=getComputedStyle(time);
-  return {offset:center(box)-center(picture),collisions,pointerEvents:style.pointerEvents,numeric:style.fontVariantNumeric};
+  const style=getComputedStyle(time),speed=getComputedStyle(stage.querySelector('.ego-speed'));
+  return {offset:center(box)-center(picture),collisions,pointerEvents:style.pointerEvents,numeric:style.fontVariantNumeric,
+   background:style.backgroundColor,image:style.backgroundImage,border:style.borderWidth,boxShadow:style.boxShadow,
+   backdrop:style.backdropFilter,stroke:style.webkitTextStrokeWidth,shadow:style.textShadow,speedShadow:speed.textShadow,color:style.color,speedColor:speed.color};
  });
  assert(Math.abs(layout.offset)<1,'recorded time stays centered on the picture');
  assert.deepEqual(layout.collisions,[],'recorded time clears the controls and minimap');
  assert.equal(layout.pointerEvents,'none');
  assert.equal(layout.numeric,'tabular-nums');
+ assert.equal(layout.background,'rgba(0, 0, 0, 0)');
+ assert.equal(layout.image,'none');
+ assert.equal(layout.border,'0px');
+ assert.equal(layout.boxShadow,'none');
+ assert.equal(layout.backdrop,'none');
+ assert.equal(layout.stroke,'0px');
+ assert.notEqual(layout.shadow,'none');
+ assert.equal(layout.shadow,layout.speedShadow,'recorded time shares the ego speed text shadow');
+ assert.equal(layout.color,layout.speedColor);
 }
 module.exports={assertRecordedTimeLayout,settleLayout,waitForSteadyLayout,openRouteGroups,showTab,reopenTab};

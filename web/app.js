@@ -150,7 +150,7 @@ function renderRecordedTime(){
  if(second===null){recordedTime.textContent='';recordedTime.removeAttribute('datetime');return}
  const date=new Date(second*1000),pad=n=>String(n).padStart(2,'0');
  recordedTime.dateTime=date.toISOString();
- recordedTime.textContent=`${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+ recordedTime.textContent=`${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 {
  const stage=$('videoStage'),above=stage.querySelectorAll('.video-title,.video-hud,#videoMap');
