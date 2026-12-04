@@ -938,6 +938,76 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    assert.deepEqual(errors,[]);
    await context.close();
   }
+  if(PARTS.includes('clock')||(PARTS.includes('main')&&SCHEMES.includes('dark'))){
+   const context=await browser.newContext({hasTouch:true,isMobile:true,colorScheme:'dark',reducedMotion:'reduce'});
+   const clockShots=process.env.MOBILE_CLOCK_SHOTS;
+   const clockVideo=clockShots?fs.readFileSync(process.env.MOBILE_CLOCK_VIDEO):video;
+   await context.addInitScript(hookMaps);
+   if(!clockShots)await context.addInitScript(()=>{
+    // Model the landscape camera metadata while keeping the small test video.
+    Object.defineProperty(HTMLVideoElement.prototype,'videoWidth',{get:()=>1344});
+    Object.defineProperty(HTMLVideoElement.prototype,'videoHeight',{get:()=>760});
+   });
+   if(!REAL)await context.route(OFM+'**',stubTiles);
+   await context.route('**/api/logs/'+withVideo+'/video**',route=>route.fulfill({body:clockVideo,contentType:'video/mp4'}));
+   const dataPath=path.join(dir,withVideo,'prepared/data.json'),originalData=fs.readFileSync(dataPath,'utf8');
+   const data=JSON.parse(originalData);
+   fs.writeFileSync(dataPath,JSON.stringify({...data,defaultVideo:'front',videos:{front:data.video,qcamera:data.video,wide:data.video}}));
+   const viewports=clockShots?[[390,844]]:[[360,800],[375,812],[390,844],[412,915],[560,800],[844,390]];
+   for(const [width,height] of viewports){
+    const page=await context.newPage();
+    await page.setViewportSize({width,height});
+    await page.addInitScript(w=>{
+     if(w===560)localStorage.setItem('roadviewer-minimap-size',JSON.stringify({width:.48,height:.85}));
+     else localStorage.removeItem('roadviewer-minimap-size');
+    },width);
+    await page.goto(base+'view/'+withVideo+'/');
+    await page.locator('#play:enabled').waitFor();
+    await page.waitForFunction(()=>document.getElementById('video').readyState>=2&&Math.abs(parseFloat(document.querySelector('.replay-page').style.getPropertyValue('--video-ar'))-1344/760)<.001,null,{timeout:6000}).catch(async error=>{
+     throw new Error(JSON.stringify(await page.evaluate(()=>({ready:document.getElementById('video').readyState,videoError:document.getElementById('video').error?.message,ar:document.querySelector('.replay-page').style.getPropertyValue('--video-ar'),sources:[...document.getElementById('videoSource').options].map(o=>o.value)}))),{cause:error});
+    });
+    assert.equal(await page.locator('#videoSource option').count(),3);
+    const checkClock=async(shrunk,idle,map)=>{
+     await waitForSteadyLayout(page,'#videoStage,#recordedTime,#videoMap,.video-title,.video-tools');
+     const {localTop}=await assertRecordedTimeLayout(page);
+     const height=await page.locator('#videoStage').evaluate(el=>el.clientHeight);
+     assert(idle?Math.abs(localTop-8)<1:localTop>=7&&localTop<height*.5,
+      `${width}px shrunk=${shrunk} idle=${idle} map=${map}: clock top ${localTop}/${height}`);
+    };
+    for(const map of clockShots?[true]:[false,true]){
+     await page.locator('#overlayHeightSettings').tap();
+     await page.getByLabel('영상 위 작은 지도').setChecked(map);
+     await page.locator('#overlayHeightClose').tap();
+     if(map)await page.waitForFunction(()=>window.rvTestMini?.hasImage('rv-vehicle'));
+     assert.equal(await page.locator('#videoMap').isVisible(),map);
+     if(width===560&&map)assert((await page.locator('#videoMap').boundingBox()).width>260);
+     for(const shrunk of clockShots?[false]:[false,true]){
+      await page.evaluate(shrunk=>scrollTo(0,shrunk?document.documentElement.scrollHeight:0),shrunk);
+      await page.waitForFunction(shrunk=>document.querySelector('.replay-page').classList.contains('media-shrunk')===shrunk,shrunk);
+      await checkClock(shrunk,false,map);
+      if(clockShots){
+       await page.screenshot({path:path.join(clockShots,'mobile-clock-portrait-controls.png')});
+       await page.locator('#play').tap();
+       await page.waitForFunction(()=>!document.getElementById('video').paused);
+      }else await setHudPlaying(page,true);
+      await assertReplayHud(page,false);
+      await checkClock(shrunk,true,map);
+      if(clockShots)await page.screenshot({path:path.join(clockShots,'mobile-clock-portrait-hud-idle.png')});
+      else{
+       await setHudPlaying(page,false);
+       await assertReplayHud(page,true);
+       await checkClock(shrunk,false,map);
+      }
+     }
+     await page.evaluate(()=>scrollTo(0,0));
+     await page.waitForFunction(()=>!document.querySelector('.replay-page').classList.contains('media-shrunk'));
+    }
+    await page.close();
+   }
+   await context.close();
+   fs.writeFileSync(dataPath,originalData);
+   console.log('PASS: recorded time clears the visible mobile HUD and minimap, including collapsed layouts');
+  }
   if(PARTS.includes('native')||(PARTS.includes('main')&&SCHEMES.includes('dark'))){
    const context=await browser.newContext({viewport:{width:1440,height:900},colorScheme:'dark'});
    const page=await context.newPage(),errors=[];

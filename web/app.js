@@ -152,21 +152,48 @@ function renderRecordedTime(){
  recordedTime.dateTime=date.toISOString();
  recordedTime.textContent=`${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
-{
- const stage=$('videoStage'),above=stage.querySelectorAll('.video-title,.video-hud,#videoMap');
- const below=stage.querySelectorAll('.video-tools,.video-fullscreen');
- // Stage-local dimensions also work when fullscreen rotates the entire player.
- const fit=new ResizeObserver(()=>{
+const fitRecordedTime=(()=>{
+ const stage=$('videoStage'),map=$('videoMap');
+ const title=stage.querySelector('.video-title'),hud=stage.querySelector('.video-hud');
+ const tools=stage.querySelector('.video-tools'),below=[tools,stage.querySelector('.video-fullscreen')];
+ const gap=4,edge=8;
+ function fit(){
   if(recordedTime.hidden)return;
-  const left=(stage.clientWidth-recordedTime.offsetWidth)/2,right=stage.clientWidth-left;
-  const crosses=el=>el.offsetWidth>0&&el.offsetLeft<right+4&&el.offsetLeft+el.offsetWidth>left-4;
-  const top=Math.max(8,...Array.from(above,el=>crosses(el)?el.offsetTop+el.offsetHeight+4:0));
-  const bottom=Math.min(stage.clientHeight,...Array.from(below,el=>crosses(el)?el.offsetTop-4:stage.clientHeight));
-  recordedTime.style.setProperty('--recorded-time-top',top+'px');
-  recordedTime.classList.toggle('no-room',recordedTime.offsetTop+recordedTime.offsetHeight>bottom);
- });
- for(const el of [stage,recordedTime,...above,...below])fit.observe(el);
-}
+  // Stage-local offsets still describe the picture when fullscreen rotates the frame.
+  const width=stage.clientWidth,half=recordedTime.offsetWidth/2;
+  let center=width/2;
+  const mapVisible=map.offsetWidth>0&&getComputedStyle(map).visibility==='visible';
+  const crosses=el=>el.offsetWidth>0&&el.offsetLeft<center+half+gap&&el.offsetLeft+el.offsetWidth>center-half-gap;
+  const idle=document.body.classList.contains('hud-idle');
+  const rightEdge=Math.min(mapVisible&&crosses(map)?map.offsetLeft:width,idle&&crosses(hud)?hud.offsetLeft:width);
+  if(rightEdge<width)center=rightEdge/2;
+  const above=idle?[hud]:[title,hud];
+  const stageBox=stage.getBoundingClientRect(),turned=!!stage.closest('.is-turned');
+  function place(){
+   const top=Math.max(edge,...above.map(el=>crosses(el)?el.offsetTop+el.offsetHeight+gap:0));
+   const bottom=idle?stage.clientHeight:Math.min(stage.clientHeight,...below.filter(crosses).map(el=>{
+    // The transport can translate these controls upward while the picture collapses.
+    const box=el.getBoundingClientRect();
+    return (turned?stageBox.right-box.right:box.top-stageBox.top)-gap;
+   }));
+   recordedTime.style.setProperty('--recorded-time-left',center===width/2?'50%':center+'px');
+   recordedTime.style.setProperty('--recorded-time-top',top+'px');
+   return center-half>=edge&&recordedTime.offsetTop+recordedTime.offsetHeight<=bottom+.5;
+  }
+  let fits=place();
+  if(!fits&&!idle){
+   // In the narrow collapsed landscape stage the camera tools may wrap to two rows.
+   const start=tools.offsetLeft+tools.offsetWidth+gap,end=(mapVisible?map.offsetLeft:width)-edge;
+   if(end-start>=2*half){center=(start+end)/2;fits=place()}
+  }
+  recordedTime.classList.toggle('no-room',!fits);
+ }
+ const resize=new ResizeObserver(fit);
+ for(const el of [stage,recordedTime,map,title,hud,...below])resize.observe(el);
+ new MutationObserver(fit).observe(map,{attributes:true,attributeFilter:['class','hidden']});
+ document.addEventListener('fullscreenchange',fit);
+ return fit;
+})();
 v.addEventListener('timeupdate',renderRecordedTime);
 let playedWidth='';
 function setTime(time,seekVideo=true,lazy=false){
@@ -1267,7 +1294,7 @@ let barFoldChanged=()=>{};
   ||(hover.matches&&stage.querySelector('.video-map-grip:hover'))||document.querySelector('.rv-choice-dialog[open]'));
  function sync(){
   const idle=playing()&&!root.classList.contains('hud-awake');
-  root.classList.toggle('hud-idle',idle);
+  if(root.classList.contains('hud-idle')!==idle){root.classList.toggle('hud-idle',idle);fitRecordedTime()}
   // The bar stays folded for the whole playback (touches only bring back the video controls), so the picture does not
   // jump on every tap; keyboard focus in the bar unfolds it.
   const folded=playing()&&short.matches&&!document.fullscreenElement&&!appBar.contains(document.activeElement);
@@ -1338,7 +1365,7 @@ let barFoldChanged=()=>{};
   frame=0;
   // How much of the picture's bottom the transport bar covers (paused, with the app bar shown).
   {const on=root.classList.contains('compact-media'),cover=on?Math.max(0,Math.round(stage.getBoundingClientRect().bottom-transport.getBoundingClientRect().top)):0;
-   if(cover!==videoCover){videoCover=cover;root.style.setProperty('--video-cover',cover+'px')}}
+   if(cover!==videoCover){videoCover=cover;root.style.setProperty('--video-cover',cover+'px');fitRecordedTime()}}
   if(!root.classList.contains('compact-media')||!fullHeight){if(shrink!==0){shrink=0;root.style.setProperty('--shrink-d','0px');set('media-shrunk',false)}return}
   const barBottom=Math.max(0,appBar.getBoundingClientRect().bottom),range=fullHeight*(1-MIN);
   const d=Math.round(Math.max(0,Math.min(range,barBottom-cameraPanel.getBoundingClientRect().top)));
