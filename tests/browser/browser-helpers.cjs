@@ -61,18 +61,20 @@ async function assertRecordedTimeLayout(page){
   const time=document.getElementById('recordedTime'),stage=time.parentElement;
   const box=time.getBoundingClientRect(),picture=stage.getBoundingClientRect();
   const turned=!!stage.closest('.is-turned'),center=r=>turned?r.top+r.height/2:r.left+r.width/2;
-  const collisions=[...document.querySelectorAll('.app-bar,.video-title,.video-hud,#videoMap,.video-tools,.video-fullscreen,.playback')]
-   .filter(el=>(!document.fullscreenElement||document.fullscreenElement.contains(el))&&el.checkVisibility({opacityProperty:true})).filter(el=>{
-    const r=el.getBoundingClientRect();
-    return r.width>0&&r.height>0&&box.left<r.right&&box.right>r.left&&box.top<r.bottom&&box.bottom>r.top;
-   }).map(el=>el.id||el.className);
+  const localTop=turned?picture.right-box.right:box.top-picture.top;
   const style=getComputedStyle(time),speed=getComputedStyle(stage.querySelector('.ego-speed'));
-  return {offset:center(box)-center(picture),collisions,pointerEvents:style.pointerEvents,numeric:style.fontVariantNumeric,
+  const controls=['.video-title','.video-tools','.video-fullscreen'].map(sel=>Number(getComputedStyle(stage.querySelector(sel)).zIndex));
+  const canvas=Number(getComputedStyle(stage.querySelector('#videoOverlay')).zIndex)||0;
+  return {offset:center(box)-center(picture),localTop,top:parseFloat(style.top),fullscreen:!!document.fullscreenElement,
+   text:time.textContent,zIndex:Number(style.zIndex),controls,canvas,pointerEvents:style.pointerEvents,numeric:style.fontVariantNumeric,
    background:style.backgroundColor,image:style.backgroundImage,border:style.borderWidth,boxShadow:style.boxShadow,
    backdrop:style.backdropFilter,stroke:style.webkitTextStrokeWidth,shadow:style.textShadow,speedShadow:speed.textShadow,color:style.color,speedColor:speed.color};
  });
- assert(Math.abs(layout.offset)<1,'recorded time stays centered on the picture');
- assert.deepEqual(layout.collisions,[],'recorded time clears the controls and minimap');
+ assert(Math.abs(layout.offset)<1,'recorded time is horizontally centered '+JSON.stringify(layout));
+ assert(Math.abs(layout.localTop-layout.top)<1,'recorded time follows the local top inset');
+ if(!layout.fullscreen)assert(Math.abs(layout.top-8)<1,'recorded time is 8px below the picture top');
+ assert.match(layout.text,/^\d{2}:\d{2}:\d{2}$/);
+ assert(layout.zIndex>layout.canvas&&layout.controls.every(z=>layout.zIndex<z),'recorded time sits above the canvas and behind the controls');
  assert.equal(layout.pointerEvents,'none');
  assert.equal(layout.numeric,'tabular-nums');
  assert.equal(layout.background,'rgba(0, 0, 0, 0)');

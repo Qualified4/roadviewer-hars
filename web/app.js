@@ -152,21 +152,6 @@ function renderRecordedTime(){
  recordedTime.dateTime=date.toISOString();
  recordedTime.textContent=`${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
-{
- const stage=$('videoStage'),above=stage.querySelectorAll('.video-title,.video-hud,#videoMap');
- const below=stage.querySelectorAll('.video-tools,.video-fullscreen');
- // Stage-local dimensions also work when fullscreen rotates the entire player.
- const fit=new ResizeObserver(()=>{
-  if(recordedTime.hidden)return;
-  const left=(stage.clientWidth-recordedTime.offsetWidth)/2,right=stage.clientWidth-left;
-  const crosses=el=>el.offsetWidth>0&&el.offsetLeft<right+4&&el.offsetLeft+el.offsetWidth>left-4;
-  const top=Math.max(8,...Array.from(above,el=>crosses(el)?el.offsetTop+el.offsetHeight+4:0));
-  const bottom=Math.min(stage.clientHeight,...Array.from(below,el=>crosses(el)?el.offsetTop-4:stage.clientHeight));
-  recordedTime.style.setProperty('--recorded-time-top',top+'px');
-  recordedTime.classList.toggle('no-room',recordedTime.offsetTop+recordedTime.offsetHeight>bottom);
- });
- for(const el of [stage,recordedTime,...above,...below])fit.observe(el);
-}
 v.addEventListener('timeupdate',renderRecordedTime);
 let playedWidth='';
 function setTime(time,seekVideo=true,lazy=false){
@@ -1267,7 +1252,7 @@ let barFoldChanged=()=>{};
   ||(hover.matches&&stage.querySelector('.video-map-grip:hover'))||document.querySelector('.rv-choice-dialog[open]'));
  function sync(){
   const idle=playing()&&!root.classList.contains('hud-awake');
-  root.classList.toggle('hud-idle',idle);
+  root.classList.toggle('hud-idle',idle)
   // The bar stays folded for the whole playback (touches only bring back the video controls), so the picture does not
   // jump on every tap; keyboard focus in the bar unfolds it.
   const folded=playing()&&short.matches&&!document.fullscreenElement&&!appBar.contains(document.activeElement);
