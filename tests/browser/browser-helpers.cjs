@@ -62,7 +62,7 @@ async function assertRecordedTimeLayout(page){
   const box=time.getBoundingClientRect(),picture=stage.getBoundingClientRect();
   const turned=!!stage.closest('.is-turned'),center=r=>turned?r.top+r.height/2:r.left+r.width/2;
   const localTop=turned?picture.right-box.right:box.top-picture.top;
-  const half=(turned?box.height:box.width)/2,width=stage.clientWidth;
+  const half=(turned?box.height:box.width)/2,width=turned?picture.height:picture.width;
   const rightObstacles=stage.closest('.hud-idle')?['#videoMap','.video-hud']:['#videoMap'];
   const edges=rightObstacles.map(sel=>stage.querySelector(sel)).filter(el=>el.checkVisibility()).map(el=>{
    const r=el.getBoundingClientRect();return turned?r.top-picture.top:r.left-picture.left;
@@ -80,7 +80,7 @@ async function assertRecordedTimeLayout(page){
    background:style.backgroundColor,image:style.backgroundImage,border:style.borderWidth,boxShadow:style.boxShadow,
    backdrop:style.backdropFilter,stroke:style.webkitTextStrokeWidth,shadow:style.textShadow,speedShadow:speed.textShadow,color:style.color,speedColor:speed.color};
  });
- assert(Math.abs(layout.offset)<1||layout.rightOfTools,'recorded time is centered where there is space, including beside wrapped camera tools');
+ assert(Math.abs(layout.offset)<1||layout.rightOfTools,'recorded time is centered where there is space, including beside wrapped camera tools '+JSON.stringify(layout));
  assert.equal(layout.hidden,false);
  assert.match(layout.text,/^\d{2}:\d{2}:\d{2}$/);
  assert.equal(layout.zIndex,'4');

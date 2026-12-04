@@ -159,31 +159,36 @@ const fitRecordedTime=(()=>{
  const gap=4,edge=8;
  function fit(){
   if(recordedTime.hidden)return;
-  // Stage-local offsets still describe the picture when fullscreen rotates the frame.
-  const width=stage.clientWidth,half=recordedTime.offsetWidth/2;
-  let center=width/2;
-  const mapVisible=map.offsetWidth>0&&getComputedStyle(map).visibility==='visible';
-  const crosses=el=>el.offsetWidth>0&&el.offsetLeft<center+half+gap&&el.offsetLeft+el.offsetWidth>center-half-gap;
-  const idle=document.body.classList.contains('hud-idle');
-  const rightEdge=Math.min(mapVisible&&crosses(map)?map.offsetLeft:width,idle&&crosses(hud)?hud.offsetLeft:width);
-  if(rightEdge<width)center=rightEdge/2;
-  const above=idle?[hud]:[title,hud];
+  // Keep subpixel positions in the picture's coordinate system, including turned fullscreen.
   const stageBox=stage.getBoundingClientRect(),turned=!!stage.closest('.is-turned');
+  function bounds(el){
+   const box=el.getBoundingClientRect();
+   return turned
+    ?{left:box.top-stageBox.top,right:box.bottom-stageBox.top,top:stageBox.right-box.right,bottom:stageBox.right-box.left}
+    :{left:box.left-stageBox.left,right:box.right-stageBox.left,top:box.top-stageBox.top,bottom:box.bottom-stageBox.top};
+  }
+  const width=turned?stageBox.height:stageBox.width,height=turned?stageBox.width:stageBox.height;
+  const time=bounds(recordedTime),half=(time.right-time.left)/2;
+  const mapBox=bounds(map),hudBox=bounds(hud);
+  const mapVisible=mapBox.right>mapBox.left&&getComputedStyle(map).visibility==='visible';
+  const idle=document.body.classList.contains('hud-idle');
+  const above=idle?[hudBox]:[bounds(title),hudBox];
+  const lower=idle?[]:below.map(bounds);
+  let center=width/2;
+  const crosses=box=>box.right>box.left&&box.left<center+half+gap&&box.right>center-half-gap;
+  const rightEdge=Math.min(mapVisible&&crosses(mapBox)?mapBox.left:width,idle&&crosses(hudBox)?hudBox.left:width);
+  if(rightEdge<width)center=rightEdge/2;
   function place(){
-   const top=Math.max(edge,...above.map(el=>crosses(el)?el.offsetTop+el.offsetHeight+gap:0));
-   const bottom=idle?stage.clientHeight:Math.min(stage.clientHeight,...below.filter(crosses).map(el=>{
-    // The transport can translate these controls upward while the picture collapses.
-    const box=el.getBoundingClientRect();
-    return (turned?stageBox.right-box.right:box.top-stageBox.top)-gap;
-   }));
+   const top=Math.max(edge,...above.filter(crosses).map(box=>box.bottom+gap));
+   const bottom=Math.min(height,...lower.filter(crosses).map(box=>box.top-gap));
    recordedTime.style.setProperty('--recorded-time-left',center===width/2?'50%':center+'px');
    recordedTime.style.setProperty('--recorded-time-top',top+'px');
-   return center-half>=edge&&recordedTime.offsetTop+recordedTime.offsetHeight<=bottom+.5;
+   return center-half>=edge&&bounds(recordedTime).bottom<=bottom+.5;
   }
   let fits=place();
   if(!fits&&!idle){
    // In the narrow collapsed landscape stage the camera tools may wrap to two rows.
-   const start=tools.offsetLeft+tools.offsetWidth+gap,end=(mapVisible?map.offsetLeft:width)-edge;
+   const start=lower[0].right+gap,end=(mapVisible?mapBox.left:width)-edge;
    if(end-start>=2*half){center=(start+end)/2;fits=place()}
   }
   recordedTime.classList.toggle('no-room',!fits);
