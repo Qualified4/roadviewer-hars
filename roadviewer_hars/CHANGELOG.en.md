@@ -1,3 +1,7 @@
+## 2.5.2
+
+- Mobile replay driving clock positioning fix: fixed the driving clock (`HH:MM:SS`) being hidden or shifted by minimap, scroll, and `hud-idle` collision avoidance on mobile replay views by removing collision shifting and `no-room` hiding, pinning it at top center (`top: 8px`), placing it behind top controls (`z-index`) with `pointer-events: none` when controls are visible, and applying safe-area insets only in `:fullscreen` (#106).
+
 ## 2.5.1
 
 - Replay driving clock: added the actual driving time (`HH:MM:SS`, `tabular-nums`, shadowed text matching the speed readout) at the top center of the replay view, derived from the `rlog` reference timestamp or segment start time plus playback offset without overlapping FCW alerts, the minimap, or top controls (#103).
