@@ -272,9 +272,10 @@ async function checkLibraryStartup(base){
    duration:60,uploaded:1700000000,bytes:6,prepared_bytes:0,log_bytes:1,
    tags:i===24?[{name:'끝 주행',color:'mint'}]:[],has_track:i===0,video:i===0,camera_mask:1,
   }));
-  let release,hold=new Promise(resolve=>{release=resolve}),revision=1,details=0;
+  let release,hold=new Promise(resolve=>{release=resolve}),revision=1,details=0,expired=false;
   await page.route('**/api/logs?view=summary',async route=>{
    if(hold)await hold;
+   if(expired)return route.fulfill({status:401});
    const etag=`"startup-${revision}"`;
    if(route.request().headers()['if-none-match']===etag)return route.fulfill({status:304});
    return route.fulfill({headers:{etag},json:{view:'summary',logs,concurrency:1,max_upload_mb:512}});
@@ -349,6 +350,38 @@ async function checkLibraryStartup(base){
   await page.locator('#logView [data-view=map]').click();
   await page.locator('#logMap').waitFor();
   assert.equal(requests.filter(url=>url.startsWith('assets/tab-maps.js')).length,1);
+  assert.deepEqual(errors,[]);
+
+  const cacheKey='roadviewer-log-summary:2:/';
+  await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key))?.tag==='"startup-2"',cacheKey);
+  const oldSnapshot=await page.evaluate(key=>localStorage.getItem(key),cacheKey);
+  await page.evaluate(key=>{
+   const setItem=Storage.prototype.setItem;
+   Storage.prototype.setItem=function(name,value){
+    if(this===localStorage&&name===key)throw new DOMException('fixture quota exceeded','QuotaExceededError');
+    return setItem.call(this,name,value);
+   };
+  },cacheKey);
+  revision++;
+  await page.locator('#refresh').click();
+  await page.waitForFunction(key=>localStorage.getItem(key)===null,cacheKey);
+
+  await page.addInitScript(({key,snapshot})=>{
+   localStorage.setItem(key,snapshot);
+   sessionStorage.setItem('rv-ingress-reload-at',String(Date.now()));
+  },{key:cacheKey,snapshot:oldSnapshot});
+  expired=true;hold=new Promise(resolve=>{release=resolve});
+  await page.goto(base+'?swr=401',{waitUntil:'commit'});
+  await page.locator('.log-route').first().waitFor();
+  assert(await page.locator('#bulkOpen').isDisabled());
+  release();hold=null;
+  await page.locator('#error').filter({hasText:'Home Assistant 세션이 만료되었습니다'}).waitFor();
+  assert.equal(await page.locator('.log-route').count(),0);
+  assert(await page.locator('#bulkOpen').isHidden());
+  assert.equal(await page.evaluate(key=>localStorage.getItem(key),cacheKey),null);
+  expired=false;await page.locator('#refresh').click();
+  await page.locator('.log-route').first().waitFor();
+  assert(await page.locator('#bulkOpen').isVisible()&&await page.locator('#bulkOpen').isEnabled());
   assert.deepEqual(errors,[]);
  }finally{await browser.close()}
 }

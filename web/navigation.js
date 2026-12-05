@@ -61,6 +61,7 @@ async function prepare(url,kind,signal,ticket,previous){
  for(const element of root.querySelectorAll('[href],[src]'))for(const attr of ['href','src'])if(element.hasAttribute(attr))element.setAttribute(attr,new URL(element.getAttribute(attr),url).href);
  root.hidden=true;host.append(root);
  const scope=pageScope(root,url,navigate,writeHistory);
+ Object.assign(scope.env,{assetsBase:assets.href,assetVersion:version});
  try{
   const api=module.mount(scope.env);
   if(previous){let timer;try{await Promise.race([api.ready,new Promise(resolve=>timer=setTimeout(resolve,400))])}finally{clearTimeout(timer)}}

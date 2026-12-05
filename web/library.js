@@ -785,12 +785,13 @@ function buildSlice(deadline){
 new MutationObserver(records=>{for(const {target} of records)if(target.open&&target.matches('details.log-route')){const group=logGroups.get(target.dataset.route);if(group&&!group._chunkRaf)buildGroupRows(group)}}).observe($('list'),{subtree:true,attributes:true,attributeFilter:['open']});
 // Keep the row/title/state connected when metadata changes so CSS animations retain their live timeline.
 const listError='로그 목록을 읽을 수 없습니다.',LIST_URL='api/logs?view=summary';
-let listFailures=0,listErrorShown=null,listShown=null;
+let listFailures=0,listErrorShown=null,listShown=null,listPartial=false;
 const LIST_SNAPSHOT_VERSION=2,listStorageKey='roadviewer-log-summary:'+LIST_SNAPSHOT_VERSION+':'+location.pathname;
 // Columns are positional in storage so a snapshot can keep whole drives within its byte budget.
 const SNAPSHOT_FIELDS=['id','name','status','uploaded','started_at','duration','tags','pinned','files',
  'video','camera_mask','drive_summary','has_track','conversion_revision','bytes','prepared_bytes',
  'thumbnail','thumbnail_version','storage_locations','video_status','archive_error','auto_excluded','error'];
+function removeListSnapshot(){try{localStorage.removeItem(listStorageKey)}catch{}}
 function saveListSnapshot(snapshot){
  if(!snapshot.tag||snapshot.data.view!=='summary')return;
  const save=()=>{
@@ -812,7 +813,7 @@ function saveListSnapshot(snapshot){
     rows.push(...drive);size+=bytes;
    }
    localStorage.setItem(listStorageKey,JSON.stringify({schema:LIST_SNAPSHOT_VERSION,tag:snapshot.tag,rows,cards}));
-  }catch{}
+  }catch{removeListSnapshot()}
  };
  if(window.requestIdleCallback)requestIdleCallback(save,{timeout:1000});else setTimeout(save,0);
 }
@@ -864,7 +865,19 @@ async function refresh({poll=false}={}){
   // Back from a long time in the background, the first request can fail before Home Assistant renews the ingress
   // session or the connection wakes up: one failure retries in a second, only a repeated one is shown.
   if(!request.signal.aborted){
-   if(e.status===401){error(e.message);listErrorShown=e.message}
+   if(e.status===401){
+    globalThis.__rvLogListCache=null;
+    globalThis.__rvStartupSnapshot=null;
+    removeListSnapshot();
+    if(listPartial){
+     renderList({data:{logs:[],view:'summary'}},{partial:true});
+     listPartial=false;
+     $('empty').hidden=true;
+     $('bulkOpen').hidden=true;
+     $('logCounts').textContent=listError;
+    }
+    error(e.message);listErrorShown=e.message;
+   }
    else if(++listFailures>1){error(e.message);listErrorShown=e.message}
    else setTimeout(()=>refresh(),1000);
    if(listErrorShown&&$('list').hasAttribute('aria-busy')){$('list').replaceChildren();$('list').removeAttribute('aria-busy');$('logCounts').textContent=listError}
@@ -876,7 +889,7 @@ function rowSignature(log){
  const {progress,...fields}=log;return JSON.stringify(fields);
 }
 function renderList(snapshot,{partial=false,settingsRevision=concurrencyRevision}={}){
- const {data}=snapshot;listIsSummary=data.view==='summary';
+ const {data}=snapshot;listIsSummary=data.view==='summary';listPartial=partial;
   if(!partial&&!concurrencySaving&&settingsRevision===concurrencyRevision){savedConcurrency=(Number.isInteger(data.concurrency)&&data.concurrency>=1&&data.concurrency<=16)?data.concurrency:1;const select=$('concurrency');select.value=String(savedConcurrency);select.disabled=false;select.dispatchEvent(new Event('rv:sync'));savedAutoConvert=data.auto_convert!==false;syncAutoConvert()}
   updateTagCatalog(data.logs);
   if(!partial){headerStorage.used=data.storage_used_bytes;headerStorage.logs=data.logs.length;syncHeaderStorage()}
@@ -906,7 +919,7 @@ function renderList(snapshot,{partial=false,settingsRevision=concurrencyRevision
   const ids=new Set(data.logs.map(m=>m.id));for(const id of logRows.keys())if(!ids.has(id))logRows.delete(id);
   arrangeLogGroups(data.logs,entries);renderChips();applyFilters();if(!partial)mapPreviews.listed(data.logs);if(motion.allowed())entries.forEach(entry=>entry.row&&before.has(entry.log.id)&&motion.play(entry.row,before.get(entry.log.id)));
   $('bulkOpen').disabled=partial||!!bulkSelection?.running;
-  if(!partial){listShown=snapshot.tag;scheduleRowBuild()}
+  if(!partial){$('bulkOpen').hidden=false;listShown=snapshot.tag;scheduleRowBuild()}
   $('list').removeAttribute('aria-busy');
 }
 async function refreshProgress(){
@@ -1177,14 +1190,12 @@ function ensureLibraryTab(name){
  if(!libraryScoped)return Promise.resolve();
  if(!libraryTabs.has(name)){
   const pending=Promise.resolve().then(async()=>{
-   const style=new URL(document.head.querySelector('link[href*="style.css"]').href);
-   const url=new URL(`tab-${name}.js`,style);url.search=style.search;
-   const module=await import(url);
+   const module=await import(new URL(`tab-${name}.js${env.assetVersion}`,env.assetsBase));
    if(libraryDisposed)return;
    if(name==='maps')mountCards(()=>true);
    module.mount(env,{$,api,apiResult,archiveEta,COPY_ICON,copyTextToClipboard,deviceNetwork,popIcon,
     refresh,storageSize,showHeaderStorage,ARCHIVE_STATES,gdriveStatusText,settingsRequest,
-    deviceDetails:$('deviceSettings'),PLAY_ICON,applyFilters,clockText,durationText,firstReady,currentLibraryTab,
+    deviceDetails:$('deviceSettings'),PLAY_ICON,applyFilters,clockText,durationText,error,firstReady,currentLibraryTab,
     localeDate,logDate,logGroups,logRoute,reconcileLogs,renderRow,selectTab,shortClock,mapPreviews,
     retryTask,trackSignal,trackSessionCache});
   }).catch(cause=>{libraryTabs.delete(name);throw cause});

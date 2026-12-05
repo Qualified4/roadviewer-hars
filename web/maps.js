@@ -59,8 +59,9 @@
  const PASTEL={mint:'#65dfb9',blue:'#8cbcff',amber:'#f2c16f',violet:'#c2a1ff',rose:'#f2a4bd',cyan:'#75d9ef',lime:'#b9df78',coral:'#ffad92',indigo:'#9faaff',yellow:'#f5df7a',red:'#ff8c91',slate:'#acbbcc'};
  const tagColor=i=>PASTEL[PALETTE[i%PALETTE.length]];
  const casingColor=()=>theme()==='light'?'rgba(31,41,55,.42)':'rgba(0,0,0,.55)';
- // The stylesheet this page was served with names the asset folder and its version.
- const styleLink=document.head.querySelector('link[href*="style.css"]'),assetBase=styleLink?new URL('./',styleLink.href):new URL(replay?'../../assets/':'assets/',location.href),version=styleLink?new URL(styleLink.href).search:'';
+ // Standalone pages load this file as a classic script. SPA mounts supply the navigation module's asset URL.
+ const assetBase=typeof env==='undefined'?document.currentScript.src:env.assetsBase;
+ const version=typeof env==='undefined'?new URL(assetBase).search:env.assetVersion;
  // Session-scoped memory cache kept across SPA page transitions (pageScope shadows `window`, not `globalThis`).
  const sessionCache=trackSessionCache;
  function getCachedLogTrack(logId){

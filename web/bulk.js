@@ -42,7 +42,7 @@
   setText($('bulkPinHint'),includePinned.checked?'선택한 고정 로그도 제거·완전 삭제에 포함됩니다.':blocked?`선택한 ${picked.length}개가 모두 고정 로그입니다. 제거·완전 삭제하려면 켜세요.`:'고정된 로그는 제거·완전 삭제에서 보호합니다.');
   close.disabled=$('bulkMore').disabled=running;
   for(const group of logGroups.values())if(group.element)group.element.querySelector('.log-route-chevron').disabled=running;
-  $('bulkOpen').disabled=running;$('bulkOpen').setAttribute('aria-pressed',String(active));$('bulkOpen').textContent=active?'선택 중':'선택';
+  $('bulkOpen').disabled=running||listPartial;$('bulkOpen').setAttribute('aria-pressed',String(active));$('bulkOpen').textContent=active?'선택 중':'선택';
   const message=resultMessage||(active&&!current.length?'저장된 로그가 없습니다.':'');setText($('bulkStatus'),message);$('bulkFeedback').hidden=!message;
   bar.setAttribute('aria-busy',String(running));panel.classList.toggle('selection-running',running);
   if(download.disabled)closeDownloads();

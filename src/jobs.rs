@@ -601,10 +601,8 @@ impl Jobs {
             drop(decision);
             if !reported {
                 reported = true;
-                self.progress
-                    .write()
-                    .await
-                    .insert(record.into(), json!({"stage":"waiting_memory","percent":0}));
+                self.set_progress(record, json!({"stage":"waiting_memory","percent":0}))
+                    .await;
             }
             // A conversion can finish or the system can recover memory independently.
             let _ = tokio::time::timeout(Duration::from_secs(1), changed).await;
@@ -756,10 +754,8 @@ impl Jobs {
                     .map_err(|_| anyhow::anyhow!("save conversion queue failed"))?;
             }
             if !manual && !receiving.is_null() {
-                self.progress
-                    .write()
-                    .await
-                    .insert(record.into(), json!({"stage":"waiting_upload","percent":0}));
+                self.set_progress(record, json!({"stage":"waiting_upload","percent":0}))
+                    .await;
                 continue;
             }
             if admission_blocked {
@@ -784,10 +780,8 @@ impl Jobs {
                 self.active.lock().await.remove(record);
                 anyhow::bail!("save active conversion failed; original data preserved");
             }
-            self.progress
-                .write()
-                .await
-                .insert(record.into(), json!({"stage":"log_prepare","percent":0}));
+            self.set_progress(record, json!({"stage":"log_prepare","percent":0}))
+                .await;
             let jobs = self.clone();
             let record = record.to_owned();
             tokio::spawn(async move {
@@ -803,6 +797,14 @@ impl Jobs {
         }
         Ok(())
     }
+    pub(crate) async fn set_progress(&self, record: &str, value: Value) {
+        let mut progress = self.progress.write().await;
+        if progress.get(record) != Some(&value) {
+            progress.insert(record.into(), value);
+            self.store.invalidate_list();
+        }
+    }
+
     async fn prepared_ready(
         &self,
         ready: &mut BTreeMap<std::path::PathBuf, bool>,
@@ -1042,8 +1044,7 @@ impl Jobs {
                         .as_f64()
                         .is_some_and(|p| (0.0..=100.).contains(&p))
                 {
-                    self.progress.write().await.insert(record.into(), v);
-                    self.store.invalidate_list();
+                    self.set_progress(record, v).await;
                 } else {
                     crate::media::relay_remux_event(record, &line);
                 }

@@ -304,10 +304,36 @@ http.serve_forever()
     const fraction=await page.locator('#seek').evaluate(e=>(Number(e.value)-Number(e.min))/(Number(e.max)-Number(e.min)));
     assert(Math.abs(fraction-.75)<.06,'a touch at 3/4 of the seek bar seeks to 3/4 after leaving the turn: '+fraction);
    }
+   const tabAssets=[];
+   if(width===390){
+    // Use the replay document's original head while navigating to the library under an ingress prefix.
+    driveLogs[0].has_track=true;listVersion++;
+    await page.route('**/api/tracks*',r=>r.fulfill({json:{routes:[{ids:[ids[0]],segments:[ids[0]],key:'first',points:[[0,37,127],[10,37.1,127.1]]}]}}));
+    await page.route('**/assets/vendor/leaflet.js*',r=>r.fulfill({status:503,body:'fixture Leaflet failure'}));
+    page.on('response',r=>{if(/\/assets\/(?:tab-|vendor\/)/.test(r.url()))tabAssets.push([r.url(),r.status()])});
+   }
    const directLength=await page.evaluate(()=>history.length);
    await page.locator('.back').click();await page.waitForURL(base);await page.locator('.log-row .replay').first().waitFor();
    assert.equal(await page.evaluate(()=>history.length),directLength,'deep-link back replaces the direct replay entry');
-   await page.goBack();await page.waitForURL(outside);
+   if(width===390){
+    const documentCount=documents.length;
+    await page.locator('#logView [data-view=map]').click();
+    await page.locator('#logMap').waitFor();
+    await page.getByText('지도를 불러오지 못했습니다.',{exact:true}).waitFor();
+    await page.locator('#tab-storage').click();
+    await page.locator('#archiveForm[data-loaded=true]').waitFor();
+    await page.locator('#tab-devices').click();
+    await page.locator('#deviceStatus').filter({hasText:'외부 API가 꺼져 있습니다'}).waitFor();
+    await page.locator('[data-device-view=diagnostics]').click();
+    await page.locator('[data-device-view=diagnostics][aria-pressed=true]').waitFor();
+    assert.equal(documents.length,documentCount);
+    for(const name of ['tab-maps.js','tab-storage-devices.js','tab-diagnostics.js'])
+     assert(tabAssets.some(([url,status])=>url.startsWith(base+'assets/'+name+'?v=')&&status===200),name);
+    assert(tabAssets.some(([url,status])=>url.startsWith(base+'assets/vendor/leaflet.js?v=')&&status===503));
+    assert(tabAssets.every(([url,status])=>url.startsWith(base+'assets/')&&status!==404),JSON.stringify(tabAssets));
+    assert.deepEqual(errors,[]);
+   }
+   await page.evaluate(length=>history.go(length-history.length-1),directLength);await page.waitForURL(outside);
    await context.close();
   }
   {

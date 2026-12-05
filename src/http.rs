@@ -802,7 +802,7 @@ fn bundle_parts(name: &str) -> Option<(&'static [&'static str], &'static str, &'
         "tab-maps.js" => (
             &["maps"],
             concat!(
-                "const {PLAY_ICON,applyFilters,clockText,durationText,firstReady,currentLibraryTab,",
+                "const {PLAY_ICON,applyFilters,clockText,durationText,error,firstReady,currentLibraryTab,",
                 "localeDate,logDate,logGroups,logRoute,reconcileLogs,renderRow,selectTab,shortClock,",
                 "mapPreviews,retryTask,trackSignal,trackSessionCache}=context;\n"
             ),

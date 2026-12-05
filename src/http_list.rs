@@ -296,6 +296,46 @@ mod tests {
     use tower::ServiceExt;
 
     #[tokio::test]
+    async fn full_list_revalidates_when_conversion_progress_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let app = App::open(root.path().to_owned(), "web".into(), false, 512)
+            .await
+            .unwrap();
+        let id = crate::store::id();
+        let dir = root.path().join(&id);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("rlog.zst"), b"log").unwrap();
+        app.store
+            .save_meta(json!({"id":id,"name":"log","status":"queued","files":{}}))
+            .await
+            .unwrap();
+        let router = crate::http::ingress(app.clone());
+        let get_list = |etag: &str| {
+            router.clone().oneshot(
+                Request::get("/api/logs")
+                    .header(h::IF_NONE_MATCH, etag)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let mut etag = get_list("").await.unwrap().headers()[h::ETAG].clone();
+        for stage in ["waiting_upload", "log_prepare", "waiting_memory"] {
+            let progress = json!({"stage":stage,"percent":0});
+            app.jobs.set_progress(&id, progress.clone()).await;
+            let response = get_list(etag.to_str().unwrap()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            etag = response.headers()[h::ETAG].clone();
+            let list: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap())
+                    .unwrap();
+            assert_eq!(list["logs"][0]["progress"], progress);
+            let revision = app.store.list_revision.load(Ordering::Acquire);
+            app.jobs.set_progress(&id, progress).await;
+            assert_eq!(app.store.list_revision.load(Ordering::Acquire), revision);
+        }
+    }
+
+    #[tokio::test]
     async fn metadata_writes_and_bookmark_actions_advance_the_list_revision() {
         let root = tempfile::tempdir().unwrap();
         let app = App::open(root.path().to_owned(), "web".into(), false, 512)
