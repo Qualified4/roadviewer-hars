@@ -59,10 +59,11 @@
  const PASTEL={mint:'#65dfb9',blue:'#8cbcff',amber:'#f2c16f',violet:'#c2a1ff',rose:'#f2a4bd',cyan:'#75d9ef',lime:'#b9df78',coral:'#ffad92',indigo:'#9faaff',yellow:'#f5df7a',red:'#ff8c91',slate:'#acbbcc'};
  const tagColor=i=>PASTEL[PALETTE[i%PALETTE.length]];
  const casingColor=()=>theme()==='light'?'rgba(31,41,55,.42)':'rgba(0,0,0,.55)';
- // The stylesheet this page was served with names the asset folder and its version.
- const styleLink=document.head.querySelector('link[href*="style.css"]'),assetBase=styleLink?new URL('./',styleLink.href):new URL(replay?'../../assets/':'assets/',location.href),version=styleLink?new URL(styleLink.href).search:'';
+ // Standalone pages load this file as a classic script. SPA mounts supply the navigation module's asset URL.
+ const assetBase=typeof env==='undefined'?document.currentScript.src:env.assetsBase;
+ const version=typeof env==='undefined'?new URL(assetBase).search:env.assetVersion;
  // Session-scoped memory cache kept across SPA page transitions (pageScope shadows `window`, not `globalThis`).
- const sessionCache=globalThis.__rvTrackSessionCache??={tracksTag:null,tracksText:null,tracks:null,tracksSignature:null,logTracks:new Map(),maxLogTracks:30};
+ const sessionCache=trackSessionCache;
  function getCachedLogTrack(logId){
   const entry=sessionCache.logTracks.get(logId);if(!entry)return null;
   sessionCache.logTracks.delete(logId);sessionCache.logTracks.set(logId,entry);return entry;
@@ -92,20 +93,9 @@
   }).catch(error=>{basemaps.delete(url);throw error}));
   return basemaps.get(url);
  }
- function retryTask(run,limit=Infinity){
-  let timer=0,attempts=0;
-  const cancel=()=>{clearTimeout(timer);timer=0};
-  return {
-   get pending(){return !!timer},
-   cancel,
-   reset(){cancel();attempts=0},
-   schedule(){if(!timer&&attempts<limit)timer=setTimeout(()=>{timer=0;run()},Math.min(30000,1000*2**Math.min(5,attempts++)))},
-  };
- }
  let showPage;
  const pageShown=document.body.hidden?new Promise(resolve=>{showPage=resolve;addEventListener('pageshow',()=>resolve(true),{once:true})}):Promise.resolve(true);
  if(typeof onPageDispose==='function')onPageDispose(()=>showPage?.(false));
- const trackSignal=signal=>signal?AbortSignal.any([signal,AbortSignal.timeout(35000)]):AbortSignal.timeout(35000);
  async function readLogTrack(url,cached,signal){
   const response=await fetch(url,{cache:'no-cache',signal:trackSignal(signal),headers:cached?.etag?{'If-None-Match':cached.etag}:{}});
   if(response.status===304&&cached)return cached;
@@ -381,28 +371,11 @@
  let redrawColours=()=>{};
  const latlngs=points=>points.map(p=>[p[1],p[2]]);
  const kmText=m=>Number.isFinite(m)?(m>=1000?(m/1000).toFixed(m>=100000?0:1)+' km':Math.round(m)+' m'):'—';
- // A route's shape as an SVG fitted to w×h (latitude-scaled, aspect kept, pad: the margin's share of each side): a soft
- // halo under a line that fades from the start colour to the accent, a hollow start dot and a filled end dot with a
- // halo; grid adds faint map lines behind it. The colours are theme tokens (library.css --route-*).
- let shapeId=0;
- function shapeSvg(coords,w,h,{grid=false,pad=.18,stroke=2.6}={}){
-  const mid=coords.reduce((s,c)=>s+c[0],0)/coords.length,k=Math.cos(mid*Math.PI/180);
-  const xs=coords.map(c=>c[1]*k),ys=coords.map(c=>-c[0]),minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys);
-  const iw=w*(1-2*pad),ih=h*(1-2*pad),scale=Math.min(iw/Math.max(maxX-minX,1e-9),ih/Math.max(maxY-minY,1e-9)),ox=(w-(maxX-minX)*scale)/2,oy=(h-(maxY-minY)*scale)/2;
-  const pts=xs.map((x,i)=>[+((x-minX)*scale+ox).toFixed(1),+((ys[i]-minY)*scale+oy).toFixed(1)]),d=pts.map(p=>p.join(',')).join(' ');
-  const [a,b]=[pts[0],pts.at(-1)],id='rvShape'+(++shapeId);let lines='';
-  if(grid){for(let i=1;i<4;i++)lines+=`<line x1="${(w*i/4).toFixed(1)}" y1="0" x2="${(w*i/4).toFixed(1)}" y2="${h}"/>`;for(let i=1;i<3;i++)lines+=`<line x1="0" y1="${(h*i/3).toFixed(1)}" x2="${w}" y2="${(h*i/3).toFixed(1)}"/>`;lines=`<g class="shape-grid">${lines}</g>`}
-  return `<svg class="route-svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true" focusable="false"><defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${a[0]}" y1="${a[1]}" x2="${b[0]===a[0]&&b[1]===a[1]?b[0]+.1:b[0]}" y2="${b[1]}"><stop offset="0" class="shape-from"/><stop offset="1" class="shape-to"/></linearGradient></defs>${lines}`+
-   `<polyline class="shape-halo" points="${d}" stroke-width="${stroke+4}"/><polyline class="shape-line" points="${d}" stroke="url(#${id})" stroke-width="${stroke}"/>`+
-   `<circle class="shape-start" cx="${a[0]}" cy="${a[1]}" r="${(stroke*.95).toFixed(2)}" stroke-width="${(stroke*.6).toFixed(2)}"/><circle class="shape-end-halo" cx="${b[0]}" cy="${b[1]}" r="${(stroke*2.2).toFixed(2)}"/><circle class="shape-end" cx="${b[0]}" cy="${b[1]}" r="${(stroke*1.15).toFixed(2)}"/></svg>`;
- }
-
  if(library){
   // ---- ① 전체 주행 경로, ② the card's route shape and 주행 지도.
-  let tracks=sessionCache.tracks,trackTag=sessionCache.tracksTag,trackText=sessionCache.tracksText,trackSignature=sessionCache.tracksSignature,trackRequest=null,mode='list',overview=null,overviewLines=new Map(),selected=null,parkedDrive=null;
+  const {groupRoute,groupCanMap,tracksPending,hasTracks}=mapPreviews;
+  let mode='list',overview=null,overviewLines=new Map(),selected=null,parkedDrive=null;
   const switcher=document.getElementById('logView'),panel=document.getElementById('logMap'),canvas=panel.querySelector('.log-map-canvas'),card=document.getElementById('logMapCard'),empty=panel.querySelector('.log-map-empty');
-  const routeOf=new Map();  // log id -> route of /api/tracks
-  if(tracks)for(const route of tracks)for(const id of route.ids)routeOf.set(id,route);
   // The glass pills at the bottom of the maps (the selected drive, the marked segment) rise in (library.css
   // rv-map-card-in) and sink out (.is-leaving, rv-map-card-out) before they are hidden; shown again meanwhile, they
   // come straight back. done runs once the pill is hidden (at once without motion).
@@ -455,188 +428,9 @@
    };
    rest();
   }
-  const groupRoute=group=>{for(const log of group.logs){const route=routeOf.get(log.id);if(route)return route}return null};
-  const groupCanMap=group=>!!(groupRoute(group)||group.logs.some(log=>log.has_track));
-  const PRIORITY_TRACK_DRIVES=12;
-  let wantedTracks=null,wantedIds=[],priorityLoadedSignature=null;
-  const tracksPending=()=>wantedTracks!==null&&wantedTracks!==trackSignature;
-  const tracksRetry=retryTask(fetchTracks);
-  function priorityTrackIds(){
-   const ids=[];let total=0;
-   for(const group of logGroups.values()){
-    const first=group.logs.find(log=>log.has_track);
-    if(!first)continue;
-    total++;
-    const hidden=group.element.hidden||group.element.closest('.log-day')?.hidden;
-    if(!hidden&&ids.length<PRIORITY_TRACK_DRIVES)ids.push(first.id);
-   }
-   return total>PRIORITY_TRACK_DRIVES&&ids.length?ids:null;
-  }
-  async function fetchTracks(){
-   if(trackRequest||!tracksPending())return;
-   const signature=wantedTracks,ids=wantedIds,request=trackRequest=new AbortController();
-   try{
-    if(priorityLoadedSignature!==signature){
-     const priority=priorityTrackIds();
-     if(priority){
-      try{
-       const first=await fetch(`api/tracks?ids=${priority.join(',')}`,{cache:'no-cache',signal:trackSignal(request.signal)});
-       if(first.ok){
-        const part=JSON.parse(await first.text()).routes;
-        if(trackRequest!==request||signature!==wantedTracks)return;
-        priorityLoadedSignature=signature;
-        if(Array.isArray(part)&&part.length){
-         for(const route of part)for(const id of route.ids)routeOf.set(id,route);
-         syncCards();if(drive.open&&driveGroup)syncDrive();
-        }
-       }
-      }catch{
-       if(trackRequest!==request||signature!==wantedTracks)return;
-      }
-     }
-    }
-    const response=await fetch('api/tracks',{cache:'no-cache',signal:trackSignal(request.signal),headers:trackTag&&trackText?{'If-None-Match':trackTag}:{}});
-    if(!response.ok&&response.status!==304)throw Error('주행 경로를 불러오지 못했습니다.');
-    const text=response.status===304?trackText:await response.text();
-    const next=JSON.parse(text).routes;
-    if(trackRequest!==request||signature!==wantedTracks)return;
-    const byId=new Map();
-    for(const route of next)for(const id of route.ids)byId.set(id,route);
-    const incomplete=ids.some(id=>!byId.get(id)?.segments.includes(id));
-    if(incomplete){
-     for(const [id,route] of byId)routeOf.set(id,route);
-     tracks??=next;syncCards();if(drive.open&&driveGroup)syncDrive();if(mode==='map')drawOverview(false);tracksRetry.schedule();return;
-    }
-    trackTag=sessionCache.tracksTag=response.headers.get('ETag')??trackTag;
-    trackText=sessionCache.tracksText=text;
-    tracks=sessionCache.tracks=next;trackSignature=sessionCache.tracksSignature=signature;
-    priorityLoadedSignature=signature;
-    sessionCache.logTracks.clear();tracksRetry.reset();
-    routeOf.clear();for(const [id,route] of byId)routeOf.set(id,route);
-    syncCards();if(drive.open&&driveGroup)syncDrive();if(mode==='map')drawOverview(false);
-   }catch{
-    if(trackRequest===request&&signature===wantedTracks)tracksRetry.schedule();
-   }finally{if(trackRequest===request)trackRequest=null}
-  }
-  addEventListener('online',()=>{tracksRetry.reset();fetchTracks()});
-  if(typeof onPageDispose==='function')onPageDispose(()=>{trackRequest?.abort();trackRequest=null;tracksRetry.cancel()});
-  // After every list: the routes are fetched again only when the logs with GPS (or their conversions) changed.
-  function listed(logs){
-   const withTrack=logs.filter(log=>log.has_track);switcher.hidden=!withTrack.length&&mode==='list';
-   const signature=JSON.stringify(withTrack.map(log=>[log.id,log.conversion_revision??0,log.name,log.status]));
-   if(signature!==wantedTracks){
-    wantedTracks=signature;wantedIds=withTrack.map(log=>log.id);priorityLoadedSignature=null;
-    trackRequest?.abort();trackRequest=null;tracksRetry.reset();
-    if(!withTrack.length){
-     trackSignature=sessionCache.tracksSignature=signature;sessionCache.logTracks.clear();
-     tracks=sessionCache.tracks=[];trackTag=sessionCache.tracksTag=null;trackText=sessionCache.tracksText=null;routeOf.clear();
-    }else fetchTracks();
-   }
-   syncCards();
-   // The open drive map follows the list; it closes when its drive is gone.
-   if(drive.open){if(driveGroup&&logGroups.get(driveGroup.route.key)===driveGroup&&groupCanMap(driveGroup))syncDrive();else closeDrive()}
-  }
-  // ② The route on each card with GPS (library.css shows one per layout): a glass inset in the video thumbnail's corner
-  // and the map strip that grows out beside it on hover or focus (mouse screens), or a 지도 button left of 재생 (phones
-  // and touch screens). The strip and the button open the drive's map (주행 지도); the inset is only a picture.
-  // SVGs are rendered lazily: initial viewport cards synchronously (no flash), cards scrolled near the viewport via
-  // IntersectionObserver, and remaining off-screen cards in short idle slices so large lists never block the main thread.
-  const SYNC_SHAPE_IMMEDIATE=6,pendingShapes=new Map();
-  const PENDING_GLYPH='<svg class="route-svg route-placeholder" viewBox="0 0 34 32" width="34" height="32" aria-hidden="true" focusable="false"><path class="shape-placeholder" d="M8 23c3-6 7-3 10-8s5-6 8-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity=".38"/><circle cx="8" cy="23" r="2.2" fill="currentColor" opacity=".38"/><circle cx="26" cy="9" r="2.5" fill="currentColor" opacity=".55"/></svg>';
-  const desktopShape=matchMedia('(min-width:720px) and (hover:hover) and (pointer:fine)');
-  desktopShape.addEventListener('change',()=>syncCards());
-  let shapeIdle=0,shapeIdleKind=0;
-  function renderCardShape(group,route,key){
-   if(!group.shape)return;
-   const [inset,strip,map]=group.shape,points=route.points;
-   if(desktopShape.matches){
-    if(inset.dataset.key===key)return;
-    inset.dataset.key=key;
-    inset.innerHTML=shapeSvg(points,46,46,{pad:.2,stroke:2.6});
-    strip.innerHTML=shapeSvg(points,99,99,{grid:true,pad:.16,stroke:3});
-   }else{
-    if(map.dataset.key===key)return;
-    map.dataset.key=key;
-    map.firstChild.innerHTML=shapeSvg(points,34,32,{pad:.2,stroke:2.2});
-   }
-  }
-  function flushCardShape(element){
-   const item=pendingShapes.get(element);if(!item)return;
-   pendingShapes.delete(element);shapeObserver?.unobserve(element);
-   renderCardShape(item.group,item.route,item.key);
-  }
-  const shapeObserver=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
-   for(const entry of entries)if(entry.isIntersecting)flushCardShape(entry.target);
-  },{rootMargin:'240px 0px'}):null;
-  function cancelShapeIdle(){
-   if(!shapeIdle)return;
-   if(shapeIdleKind===1)window.cancelIdleCallback?.(shapeIdle);else clearTimeout(shapeIdle);
-   shapeIdle=0;shapeIdleKind=0;
-  }
-  if(typeof onPageDispose==='function')onPageDispose(()=>{cancelShapeIdle();pendingShapes.clear()});
-  function scheduleShapes(){
-   if(shapeIdle||!pendingShapes.size)return;
-   const run=deadline=>{
-    shapeIdle=0;shapeIdleKind=0;let count=0;
-    for(const [el,item] of pendingShapes){
-     pendingShapes.delete(el);shapeObserver?.unobserve(el);
-     if(el.isConnected)renderCardShape(item.group,item.route,item.key);
-     if(++count>=4&&(count>=12||(deadline&&deadline.timeRemaining()<=2)))break;
-    }
-    if(pendingShapes.size)scheduleShapes();
-   };
-   if(typeof window.requestIdleCallback==='function'){shapeIdleKind=1;shapeIdle=window.requestIdleCallback(run,{timeout:200})}
-   else{shapeIdleKind=2;shapeIdle=setTimeout(()=>run(null),16)}
-  }
-  function syncCards(){
-   let immediate=0;
-   for(const group of logGroups.values()){
-    const route=groupRoute(group),summary=group.element.querySelector(':scope>summary');
-    // While the routes are still on their way, a card whose logs have GPS already shows its 지도 button (without the
-    // route's shape yet): it used to pop in beside 재생 seconds after the card.
-    const pending=!route&&tracksPending()&&group.logs.some(log=>log.has_track);
-    if(!pending&&(!route||route.points.length<2)){
-     if(pendingShapes.delete(group.element))shapeObserver?.unobserve(group.element);
-     for(const part of group.shape||[])part.remove();group.shape=null;continue;
-    }
-    if(!group.shape){
-     const open=(button)=>event=>{event.preventDefault();event.stopPropagation();if(groupCanMap(group))openDrive(group,{opener:button})};
-     const inset=document.createElement('span');inset.className='route-inset';inset.setAttribute('aria-hidden','true');
-     const strip=document.createElement('button');strip.type='button';strip.className='route-strip';strip.dataset.noRipple='';
-     strip.setAttribute('aria-label','주행 지도 열기');strip.setAttribute('aria-haspopup','dialog');strip.title='주행 지도';strip.onclick=open(strip);
-     const map=document.createElement('button');map.type='button';map.className='route-map-button';map.dataset.noRipple='';
-     map.setAttribute('aria-label','주행 지도 열기');map.setAttribute('aria-haspopup','dialog');map.innerHTML=`<span class="route-glyph">${PENDING_GLYPH}</span><span>지도</span>`;map.onclick=open(map);
-     const hydrate=()=>flushCardShape(group.element);
-     summary?.addEventListener('pointerenter',hydrate,{passive:true});summary?.addEventListener('focusin',hydrate,{passive:true});
-     group.shape=[inset,strip,map];
-    }
-    const [inset,strip,map]=group.shape;
-    if(pending){if(map.parentNode!==group.actions)group.actions.prepend(map);continue}
-    if(inset.parentNode!==group.thumb)group.thumb.append(inset);
-    if(strip.parentNode!==summary)group.thumb.after(strip);
-    if(map.parentNode!==group.actions)group.actions.prepend(map);
-    const key=route.points.length+':'+route.points[0]+':'+route.points.at(-1),shapeTarget=desktopShape.matches?inset:map;
-    if(shapeTarget.dataset.key!==key){
-     if(immediate<SYNC_SHAPE_IMMEDIATE||!shapeObserver){
-      immediate++;
-      if(pendingShapes.delete(group.element))shapeObserver?.unobserve(group.element);
-      renderCardShape(group,route,key);
-     }else{
-      const had=pendingShapes.has(group.element);
-      pendingShapes.set(group.element,{group,route,key});
-      if(!had)shapeObserver.observe(group.element);
-     }
-    }
-   }
-   if(pendingShapes.size)scheduleShapes();
-   if(restoreDrive)restoreDrive();
-  }
   addEventListener('pageshow',()=>{
    if(mode==='map')fitPanelHeight();
    restoreDrive?.();
-   for(const el of pendingShapes.keys()){
-    const box=el.getBoundingClientRect();if(box.height&&box.bottom>0&&box.top<innerHeight)flushCardShape(el);
-   }
   });
   const routeFacts=(group,showDriveNumber=false,distanceOverride=null)=>{
    const route=groupRoute(group),date=logDate(group.firstLog),duration=group.logs.reduce((sum,log)=>sum+(Number.isFinite(log.duration)?log.duration:0),0);
@@ -951,7 +745,7 @@
    if(document.body.hidden||window.location.hash!==DRIVE_HASH)return;
    const key=history.state?.rvDrive,group=key&&logGroups.get(key);
    if(group&&groupCanMap(group)){restoreDrive=null;selectTab('logs',{hash:false});openDrive(group,{segment:history.state.rvDriveSegment,push:false});return}
-   if((tracks&&!tracksPending())||!key){restoreDrive=null;clearDriveHash()}
+   if((hasTracks()&&!tracksPending())||!key){restoreDrive=null;clearDriveHash()}
   }
   if(window.location.hash===DRIVE_HASH)restoreDrive=restore;
   // ⋯ › 지도에서 보기: the drive's map with this segment marked.
@@ -994,7 +788,7 @@
     history.replaceState({...history.state,rvOverview:'list',rvScroll:scrollY},'',url);
     url.hash=MAP_HASH;history.pushState({rvOverview:'map',rvMapBack:true},'',url);
    }else if(url.hash===MAP_HASH&&history.state?.rvMapBack){
-    listReturn=()=>{if(libraryTab!=='logs')selectTab('logs');after?.()};history.back();return;
+    listReturn=()=>{if(currentLibraryTab()!=='logs')selectTab('logs');after?.()};history.back();return;
    }else{
     url.hash='#logs';history.replaceState({...history.state,rvOverview:'list',rvMapBack:false},'',url);
    }
@@ -1017,7 +811,7 @@
   window.addEventListener('popstate',syncLibraryHistory);
   window.addEventListener('hashchange',syncLibraryHistory);
   switcher.addEventListener('click',e=>{const button=e.target.closest('button[data-view]');if(button)changeMode(button.dataset.view)});
-  const visibleGroups=()=>[...logGroups.values()].filter(group=>!group.element.hidden&&group.element.closest('.log-day')&&!group.element.closest('.log-day').hidden);
+  const visibleGroups=()=>[...logGroups.values()].filter(group=>group.element&&!group.element.hidden&&group.element.closest('.log-day')&&!group.element.closest('.log-day').hidden);
   let overviewFit=true,hovered=null,rowsKey='';
   const mapList=document.getElementById('logMapList'),mapRows=document.getElementById('logMapRows'),mapRow=new Map();  // route key -> row
   const listFolded=foldable(panel.querySelector('.map-fold'),panel,'roadviewer-map-list-folded',()=>{select(selected,{fit:false})},mapRows);  // Folding keeps the map where it is.
@@ -1060,7 +854,7 @@
   async function drawOverview(fit){
    if(fit)overviewFit=true;
    if(mode==='map')loadLeaflet().catch(()=>{});
-   if(!tracks){empty.hidden=true;return}
+   if(!hasTracks()){empty.hidden=true;return}
    let L;try{L=await loadLeaflet()}catch(e){error(e.message);return}
    if(!await pageShown||document.body.hidden||mode!=='map')return;
    if(!overview){
@@ -1216,7 +1010,6 @@
   card.querySelector('.map-card-drive').onclick=event=>{if(selected)openDrive(selected,{opener:event.currentTarget})};
   const coarse=matchMedia('(pointer:coarse)');
   if(typeof onPageSuspend==='function')onPageSuspend(()=>{
-   trackRequest?.abort();trackRequest=null;
    if(drive.open){
     parkedDrive={scroll:sheetList.scrollTop,pending:!!driveRequest};
     driveTicket++;driveRequest?.abort();driveRequest=null;drive.close();
@@ -1245,9 +1038,14 @@
     map.invalidateSize({animate:false});map.rvAttachBasemap?.();applyTiles(map);
    }
    if(mode==='map')drawOverview(false);
-   if(!tracksRetry.pending)fetchTracks();
   });
-  window.rvMaps={listed,filtered:()=>{if(mode==='map')drawOverview(false)},showSegment,mode:()=>mode};
+  mapPreviews.onChange(()=>{
+   if(restoreDrive)restoreDrive();
+   if(drive.open){if(driveGroup&&logGroups.get(driveGroup.route.key)===driveGroup&&groupCanMap(driveGroup))syncDrive();else closeDrive()}
+   if(mode==='map')drawOverview(false);
+  });
+  window.rvMaps={openDrive,filtered:()=>{if(mode==='map')drawOverview(false)},showSegment,mode:()=>mode};
+  restoreDrive?.();
   if(linkedMode(new URL(location.href).hash)==='map')setMode('map');
  }
 

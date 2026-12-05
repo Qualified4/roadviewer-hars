@@ -11,6 +11,7 @@ pub mod ha_events;
 pub mod http;
 pub mod http_archive;
 pub mod http_diagnostics;
+mod http_list;
 pub mod http_storage;
 pub mod jobs;
 pub mod legacy_archive;

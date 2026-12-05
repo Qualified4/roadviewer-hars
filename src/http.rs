@@ -1,10 +1,10 @@
 use crate::{
     auth::{Auth, header},
     error::{ApiError, Result, bad, missing},
-    http_archive, http_diagnostics, http_storage,
+    http_archive, http_diagnostics, http_list, http_storage,
     media_read::Source,
     prepared::{self as prepared_storage, NasLocation},
-    store::{Store, atomic_json, id, read_json, sha},
+    store::{Store, atomic_json, id, read_json},
     upload::Uploads,
 };
 use axum::{
@@ -40,7 +40,12 @@ impl Predicate for Compressible {
     where
         B: axum::body::HttpBody,
     {
-        if response.headers().contains_key(h::CONTENT_RANGE) {
+        if response.headers().contains_key(h::CONTENT_RANGE)
+            || response
+                .extensions()
+                .get::<http_list::PreEncoded>()
+                .is_some()
+        {
             return false;
         }
         if response
@@ -85,6 +90,8 @@ pub struct App {
     pub auth: Arc<Auth>,
     pub uploads: Arc<Uploads>,
     pub web: PathBuf,
+    bundles: Arc<tokio::sync::Mutex<BTreeMap<String, Arc<http_list::EncodedBody>>>>,
+    pub(crate) list_cache: Arc<http_list::ListCache>,
     pub ingress_only: bool,
     pub used: Arc<AtomicU64>,
     pub device_https_enabled: bool,
@@ -141,6 +148,8 @@ impl App {
             auth,
             uploads,
             web,
+            bundles: Arc::default(),
+            list_cache: Arc::default(),
             ingress_only,
             used,
             device_https_enabled: false,
@@ -161,9 +170,16 @@ impl App {
     pub fn transfer_slots_available(&self) -> usize {
         self.transfer_slots.available_permits()
     }
+    pub(crate) fn update_used(&self, used: u64) {
+        if self.used.swap(used, Ordering::AcqRel) != used {
+            self.store.invalidate_list();
+        }
+    }
     pub fn background(&self) -> tokio::task::JoinHandle<()> {
         let app = self.clone();
         app.archive.start();
+        tokio::spawn(http_list::watch_disk(app.clone()));
+        tokio::spawn(http_list::watch_archive(app.clone()));
         let warm_app = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -201,7 +217,7 @@ impl App {
                     continue;
                 }
                 if let Ok(n) = app.store.used().await {
-                    app.used.store(n, Ordering::Relaxed);
+                    app.update_used(n);
                 }
                 if app.uploads.cleanup().await.is_err() {
                     tracing::warn!("upload_cleanup_failed");
@@ -244,7 +260,7 @@ pub fn ingress(app: App) -> Router {
         .route("/", get(page))
         .route("/view/{id}/", get(replay_page))
         .route("/assets/{*name}", get(asset))
-        .route("/api/logs", get(list))
+        .route("/api/logs", get(http_list::list))
         .route("/api/logs/download.zip", get(crate::transfer::download_zip))
         .route("/api/logs/export.tar", get(crate::transfer::export))
         .route("/api/logs/import", post(crate::transfer::begin))
@@ -364,7 +380,10 @@ pub fn ingress(app: App) -> Router {
             put(crate::annotations::bookmark_item).delete(crate::annotations::bookmark_item),
         )
         .route("/api/logs/{id}/tags", post(crate::annotations::tags))
-        .route("/api/logs/{id}", delete(http_storage::delete_log))
+        .route(
+            "/api/logs/{id}",
+            get(http_list::detail).delete(http_storage::delete_log),
+        )
         .route("/api/logs/{id}/pin", post(http_storage::pin))
         .route("/api/logs/{id}/data", get(data))
         .route("/api/logs/{id}/convert", post(convert))
@@ -529,7 +548,7 @@ async fn diagnostics(mut request: Request, next: Next) -> Response {
     response
         .headers_mut()
         .insert("x-request-id", request_id.parse().unwrap());
-    if path == "/"
+    if (path == "/" && !response.headers().contains_key(h::CACHE_CONTROL))
         || path == "/carrot-web"
         || path.starts_with("/view/")
         || path.starts_with("/api/settings/")
@@ -565,7 +584,14 @@ async fn page(
     State(app): State<App>,
     Query(q): Query<BTreeMap<String, String>>,
 ) -> Result<Response> {
-    page_body(&app, false, q.get("fragment").is_some_and(|v| v == "1")).await
+    let fragment = q.get("fragment").is_some_and(|v| v == "1");
+    let mut response = page_body(&app, false, fragment).await?;
+    if fragment && q.get("v").is_some_and(|v| v == env!("CARGO_PKG_VERSION")) {
+        response
+            .headers_mut()
+            .insert(h::CACHE_CONTROL, IMMUTABLE.parse().unwrap());
+    }
+    Ok(response)
 }
 async fn replay_page(
     State(app): State<App>,
@@ -612,10 +638,19 @@ fn page_html(template: &str, upstream: Option<&str>, replay: bool) -> String {
     const VERSION: &str = env!("CARGO_PKG_VERSION");
     let mut html = template
         .replace(
+            "__LIBRARY_PRELOAD__",
+            if replay {
+                ""
+            } else {
+                r#"<link rel="modulepreload" href="assets/page-library.js?v=__VERSION__">"#
+            },
+        )
+        .replace(
             "__ASSETS__",
             if replay { "../../assets/" } else { "assets/" },
         )
-        .replace("__VERSION__", VERSION);
+        .replace("__VERSION__", VERSION)
+        .replace("__LIBRARY__", if replay { "false" } else { "true" });
     if let Some(upstream) = upstream {
         html = html
             .replace(&format!("?v={upstream}"), &format!("?v={VERSION}"))
@@ -637,49 +672,57 @@ async fn asset(
     } else {
         "no-cache"
     };
-    if name == "page-library.js" || name == "page-replay.js" {
-        let library = name == "page-library.js";
-        let scripts: &[&str] = if library {
-            &[
-                "disclosure",
-                "recording-name",
-                "download-dialog",
-                "tags",
-                "library",
-                "choices",
-                "bulk",
-                "storage-devices",
-                "diagnostics",
-                "log-transfer",
-                "maps",
-            ]
-        } else {
-            &[
-                "recording-name",
-                "download-dialog",
-                "tags",
-                "app",
-                "choices",
-                "video-overlay",
-                "camera-info",
-                "telemetry",
-                "bookmarks",
-                "maps",
-            ]
+    if let Some((scripts, context, ending)) = bundle_parts(&name) {
+        let body = {
+            let mut bundles = app.bundles.lock().await;
+            if let Some(body) = bundles.get(&name) {
+                body.clone()
+            } else {
+                let mut source = String::from(if context.is_empty() {
+                    "export function mount(env) {\n"
+                } else {
+                    "export function mount(env, context) {\n"
+                });
+                source.push_str(SCOPED_BINDINGS);
+                source.push_str(context);
+                for script in scripts {
+                    source.push_str(
+                        &tokio::fs::read_to_string(app.web.join(format!("{script}.js"))).await?,
+                    );
+                    source.push_str("\n;\n");
+                }
+                source.push_str(ending);
+                source.push('}');
+                let body = Arc::new(
+                    tokio::task::spawn_blocking(move || {
+                        http_list::EncodedBody::new(source.into_bytes())
+                    })
+                    .await
+                    .map_err(|_| bad("invalid_asset"))??,
+                );
+                bundles.insert(name.clone(), body.clone());
+                body
+            }
         };
-        let mut source = String::from(
-            "export function mount(env) {\nconst {window,document,history,location,fetch,setTimeout,clearTimeout,setInterval,clearInterval,requestAnimationFrame,cancelAnimationFrame,requestIdleCallback,ResizeObserver,MutationObserver,XMLHttpRequest,matchMedia}=env;\nconst addEventListener=env.addEventListener||globalThis.addEventListener.bind(globalThis),removeEventListener=env.removeEventListener||globalThis.removeEventListener.bind(globalThis),IntersectionObserver=env.IntersectionObserver||globalThis.IntersectionObserver,onPageDispose=env.onPageDispose||(()=>{}),onPageSuspend=env.onPageSuspend||(()=>{}),onPageResume=env.onPageResume||(()=>{});\n",
-        );
-        for script in scripts {
-            source
-                .push_str(&tokio::fs::read_to_string(app.web.join(format!("{script}.js"))).await?);
-            source.push_str("\n;\n");
-        }
-        source.push_str(if library {
-            "return {ready:pageReady,canLeave:()=>!busy&&!cleaning&&!networkRestarting};\n}"
+        let cache = if name.starts_with("tab-")
+            && request.uri().query().is_some_and(|q| {
+                q.split('&')
+                    .any(|p| p.strip_prefix("v=") == Some(env!("CARGO_PKG_VERSION")))
+            }) {
+            IMMUTABLE
         } else {
-            "return {ready:pageReady,canLeave:()=>true};\n}"
-        });
+            cache
+        };
+        let mut response = body.response("application/javascript", request.headers());
+        response
+            .headers_mut()
+            .insert(h::CACHE_CONTROL, cache.parse().unwrap());
+        return Ok(response);
+    }
+    if name == "navigation.js" {
+        let source = tokio::fs::read_to_string(app.web.join(&name))
+            .await?
+            .replace("__VERSION__", env!("CARGO_PKG_VERSION"));
         return Ok((
             [
                 (h::CONTENT_TYPE, "application/javascript"),
@@ -697,6 +740,78 @@ async fn asset(
         .insert(h::CACHE_CONTROL, cache.parse().unwrap());
     Ok(response)
 }
+const IMMUTABLE: &str = "public, max-age=31536000, immutable";
+const SCOPED_BINDINGS: &str = concat!(
+    "const {window,document,history,location,fetch,setTimeout,clearTimeout,setInterval,clearInterval,",
+    "requestAnimationFrame,cancelAnimationFrame,requestIdleCallback,ResizeObserver,MutationObserver,",
+    "XMLHttpRequest,matchMedia}=env;\n",
+    "const addEventListener=env.addEventListener||globalThis.addEventListener.bind(globalThis),",
+    "removeEventListener=env.removeEventListener||globalThis.removeEventListener.bind(globalThis),",
+    "IntersectionObserver=env.IntersectionObserver||globalThis.IntersectionObserver,",
+    "onPageDispose=env.onPageDispose||(()=>{}),onPageSuspend=env.onPageSuspend||(()=>{}),",
+    "onPageResume=env.onPageResume||(()=>{});\n"
+);
+
+fn bundle_parts(name: &str) -> Option<(&'static [&'static str], &'static str, &'static str)> {
+    Some(match name {
+        "page-library.js" => (
+            &[
+                "disclosure",
+                "recording-name",
+                "download-dialog",
+                "tags",
+                "map-previews",
+                "library",
+                "choices",
+                "bulk",
+                "log-transfer",
+            ],
+            "",
+            "return {ready:pageReady,canLeave:()=>!busy&&!cleaning&&!deviceNetwork.restarting};\n",
+        ),
+        "page-replay.js" => (
+            &[
+                "recording-name",
+                "download-dialog",
+                "tags",
+                "app",
+                "choices",
+                "video-overlay",
+                "camera-info",
+                "telemetry",
+                "bookmarks",
+                "map-previews",
+                "maps",
+            ],
+            "",
+            "return {ready:pageReady,canLeave:()=>true};\n",
+        ),
+        "tab-storage-devices.js" => (
+            &["storage-devices"],
+            concat!(
+                "const {$,api,apiResult,archiveEta,COPY_ICON,copyTextToClipboard,deviceNetwork,",
+                "popIcon,refresh,storageSize,showHeaderStorage,ARCHIVE_STATES,gdriveStatusText,settingsRequest}=context;\n"
+            ),
+            "",
+        ),
+        "tab-diagnostics.js" => (
+            &["diagnostics"],
+            "const {$,api,deviceDetails,settingsRequest}=context;\n",
+            "",
+        ),
+        "tab-maps.js" => (
+            &["maps"],
+            concat!(
+                "const {PLAY_ICON,applyFilters,clockText,durationText,error,firstReady,currentLibraryTab,",
+                "localeDate,logDate,logGroups,logRoute,reconcileLogs,renderRow,selectTab,shortClock,",
+                "mapPreviews,retryTask,trackSignal,trackSessionCache}=context;\n"
+            ),
+            "",
+        ),
+        _ => return None,
+    })
+}
+
 async fn safe_file(root: &std::path::Path, path: &std::path::Path) -> Result<()> {
     let real = tokio::fs::canonicalize(path)
         .await
@@ -710,70 +825,6 @@ async fn safe_file(root: &std::path::Path, path: &std::path::Path) -> Result<()>
 async fn serve(path: PathBuf, request: Request) -> Result<Response> {
     let response = ServeFile::new(path).oneshot(request).await.unwrap();
     Ok(response.map(Body::new))
-}
-async fn list(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
-    let (_, uploads) = app.uploads.snapshot().await;
-    let pins = crate::storage::pins(&crate::storage::load_settings(&app.store.root).await?);
-    let settings = app.store.processing.read().await.clone();
-    let progress = app.jobs.progress.read().await.clone();
-    let metas = app
-        .store
-        .records
-        .read()
-        .await
-        .values()
-        .cloned()
-        .collect::<Vec<_>>();
-    let share = if metas.iter().any(http_archive::touched) {
-        Some(http_archive::list_state(&app.archive).await)
-    } else {
-        None
-    };
-    let root = app.store.root.clone();
-    let archive = app.archive.clone();
-    let mut logs = tokio::task::spawn_blocking(move || {
-        let ids = metas
-            .iter()
-            .filter_map(|m| m["id"].as_str().map(str::to_owned))
-            .collect::<Vec<_>>();
-        crate::listing::forget_missing(&root, &ids);
-        metas
-            .iter()
-            .map(|m| {
-                let mut row = crate::listing::row(&root.join(m["id"].as_str().unwrap_or("")), m);
-                let touched = share.filter(|_| http_archive::touched(m));
-                row.extend(http_archive::list_fields(&archive, m, touched));
-                row
-            })
-            .collect::<Vec<_>>()
-    })
-    .await
-    .map_err(|_| bad("invalid_list"))?;
-    for o in &mut logs {
-        let pinned = o["id"].as_str().is_some_and(|id| pins.contains(id));
-        o.insert("pinned".into(), json!(pinned));
-        let current = progress
-            .get(o["id"].as_str().unwrap_or(""))
-            .cloned()
-            .unwrap_or(Value::Null);
-        o.insert("progress".into(), current);
-    }
-    crate::listing::route_starts(&mut logs, crate::store::now());
-    crate::listing::sort(&mut logs);
-    let value = json!({"logs":logs,"uploads":uploads,"max_upload_mb":app.uploads.max_log/1024/1024,"storage_used_bytes":app.used.load(Ordering::Relaxed),"concurrency":settings["concurrency"],"auto_convert":settings["auto_convert"],"keep_original_video":settings["keep_original_video"]});
-    let bytes = serde_json::to_vec(&value).unwrap();
-    let etag = format!("\"{}\"", &sha(&bytes)[..32]);
-    if header(&headers, "if-none-match") == etag {
-        return Ok(StatusCode::NOT_MODIFIED.into_response());
-    }
-    Ok((
-        [
-            (h::ETAG, etag),
-            (h::CONTENT_TYPE, "application/json".to_owned()),
-        ],
-        bytes,
-    )
-        .into_response())
 }
 async fn progress(State(app): State<App>) -> Json<Value> {
     let progress = app.jobs.progress.read().await.clone();
@@ -1002,6 +1053,7 @@ async fn processing(
         }
         atomic_json(&app.store.root.join(".processing-settings.json"), &settings).await?;
         *app.store.processing.write().await = settings;
+        app.store.invalidate_list();
     }
     Ok(Json(app.store.processing.read().await.clone()))
 }
@@ -1124,7 +1176,9 @@ async fn remove_prepared(
     meta["auto_excluded"] = json!(true);
     meta.as_object_mut().unwrap().remove("deferred");
     app.store.save_meta(meta).await?;
-    app.jobs.progress.write().await.remove(&id);
+    if app.jobs.progress.write().await.remove(&id).is_some() {
+        app.store.invalidate_list();
+    }
     Ok(Json(json!({"status":"unconverted"})))
 }
 async fn cancel_conversion(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {

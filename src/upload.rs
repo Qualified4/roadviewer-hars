@@ -1271,6 +1271,19 @@ impl Uploads {
         Ok(removed)
     }
     pub async fn snapshot(&self) -> (u64, Value) {
+        let (reserved, progress) = self.list_progress().await;
+        (reserved, Self::progress_json(progress))
+    }
+
+    pub(crate) fn progress_json((received, total): (u64, u64)) -> Value {
+        if total == 0 {
+            Value::Null
+        } else {
+            json!({"received_bytes":received,"total_bytes":total})
+        }
+    }
+
+    pub(crate) async fn list_progress(&self) -> (u64, (u64, u64)) {
         let sessions = self
             .sessions
             .read()
@@ -1295,14 +1308,7 @@ impl Uploads {
                 received += done;
             }
         }
-        (
-            reserved,
-            if total == 0 {
-                Value::Null
-            } else {
-                json!({"received_bytes":received,"total_bytes":total})
-            },
-        )
+        (reserved, (received, total))
     }
 }
 async fn sync_dir(path: &Path) -> std::io::Result<()> {

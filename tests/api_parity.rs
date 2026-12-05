@@ -1013,3 +1013,153 @@ async fn processing_concurrency_bounds_and_persistence() {
         );
     }
 }
+
+#[tokio::test]
+async fn list_summary_and_full_are_cached_as_separate_representations() {
+    use std::io::Read;
+
+    let root = tempfile::tempdir().unwrap();
+    let app = app(root.path()).await;
+    let record = recording(&app, "0012--0123456789--0", json!({
+        "files":{"rlog.zst":"drive--rlog.zst","fcamera.hevc":"drive--fcamera.hevc"},
+        "decoder_version":"decoder","video_codecs":{"front":"hevc"},"video_origins":{"front":"raw"}
+    })).await;
+    std::fs::write(root.path().join(&record).join("fcamera.hevc"), b"camera").unwrap();
+    let full = "/api/logs";
+    let summary = "/api/logs?view=summary";
+    let (status, headers, all) = send(ingress(app.clone()), "GET", full, vec![], &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(all.get("view").is_none());
+    assert!(all["logs"][0]["download_options"].is_array());
+    let full_tag = headers["etag"].to_str().unwrap();
+    let (status, headers, small) = send(
+        ingress(app.clone()),
+        "GET",
+        summary,
+        vec![],
+        &[("if-none-match", full_tag)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let summary_tag = headers["etag"].to_str().unwrap();
+    assert_ne!(full_tag, summary_tag);
+    assert_eq!(small["view"], "summary");
+    assert_eq!(
+        small["logs"][0]["files"],
+        json!({"rlog.zst":"drive--rlog.zst"})
+    );
+    assert_eq!(small["logs"][0]["camera_mask"], 1);
+    for field in [
+        "download_options",
+        "video_downloads",
+        "video_codecs",
+        "decoder_version",
+        "video_origins",
+    ] {
+        assert!(small["logs"][0].get(field).is_none(), "{field}");
+        assert!(all["logs"][0].get(field).is_some(), "{field}");
+    }
+    let (_, detail) = call(&app, "GET", &format!("/api/logs/{record}"), Value::Null).await;
+    assert_eq!(
+        detail["download_options"],
+        all["logs"][0]["download_options"]
+    );
+
+    for (encoding, gzipped) in [("br,gzip", true), ("gzip;q=0,*;q=1", false)] {
+        let response = ingress(app.clone())
+            .oneshot(
+                Request::get(summary)
+                    .header("accept-encoding", encoding)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["etag"], summary_tag);
+        assert_eq!(response.headers()["vary"], "Accept-Encoding");
+        let body_is_gzip = response
+            .headers()
+            .get("content-encoding")
+            .is_some_and(|v| v == "gzip");
+        assert_eq!(body_is_gzip, gzipped);
+        let wire = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let body = if gzipped {
+            let mut raw = Vec::new();
+            flate2::read::GzDecoder::new(wire.as_ref())
+                .read_to_end(&mut raw)
+                .unwrap();
+            raw
+        } else {
+            wire.to_vec()
+        };
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), small);
+    }
+
+    let (status, reply, _) = send(
+        ingress(app.clone()),
+        "GET",
+        summary,
+        vec![],
+        &[("if-none-match", summary_tag)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert_eq!(reply["etag"], summary_tag);
+    assert_eq!(reply["vary"], "Accept-Encoding");
+
+    let pin = format!("/api/logs/{record}/pin");
+    assert_eq!(
+        call(&app, "POST", &pin, json!({"pinned":true})).await.0,
+        StatusCode::OK
+    );
+    for (path, tag) in [(full, full_tag), (summary, summary_tag)] {
+        let (status, _, data) = send(
+            ingress(app.clone()),
+            "GET",
+            path,
+            vec![],
+            &[("if-none-match", tag)],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(data["logs"][0]["pinned"], true);
+    }
+    let tags = format!("/api/logs/{record}/tags");
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &tags,
+            json!({"action":"add","tags":[{"name":"야간","color":"mint"}]})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&app, "GET", summary, Value::Null).await.1["logs"][0]["tags"][0]["name"],
+        "야간"
+    );
+    let _ = recording(&app, "second", json!({})).await;
+    assert_eq!(
+        call(&app, "GET", full, Value::Null).await.1["logs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        call(&app, "DELETE", &format!("/api/logs/{record}"), Value::Null)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&app, "GET", summary, Value::Null).await.1["logs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}

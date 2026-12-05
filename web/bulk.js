@@ -31,7 +31,7 @@
    }
    const count=group.logs.filter(log=>selected.has(log.id)).length;
    if(group.selection){group.selection.input.checked=count===group.logs.length&&count>0;group.selection.input.indeterminate=count>0&&count<group.logs.length;group.selection.input.disabled=running;setText(group.selectionCount,`${count} / ${group.logs.length}개 구간`)}
-   group.element.classList.toggle('has-selection',active&&count>0);
+   group.element?.classList.toggle('has-selection',active&&count>0);
   }
   setText($('bulkCount'),`${picked.length}개 구간 선택${pinned?` · 고정 ${pinned}`:''}${hidden?` · 필터로 숨김 ${hidden}개`:''}`);
   $('bulkTags').disabled=download.disabled=$('bulkExport').disabled=running||!picked.length;
@@ -41,8 +41,8 @@
   includePinned.disabled=running;includePinned.closest('.bulk-pin-option').classList.toggle('needs-pinned',blocked);
   setText($('bulkPinHint'),includePinned.checked?'선택한 고정 로그도 제거·완전 삭제에 포함됩니다.':blocked?`선택한 ${picked.length}개가 모두 고정 로그입니다. 제거·완전 삭제하려면 켜세요.`:'고정된 로그는 제거·완전 삭제에서 보호합니다.');
   close.disabled=$('bulkMore').disabled=running;
-  for(const group of logGroups.values())group.element.querySelector('.log-route-chevron').disabled=running;
-  $('bulkOpen').disabled=running;$('bulkOpen').setAttribute('aria-pressed',String(active));$('bulkOpen').textContent=active?'선택 중':'선택';
+  for(const group of logGroups.values())if(group.element)group.element.querySelector('.log-route-chevron').disabled=running;
+  $('bulkOpen').disabled=running||listPartial;$('bulkOpen').setAttribute('aria-pressed',String(active));$('bulkOpen').textContent=active?'선택 중':'선택';
   const message=resultMessage||(active&&!current.length?'저장된 로그가 없습니다.':'');setText($('bulkStatus'),message);$('bulkFeedback').hidden=!message;
   bar.setAttribute('aria-busy',String(running));panel.classList.toggle('selection-running',running);
   if(download.disabled)closeDownloads();
@@ -97,7 +97,7 @@
  function closeDownloads(){downloadMenu.hidden=true;download.setAttribute('aria-expanded','false')}
  function openDownloads(){
   const logs=chosen().map(row=>row.log);if(!logs.length||running)return;
-  if(logs.length<=150&&logs.every(log=>log.download_options)){closeDownloads();openRecordingDownload(logs,'','all');return}
+  if(logs.length<=150&&(listIsSummary||logs.every(log=>log.download_options))){closeDownloads();void downloadLogs(logs,'','all');return}
   const ids=logs.map(log=>log.id).join(','),size=parts=>logs.reduce((sum,log)=>sum+(parts.includes('rlog')?log.log_bytes||0:0)+(log.video_downloads||[]).filter(v=>parts.includes(v.source)).reduce((a,v)=>a+v.bytes,0),0);
   const title=document.createElement('p');title.textContent=`선택한 ${logs.length}개 구간 · ZIP 하나`;let previous=-1;const items=[];
   for(const [parts,label,detail] of DOWNLOAD_CHOICES){

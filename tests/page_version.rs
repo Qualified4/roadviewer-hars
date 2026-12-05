@@ -33,7 +33,7 @@ async fn get(app: &App, uri: &str) -> (StatusCode, String, Vec<u8>) {
         .unwrap();
     (status, cache, body.to_vec())
 }
-/// App asset versions. The Pretendard preload uses its own release number.
+/// App asset versions, excluding independently versioned fonts.
 fn asset_versions(html: &str) -> Vec<&str> {
     html.match_indices("?v=")
         .filter(|(at, _)| !html[..*at].ends_with(FONT))
@@ -97,10 +97,7 @@ async fn pages_name_the_hars_version_only() {
                 "{uri}: the version label uses the product name"
             );
         } else {
-            assert!(
-                html.contains(&format!("{assets}{FONT}?v=1.3.9\"")),
-                "{uri}: the font preload keeps the font release"
-            );
+            assert!(!html.contains(FONT), "{uri}: the font loads through CSS");
         }
     }
 }
@@ -134,5 +131,38 @@ async fn assets_are_served_unmodified_and_versioned_ones_are_cached() {
     assert!(
         script.contains(&maps),
         "the replay module carries maps.js byte-for-byte"
+    );
+}
+
+#[tokio::test]
+async fn library_fragment_and_lazy_tab_modules_are_versioned() {
+    let root = tempfile::tempdir().unwrap();
+    let app = App::open(root.path().to_path_buf(), web(), false, 512)
+        .await
+        .unwrap();
+    let (_, cache, library) = get(&app, &format!("/?fragment=1&v={HARS}")).await;
+    assert_eq!(cache, "public, max-age=31536000, immutable");
+    assert!(
+        String::from_utf8(library)
+            .unwrap()
+            .contains("log-placeholder")
+    );
+    assert_eq!(get(&app, "/?fragment=1&v=old").await.1, "no-store");
+
+    let (_, _, bundle) = get(&app, &format!("/assets/page-library.js?v={HARS}")).await;
+    let bundle = String::from_utf8(bundle).unwrap();
+    for name in ["maps", "storage-devices", "diagnostics"] {
+        let original = std::fs::read_to_string(web().join(format!("{name}.js"))).unwrap();
+        assert!(!bundle.contains(&original));
+        let (status, cache, module) = get(&app, &format!("/assets/tab-{name}.js?v={HARS}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(cache, "public, max-age=31536000, immutable");
+        assert!(String::from_utf8(module).unwrap().contains(&original));
+    }
+    let (_, _, navigation) = get(&app, &format!("/assets/navigation.js?v={HARS}")).await;
+    assert!(
+        String::from_utf8(navigation)
+            .unwrap()
+            .contains(&format!("from './page-scope.js?v={HARS}'"))
     );
 }

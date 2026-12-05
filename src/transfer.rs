@@ -993,7 +993,11 @@ async fn register_in(
                 Fail::from(ApiError(StatusCode::INTERNAL_SERVER_ERROR, "storage_error"))
             })??;
     }
-    app.store.records.write().await.insert(id.to_owned(), meta);
+    {
+        let mut records = app.store.records.write().await;
+        records.insert(id.to_owned(), meta);
+        app.store.invalidate_list();
+    }
     crate::track::invalidate_recording(&app.store.root.join(id));
     if record["pinned"] == true {
         let mut settings = storage::load_settings(&app.store.root).await?;
@@ -1001,6 +1005,7 @@ async fn register_in(
         pins.insert(id.to_owned());
         settings["pinned_logs"] = json!(pins);
         storage::save_settings(&app.store.root, &settings).await?;
+        app.store.invalidate_list();
     }
     Ok((
         StatusCode::CREATED,

@@ -80,7 +80,7 @@ const {settleLayout}=require('./browser-helpers.cjs');
   await page.locator('#bulkClose').click();
 
   // 5. A long list: the background fills the cards that start within the first 120 rows; a card further down gets its
-  // rows when it opens. The 3-second poll of an unchanged list (304) leaves the page as it is; a refresh goes through it.
+  // rows when it opens. The 3-second poll of an unchanged list (304) leaves the page as it is, including on an explicit refresh.
   drives.push('dddddddddd','eeeeeeeeee');tagged=true;
   for(const d of [3,4])logs.push(...Array.from({length:40},(_,i)=>({id:`${d}-${i}`,name:`0000039${d}--${drives[d]}--${39-i}`,status:'ready',bytes:10,prepared_bytes:20,uploaded:1700000000-d*3600+i,video:true,tags:[]})));
   await page.goto('https://rv.test/');await page.waitForFunction(()=>document.querySelectorAll('.log-route').length===5);
@@ -93,7 +93,7 @@ const {settleLayout}=require('./browser-helpers.cjs');
   const count=page.locator(card(0)+' .log-route-count');
   await count.evaluate(element=>{element.textContent='표시'});
   await page.evaluate(()=>refresh({poll:true}));assert.equal(unchanged,1);assert.equal(await count.textContent(),'표시','a poll of an unchanged list does not go through the list again');
-  await page.evaluate(()=>refresh());assert.equal(unchanged,2);assert.equal(await count.textContent(),'40개 구간','a refresh does');
+  await page.evaluate(()=>refresh());assert.equal(unchanged,2);assert.equal(await count.textContent(),'표시','a refresh also skips an unchanged list');
 
   // 6. Long-drive (60 segments with multi-tags & thumbnails) fold/unfold regression on 390px mobile:
   // - chunked mount starts with <= 16 rows and streams all 60 in ascending order

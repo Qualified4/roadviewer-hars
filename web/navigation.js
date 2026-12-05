@@ -1,7 +1,5 @@
+import {pageScope,reloadHostPage,handleSessionExpired,SESSION_RELOADING_MESSAGE,SESSION_EXPIRED_MESSAGE} from './page-scope.js?v=__VERSION__';
 const host=document.getElementById('pageHost'),notice=document.getElementById('navigationStatus'),assets=new URL('./',import.meta.url),version=new URL(import.meta.url).search;
-// With this file's version, like the page modules: imported by its bare name it came from the browser's cache for hours
-// after an update, an older page scope under newer page scripts.
-const {pageScope,reloadHostPage,handleSessionExpired,SESSION_RELOADING_MESSAGE,SESSION_EXPIRED_MESSAGE}=await import(new URL('page-scope.js'+version,assets));
 const base=new URL('../',assets),libraryStyle=document.getElementById('libraryStyle');
 let current=null,libraryPage=null,revision=0,pending=null,entry=null,restoring=null,traversing=false;
 // Both fragments are static. Keep the parsed templates and resolve their links against each destination on mount.
@@ -9,7 +7,8 @@ const shells=new Map();
 let libraryRequest;
 async function loadShell(url,kind,signal){
  const request=new URL(url);request.searchParams.set('fragment','1');
- const response=await fetch(request,{signal,cache:'no-store'});
+ if(kind==='library')request.searchParams.set('v',new URLSearchParams(version).get('v')||'');
+ const response=await fetch(request,{signal,cache:kind==='library'?'default':'no-store'});
  if(response.status===401){
   const state=handleSessionExpired(notice);
   const error=Error(state==='reloading'?SESSION_RELOADING_MESSAGE:SESSION_EXPIRED_MESSAGE);
@@ -62,6 +61,7 @@ async function prepare(url,kind,signal,ticket,previous){
  for(const element of root.querySelectorAll('[href],[src]'))for(const attr of ['href','src'])if(element.hasAttribute(attr))element.setAttribute(attr,new URL(element.getAttribute(attr),url).href);
  root.hidden=true;host.append(root);
  const scope=pageScope(root,url,navigate,writeHistory);
+ Object.assign(scope.env,{assetsBase:assets.href,assetVersion:version});
  try{
   const api=module.mount(scope.env);
   if(previous){let timer;try{await Promise.race([api.ready,new Promise(resolve=>timer=setTimeout(resolve,400))])}finally{clearTimeout(timer)}}
@@ -115,7 +115,7 @@ async function navigate(to,{replace=false,pop=false}={}){
   document.getElementById('pageBase').href=url.href;
   if(host.firstElementChild!==page.root)host.prepend(page.root);
   libraryStyle.disabled=kind!=='library';document.documentElement.dataset.page=kind;
-  current=page;page.url=url;page.root.hidden=false;
+  current=page;page.url=url;page.root.hidden=false;document.getElementById('rvStartup')?.remove();
   document.title=page.title;notice.textContent='';
   const scroll=(pop?history.state?.rvScroll:null)??page.scroll??0;
   if(retained)page.scope.resume();

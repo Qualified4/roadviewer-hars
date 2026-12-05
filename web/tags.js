@@ -9,8 +9,8 @@ function updateTagCatalog(logs){
 }
 // limit: that many chips, the rest as "+N". limit 'fit' (the library's cards and rows): every chip that fits in the one
 // line the group has, and "+N" only for those that do not (fitTagGroup, again whenever the line's width changes).
-function recordingTagBadges(tags=[],limit=4){
- const fit=limit==='fit';if(fit)limit=tags.length;
+function recordingTagBadges(tags=[],limit=4,fitLimit=Infinity){
+ const fit=limit==='fit';if(fit)limit=Math.min(tags.length,fitLimit);
  const group=document.createElement('span');group.className='recording-tags';group.hidden=!tags.length;
  for(const tag of tags.slice(0,limit)){
   const badge=document.createElement('span');badge.className='recording-tag';badge.dataset.color=Object.hasOwn(TAG_PALETTE,tag.color)?tag.color:'mint';badge.textContent=tag.name;badge.title=tag.name;group.append(badge);
@@ -20,7 +20,7 @@ function recordingTagBadges(tags=[],limit=4){
   more.setAttribute('aria-label',`태그 ${tags.length}개 모두 보기`);more.setAttribute('aria-haspopup','dialog');more.setAttribute('aria-expanded','false');
   // Inside a card header or a row: the press shows the tags and does nothing else (no fold, no playback).
   more.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();toggleTagPopover(more,tags)});group.append(more);
-  if(fit){more.hidden=true;group.classList.add('is-fit');tagFit.observe(group)}
+  if(fit){more.hidden=limit===tags.length;group.recordingTags=tags;group.classList.add('is-fit');tagFit.observe(group)}
  }
  return group;
 }
@@ -46,7 +46,7 @@ function fitTagGroups(groups){
  // Phase 2 (Write): reveal every chip and enter measuring mode for all groups before any layout read.
  for(const {group,chips,more} of items){
   for(const chip of chips)chip.hidden=false;
-  more.hidden=false;more.textContent='+'+chips.length;group.classList.add('is-measuring');
+  more.hidden=false;more.textContent='+'+group.recordingTags.length;group.classList.add('is-measuring');
  }
  // Phase 3 (Read): measure all chip widths and +N width in one shared layout pass.
  for(const item of items){
@@ -59,8 +59,8 @@ function fitTagGroups(groups){
  for(const {group,chips,more,room,key,gap,widths,spare} of items){
   group.classList.remove('is-measuring');
   let shown=chips.length,used=widths.reduce((sum,width)=>sum+width,0)+gap*(chips.length-1);
-  if(used>room+.01){used=spare;shown=0;while(shown<chips.length&&used+widths[shown]+(shown?gap:0)<=room+.01){used+=widths[shown]+(shown?gap:0);shown++}shown=Math.max(1,shown)}
-  chips.forEach((chip,i)=>{chip.hidden=i>=shown});more.hidden=shown===chips.length;more.textContent='+'+(chips.length-shown);more.title=chips.slice(shown).map(chip=>chip.textContent).join(', ');
+  if(chips.length<group.recordingTags.length||used>room+.01){used=spare;shown=0;while(shown<chips.length&&used+widths[shown]+(shown?gap:0)<=room+.01){used+=widths[shown]+(shown?gap:0);shown++}shown=Math.max(1,shown)}
+  chips.forEach((chip,i)=>{chip.hidden=i>=shown});more.hidden=shown===group.recordingTags.length;more.textContent='+'+(group.recordingTags.length-shown);more.title=group.recordingTags.slice(shown).map(tag=>tag.name).join(', ');
   group.dataset.fit=key;
  }
 }

@@ -165,8 +165,17 @@ static ORDER: LazyLock<regex::Regex> = LazyLock::new(|| {
 });
 impl RecordingOrder {
     pub fn of(meta: &Value) -> Self {
-        let id = meta["id"].as_str().unwrap_or("").to_owned();
-        if let Some(c) = ORDER.captures(meta["name"].as_str().unwrap_or("")) {
+        Self::from_fields(&meta["id"], &meta["name"], &meta["uploaded"])
+    }
+
+    pub fn from_row(row: &serde_json::Map<String, Value>) -> Self {
+        let field = |key| row.get(key).unwrap_or(&Value::Null);
+        Self::from_fields(field("id"), field("name"), field("uploaded"))
+    }
+
+    fn from_fields(id: &Value, name: &Value, uploaded: &Value) -> Self {
+        let id = id.as_str().unwrap_or("").to_owned();
+        if let Some(c) = ORDER.captures(name.as_str().unwrap_or("")) {
             return Self::Numbered {
                 dongle: Digits::new(&c[1]).0,
                 route: c[2].to_lowercase(),
@@ -175,7 +184,7 @@ impl RecordingOrder {
             };
         }
         Self::Custom {
-            uploaded: number(&meta["uploaded"]).unwrap_or(0.),
+            uploaded: number(uploaded).unwrap_or(0.),
             id,
         }
     }
