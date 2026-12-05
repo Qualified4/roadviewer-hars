@@ -793,7 +793,7 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
     const car=page.locator('#routeMapView .map-car-body');await car.waitFor();
     const first=stopped[0],next=stopped[3],expected=(Math.atan2((next[2]-first[2])*Math.cos(first[1]*Math.PI/180),next[1]-first[1])*180/Math.PI+360)%360;
     const angle=await car.evaluate(e=>Number(e.style.transform.match(/rotate\(([-.\d]+)deg\)/)?.[1]));
-    assert(Math.abs(angle-expected)<.02,'the stopped start faces its first movement before playing');
+    assert(Math.abs(((angle-expected)%360+540)%360-180)<.02,'the stopped start faces its first movement before playing '+JSON.stringify({angle,expected}));
     assert.notEqual(await page.locator('#play').getAttribute('data-playing'),'true','direction is set before playback');
     await page.unroute(trackUrl,stoppedTrack);
    }

@@ -1263,8 +1263,9 @@
     if(bearing!==null&&speed>=2)return bearing;
    }
    for(let i=index+1;i<points.length;i++){
-    const {bearing,speed}=pathMotion(points[i][0],points);
-    if(bearing!==null&&speed>=4)return bearing;
+    const a=points[i-1],b=points[i];
+    if(b[0]-a[0]>MAX_FIX_GAP||fixDistance(a.slice(1,3),b.slice(1,3))<.4)continue;
+    if(pathMotion(b[0],points).speed>=4)return legBearing(a,b);
    }
    return 0;
   }
