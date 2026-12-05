@@ -155,7 +155,8 @@ function renderRecordedTime(){
 v.addEventListener('timeupdate',renderRecordedTime);
 let playedWidth='';
 function setTime(time,seekVideo=true,lazy=false){
- if(!data)return;t=Math.max(0,Math.min(time,data.duration));idx=nearest(t);
+ if(!data)return;const previous=t;t=Math.max(0,Math.min(time,data.duration));idx=nearest(t);
+ if(seekVideo&&t!==previous)window.dispatchEvent(new Event('rv:replayseek'));
  const seek=$('seek'),width=`${data.duration>0?(t/data.duration*100).toFixed(3):0}%`;
  if(Math.abs(seek.valueAsNumber-t)>=5e-4)seek.value=t;if(width!==playedWidth){playedWidth=width;$('seekPlayed').style.width=width}
  renderTime(lazy);if(t>=data.duration&&seekPointer===null&&playing)pause();syncVideo(seekVideo);renderRecordedTime();render(lazy);window.renderBookmarks?.();

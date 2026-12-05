@@ -218,7 +218,7 @@
    map.rvGlLayer=layer;layer.once('add',()=>{
     map.rvGl=layer.getMaplibreMap();
     map.rvGl.on('styledata',()=>map.rvShowLabels?.());
-    watchMapContext(map.rvGl,()=>{map.invalidateSize({animate:false});if(!map.rvGl.getStyle())map.rvStyleApplied=null;map.rvSetStyle?.()});
+    watchMapContext(map.rvGl,()=>{map.rvGl.resize();map.invalidateSize({animate:false});if(!map.rvGl.getStyle())map.rvStyleApplied=null;map.rvSetStyle?.()});
     map.rvSetStyle?.();map.rvOnGlReady?.(map.rvGl);
    });
    layer.addTo(map);
@@ -234,7 +234,7 @@
   gl.on('webglcontextlost',event=>{event.originalEvent?.preventDefault();gl.rvContextLost=true});
   // MapLibre rebuilds its renderer and style on restore. Repaint the page's overlays
   // and retry a basemap request if the context was lost before its first paint.
-  gl.on('webglcontextrestored',()=>{gl.rvContextLost=false;gl.resize();restore()});
+  gl.on('webglcontextrestored',()=>{gl.rvContextLost=false;restore()});
  }
  function watchLeaflet(map,container){
   map.rvObserver=new globalThis.ResizeObserver(()=>{if(container.isConnected&&!document.body.hidden&&container.offsetWidth)map.invalidateSize({animate:false})});
@@ -1123,7 +1123,7 @@
     big.layerGroup.addLayer(big.bookmarks);
     drawRouteBookmarks();
    }
-   if(small)drawMiniRoute();
+   if(small){small.lastTime=undefined;small.heading=null;drawMiniRoute()}
    lastKey='';
    // The 지도 tab appears once this segment has a track; a saved 지도 tab (telemetry.js fell back to 주행 상황) returns.
    mapTab.hidden=false;let saved=null;try{saved=localStorage.getItem('roadviewer-analysis-tab')}catch{}
@@ -1200,15 +1200,57 @@
    const [from,to]=next<points.length?[p,points[next]]:previous>=0?[points[previous],p]:[p,p];
    return legBearing(from,to);
   }
-  function position(time,points=route[current].points){
-   let i=0;
-   while(i<points.length-1&&points[i+1][0]<=time)i++;
+  function trackSample(time,points,skipHeld=false){
+   let low=0,high=points.length-1;
+   while(low<high){const mid=Math.ceil((low+high)/2);if(points[mid][0]<=time)low=mid;else high=mid-1}
+   const i=low;
    let from=i,to=Math.min(i+1,points.length-1);
-   if(held(points,to))to++;else if(held(points,from))from--;
+   if(skipHeld){if(held(points,to))to++;else if(held(points,from))from--}
    const a=points[from],b=points[to],span=b[0]-a[0],k=span>0?Math.max(0,Math.min(1,(time-a[0])/span)):0;
-   const lat=a[1]+(b[1]-a[1])*k,lon=a[2]+(b[2]-a[2])*k,ha=heading(points,from),hb=heading(points,to);
+   const dLon=b[2]-a[2];
+   const lat=a[1]+(b[1]-a[1])*k,lon=a[2]+(Math.abs(dLon)>180?shortArc(a[2],b[2]):dLon)*k;
+   return {latlng:[lat,lon],index:i,k,from,to,a,b,span};
+  }
+  function position(time,points=route[current].points){
+   const {latlng,index,k,from,to,a,b}=trackSample(time,points,true);
+   const ha=heading(points,from),hb=heading(points,to);
    const bearing=ha!==null&&hb!==null?ha+shortArc(ha,hb)*k:ha??hb??0;
-   return {latlng:[lat,lon],bearing:(bearing%360+360)%360,speed:(a[3]??0)+((b[3]??0)-(a[3]??0))*k,index:i,k,from,to};
+   return {latlng,bearing:(bearing%360+360)%360,speed:lerp(a[3]??0,b[3]??0,k),index,k,from,to};
+  }
+  // The stored track is roughly 1 Hz. Avoid treating a long gap between fixes as a measured turn.
+  const MAX_FIX_GAP=2.5, TANGENT_WINDOW=.5, HEADING_LOOKAHEAD=.10;
+  function miniMotion(time,points){
+   const sample=trackSample(time,points);
+   const {a,b,k,span,index}=sample;
+   const start=points[0][0],end=points.at(-1)[0];
+   const fromTime=Math.max(start,Math.min(end,time)-TANGENT_WINDOW);
+   const toTime=Math.min(end,Math.max(start,time)+TANGENT_WINDOW);
+   const before=trackSample(fromTime,points),after=trackSample(toTime,points);
+   const left=before.latlng,right=after.latlng;
+   let gap=after.k>0&&after.span>MAX_FIX_GAP;
+   for(let i=before.index;i<after.index&&!gap;i++)gap=points[i+1][0]-points[i][0]>MAX_FIX_GAP;
+   const repeated=span>0&&same(a,b);
+   const tangent=gap||repeated?null:legBearing([fromTime,...left],[toTime,...right]);
+   const inferred=tangent===null?0:Math.hypot((right[0]-left[0]),shortArc(left[1],right[1])*Math.cos(left[0]*Math.PI/180))*111195/(toTime-fromTime);
+   const speed=lerp(Number.isFinite(a[3])?a[3]:inferred,Number.isFinite(b[3])?b[3]:inferred,k)*3.6;
+   let bearing=null;
+   if(!gap&&!repeated){
+    if(Number.isFinite(a[4])&&(k===0||Number.isFinite(b[4])))bearing=k===0?a[4]:a[4]+shortArc(a[4],b[4])*k;
+    else bearing=tangent;
+   }
+   return {bearing,speed,index};
+  }
+  function headingAtRest(points,index){
+   // A seek into a stop or a GPS gap uses the last usable direction at that location in the replay.
+   for(let i=index;i>=0;i--){
+    const {bearing,speed}=miniMotion(points[i][0],points);
+    if(bearing!==null&&speed>=2)return bearing;
+   }
+   for(let i=index+1;i<points.length;i++){
+    const {bearing,speed}=miniMotion(points[i][0],points);
+    if(bearing!==null&&speed>=4)return bearing;
+   }
+   return 0;
   }
   const carIcon=(L,bearing)=>L.divIcon({className:'map-car',html:`<span class="map-car-body" data-car-icon="${mapCar}" data-car-color="${mapCarColor}" style="${carColorStyle()}transform:rotate(${bearing.toFixed(2)}deg)">${carArt(mapCar)}</span>`,iconSize:[44,44],iconAnchor:[22,22]});
   // The drive's lines: this log's segment solid, the drive's other segments faded. Only the large map seeks on a tap
@@ -1387,21 +1429,21 @@
    if(body){const p=map.project(now,map.getZoom()),transform=`translate(${(p.x-Math.round(p.x)).toFixed(3)}px,${(p.y-Math.round(p.y)).toFixed(3)}px) rotate(${pos.bearing.toFixed(2)}deg)`;if(lines.transform!==transform){lines.transform=transform;body.style.transform=transform}}
    if(!target.zooming&&following)followCar(target,now,.5);
   }
-  function update(force=false,dt=0,now=performance.now()){
+  function update(force=false,now=performance.now()){
    if(!route||current<0||typeof t==='undefined')return;
    const pos=position(t),key=pos.index+':'+pos.k.toFixed(4),moved=force||key!==lastKey;lastKey=key;
    if(big&&mode==='map'&&moved)draw(big,pos,force);
-   if(small&&!mini.hidden&&!small.map.rvContextLost&&(moved||small.smoothing||cameraTween)){
-    const snap=force||small.lastTime===undefined||Math.abs(t-small.lastTime)>.5;
-    small.lastTime=t;followMini(pos,dt,snap,now);
+   if(!small||mini.hidden||small.map.rvContextLost)return;
+   const dtReplay=t-small.lastTime;
+   const snap=!Number.isFinite(dtReplay)||dtReplay<0||dtReplay>.5;
+   if(snap||dtReplay||small.dirty||cameraTween){
+    small.lastTime=t;followMini(pos,snap?0:dtReplay,snap,now);
    }
   }
-  // Use wall-clock time so the camera responds the same way at different refresh rates.
-  let lastFrame=null;
+  window.addEventListener('rv:replayseek',()=>{if(small){small.lastTime=undefined;small.heading=null}});
   const loop=now=>{
-   const dt=lastFrame===null?0:Math.min((now-lastFrame)/1000,.1);lastFrame=now;
    if(route&&current>=0&&hasVideo()!==miniVideo)syncMini();
-   if((big&&mode==='map')||(small&&!mini.hidden))update(false,dt,now);
+   if((big&&mode==='map')||(small&&!mini.hidden))update(false,now);
    requestAnimationFrame(loop);
   };
   requestAnimationFrame(loop);
@@ -1486,7 +1528,7 @@
    circle('rv-bookmarks',AMBER,6,BASE,2),
    circle('rv-snap','rgba(61,203,146,.25)',9,MINT,2),
    {id:'rv-car',type:'symbol',source:'rv-car',layout:{
-    'icon-image':'rv-vehicle','icon-rotation-alignment':'viewport','icon-pitch-alignment':'viewport',
+    'icon-image':'rv-vehicle','icon-anchor':'center','icon-rotation-alignment':'viewport','icon-pitch-alignment':'viewport',
     'icon-rotate':['get','bearing'],'icon-allow-overlap':true,'icon-ignore-placement':true,
    }},
   ];
@@ -1531,7 +1573,7 @@
   }
   const miniData=(name,features)=>small?.map.getSource('rv-'+name)?.setData(collection(features));
   let routeGeometry=[],bridgeGeometry=[],bounds=null,screenRoute=null;
-  let selection=null,miniVideo=null,large=false,pinned=false,miniFollowing=true,resizing=false,resizeRevision=0,returnTimer=0;
+  let selection=null,miniVideo=null,large=false,pinned=false,miniFollowing=true,returnTimer=0;
   const conversions=new Map();
   let conversionTimer=0;
 
@@ -1595,18 +1637,18 @@
 
   function drawMiniCar(){
    const map=small?.map;if(!map?.getLayer('rv-car'))return;
-   const art=document.createElement('canvas');art.width=64;art.height=64;
+   const art=document.createElement('canvas');art.width=96;art.height=96;
    const ctx=art.getContext('2d');ctx.scale(2,2);
    const color=carColorHex()||'#F2F4F6';
    const rect=(x,y,w,h,r)=>ctx.roundRect?ctx.roundRect(x,y,w,h,r):ctx.rect(x,y,w,h);
    const arrow=mapCar==='arrow';
    ctx.fillStyle=color;ctx.strokeStyle=BASE;ctx.lineWidth=1.5;ctx.lineJoin='round';
    ctx.beginPath();
-   if(arrow){ctx.moveTo(16,4);ctx.lineTo(26,26);ctx.lineTo(16,20);ctx.lineTo(6,26);ctx.closePath()}
-   else rect(8.5,2.5,15,27,4);
+   if(arrow){ctx.moveTo(24,12);ctx.lineTo(34,34);ctx.lineTo(24,28);ctx.lineTo(14,34);ctx.closePath()}
+   else rect(16.5,4,15,27,4); // Rear axle at y=24, 20 px from the front.
    ctx.fill();ctx.stroke();
-   if(!arrow){ctx.beginPath();ctx.fillStyle='#324157';rect(11,6,10,4,1);ctx.fill()}
-   const image=ctx.getImageData(0,0,64,64);
+   if(!arrow){ctx.beginPath();ctx.fillStyle='#324157';rect(19,7.5,10,4,1);ctx.fill()}
+   const image=ctx.getImageData(0,0,art.width,art.height);
    if(map.hasImage('rv-vehicle'))map.updateImage('rv-vehicle',image);
    else map.addImage('rv-vehicle',image,{pixelRatio:2});
   }
@@ -1614,25 +1656,25 @@
   const shortArc=(from,to)=>((to-from)%360+540)%360-180;
   const zoomAt=speed=>Math.max(14.6,Math.min(17.1,17.35-speed*.022));
   const hasVideo=()=>typeof data!=='undefined'&&!!data?.video;
-  function cameraAt(pos,viewport=small.map.getContainer()){
-   const {bearing,zoom}=small;
-   const {clientWidth,clientHeight}=viewport;
-   // Keep the vehicle marker below the HUD and inside the darker part of the corner fade.
-   const padding={top:Math.min(clientHeight*.22,hud.offsetTop+hud.offsetHeight+12),bottom:0,left:clientWidth*.4,right:0};
-   return {center:lngLat(pos),pitch:56,bearing,zoom,padding};
+  const flatPadding={top:0,bottom:0,left:0,right:0};
+  const paddingEdges=['top','bottom','left','right'];
+  function smallPadding(width,height){
+   // Keep the vehicle below the HUD and in the darker part of the corner fade.
+   return {top:Math.min(height*.22,hud.offsetTop+hud.offsetHeight+12),bottom:0,left:width*.4,right:0};
   }
-  function collapsedCamera(pos){
-   // Resolve the saved size in the current stage without changing the on-screen transition.
-   const viewport=mini.cloneNode(false);
-   viewport.removeAttribute('id');viewport.classList.remove('is-large');
-   viewport.style.visibility='hidden';
-   stage.append(viewport);
-   const camera=cameraAt(pos,viewport);
-   viewport.remove();
-   return camera;
+  function miniSize(){
+   if(large)return [stage.clientWidth,stage.clientHeight];
+   // Read the responsive collapsed layout while the visible element has animated dimensions.
+   const probe=mini.cloneNode(false);
+   probe.removeAttribute('id');probe.classList.remove('is-large');
+   probe.style.width='';probe.style.height='';probe.style.visibility='hidden';
+   stage.append(probe);
+   const size=[probe.clientWidth,probe.clientHeight];
+   probe.remove();
+   return size;
   }
   const MINI_TRANSITION_MS=280;
-  // Exact Material 2 standard easing cubic-bezier(0.4, 0, 0.2, 1) to match CSS .video-map transitions.
+  // Exact Material 2 standard easing cubic-bezier(0.4, 0, 0.2, 1) used for the replay map.
   function easeStandard(x){
    if(x<=0)return 0;if(x>=1)return 1;
    let t=x;
@@ -1646,52 +1688,98 @@
    return 3*mt*t*t+t*t*t;
   }
   const lerp=(a,b,k)=>a+(b-a)*k;
-  let cameraTween=null;
-  function stepMiniTween(pos,now=performance.now()){
-   const tween=cameraTween;if(!tween)return;
-   if(tween.start===null)tween.start=now;
-   const raw=Math.min(1,(now-tween.start)/tween.duration);
-   const k=easeStandard(raw);
-   const {from,toLarge,targetPadding}=tween;
-   const toCenter=lngLat(pos);
-   const pitch=lerp(from.pitch,toLarge?0:56,k);
-   const bearing=from.bearing+shortArc(from.bearing,toLarge?0:small.bearing)*k;
-   const zoom=lerp(from.zoom,toLarge?FOLLOW_ZOOM:small.zoom,k);
-   const padding={
-    top:lerp(from.padding.top,targetPadding.top,k),
-    bottom:lerp(from.padding.bottom,targetPadding.bottom,k),
-    left:lerp(from.padding.left,targetPadding.left,k),
-    right:lerp(from.padding.right,targetPadding.right,k),
-   };
-   const center=[lerp(from.center.lng,toCenter[0],k),lerp(from.center.lat,toCenter[1],k)];
-   small.map.jumpTo({center,pitch,bearing,zoom,padding});
-   miniData('car',[feature('Point',toCenter,{bearing:pos.bearing-bearing})]);
-   maskBlend=lerp(from.mask,toLarge?1:0,k);
-   updateMiniMask();
-   if(raw>=1){
+  let cameraTween=null,layoutDirty=true;
+  function miniView(){
+   const {map}=small,box=map.getContainer(),padding=map.getPadding();
+   // Padding shifts the camera anchor by half the inset. Store it as a share of the canvas.
+   const normalized=Object.fromEntries(paddingEdges.map(edge=>[edge,padding[edge]/
+    Math.max(1,edge==='top'||edge==='bottom'?box.clientHeight:box.clientWidth)]));
+   return {width:mini.clientWidth,height:mini.clientHeight,center:map.getCenter(),pitch:map.getPitch(),
+    bearing:map.getBearing(),zoom:map.getZoom(),normalized,mask:maskBlend};
+  }
+  function stepMiniTween(pos,now){
+   const tween=cameraTween;
+   if(layoutDirty||!tween.size){
+    measureSmall();layoutDirty=false;
+    const size=miniSize();
+    if(tween.size&&size.some((value,i)=>value!==tween.size[i])){
+     tween.from=miniView();tween.start=now;
+    }
+    tween.size=size;
+   }
+   tween.start??=now;
+   const raw=tween.duration?Math.min(1,(now-tween.start)/tween.duration):1,k=easeStandard(raw);
+   const {from,size}=tween;
+   // The final frame measures the same responsive layout as the next tracking frame.
+   mini.style.width=raw===1?'':lerp(from.width,size[0],k)+'px';
+   mini.style.height=raw===1?'':lerp(from.height,size[1],k)+'px';
+   maskBlend=lerp(from.mask,Number(large),k);
+   if(raw===1)mini.style.removeProperty('--vmap-bleed');
+   else mini.style.setProperty('--vmap-bleed',(maskBlend-1)+'px');
+   resizeMini();
+   const box=small.map.getContainer(),width=box.clientWidth,height=box.clientHeight;
+   const target=large?flatPadding:smallPadding(width,height);
+   const padding=Object.fromEntries(paddingEdges.map(edge=>[edge,lerp(from.normalized[edge]*
+    (edge==='top'||edge==='bottom'?height:width),target[edge],k)]));
+   const [lng,lat]=lngLat(pos);
+   const center=raw===1?[lng,lat]:[from.center.lng+shortArc(from.center.lng,lng)*k,lerp(from.center.lat,lat,k)];
+   const bearing=large?0:small.bearing;
+   small.map.jumpTo({center,padding,pitch:lerp(from.pitch,large?0:56,k),
+    bearing:raw===1?bearing:from.bearing+shortArc(from.bearing,bearing)*k,zoom:lerp(from.zoom,large?FOLLOW_ZOOM:small.zoom,k)});
+   if(raw===1){
     cameraTween=null;
-    maskBlend=large?1:0;
-    updateMiniMask();
-    tween.onDone?.();
+    if(large)setExpandedInput(true);
+    watchConversion();
    }
   }
-  function followMini(pos,dt=0,snap=false,now=performance.now()){
-   const {map}=small,speed=pos.speed*3.6,targetZoom=zoomAt(speed);
-   small.bearing??=pos.bearing;small.zoom??=targetZoom;
-   const delta=speed>=3?shortArc(small.bearing,pos.bearing):0,zoomDelta=targetZoom-small.zoom;
-   const rate=Math.max(1,Number(document.getElementById('speed').value)||1);
-   const maxTurn=55*rate*dt;
-   const turn=delta*(1-Math.exp(-dt*rate/.5));
-   small.bearing+=snap||Math.abs(delta)<.05?delta:Math.max(-maxTurn,Math.min(maxTurn,turn));
-   small.zoom+=snap||Math.abs(zoomDelta)<.005?zoomDelta:zoomDelta*(1-Math.exp(-dt*rate/.6));
-   small.smoothing=!snap&&(Math.abs(delta)>=.05||Math.abs(zoomDelta)>=.005);
-   if(cameraTween){stepMiniTween(pos,now);return}
-   if(!resizing&&!large)map.jumpTo(cameraAt(pos));
-   if(!resizing&&large&&miniFollowing&&!map.isMoving()){
-    const center=map.getCenter(),[lng,lat]=lngLat(pos);
-    if(center.lng!==lng||center.lat!==lat)map.jumpTo({center:[lng,lat]});
+  function updateMiniHeading(dt,snap){
+   const points=route[current].points,{bearing,speed,index}=miniMotion(t,points);
+   small.driving=speed>=(snap||!small.driving?4:2);
+   const heading=small.driving?bearing:null;
+   small.heading=heading??small.heading??headingAtRest(points,index);
+   small.bearing??=small.heading;
+   if(snap)small.bearing=small.heading;
+   else if(heading!==null&&dt>0){
+    const ahead=miniMotion(t+HEADING_LOOKAHEAD,points);
+    const lead=ahead.bearing!==null&&ahead.speed>=2?shortArc(heading,ahead.bearing):0;
+    // Use the faster filter when the track turns in the same direction on both sides of this frame.
+    const past=Math.abs(lead)>=1?miniMotion(t-HEADING_LOOKAHEAD,points):null;
+    const recent=past?.bearing!=null&&past.speed>=2?shortArc(past.bearing,heading):0;
+    const turning=lead*recent>0;
+    const tau=turning?.145:.22;
+    small.bearing+=shortArc(small.bearing,heading+(turning?lead:0))*(1-Math.exp(-dt/tau));
    }
-   miniData('car',[feature('Point',lngLat(pos),{bearing:large?pos.bearing-map.getBearing():0})]);
+   const zoom=zoomAt(speed);
+   small.zoom=snap||small.zoom===undefined?zoom:lerp(small.zoom,zoom,1-Math.exp(-dt/.6));
+  }
+  function miniCarAngle(pos){
+   const {map,heading}=small;
+   const angle=shortArc(map.getBearing(),heading);
+   if(!map.getPitch())return angle;
+   const [lon,lat]=lngLat(pos),radians=Math.PI/180,distance=4/111195,direction=heading*radians;
+   const here=map.project([lon,lat]);
+   const ahead=map.project([lon+distance*Math.sin(direction)/Math.max(.01,Math.cos(lat*radians)),
+    lat+distance*Math.cos(direction)]);
+   return Math.atan2(ahead.x-here.x,here.y-ahead.y)/radians;
+  }
+  function followMini(pos,dt=0,snap=false,now=performance.now()){
+   const {map}=small;
+   if(snap||dt)updateMiniHeading(dt,snap);
+   if(cameraTween)stepMiniTween(pos,now);
+   else{
+    if(layoutDirty){measureSmall();layoutDirty=false}
+    resizeMini();
+    const center=lngLat(pos);
+    if(!large){
+     const {clientWidth,clientHeight}=map.getContainer();
+     map.jumpTo({center,pitch:56,bearing:small.bearing,zoom:small.zoom,padding:smallPadding(clientWidth,clientHeight)});
+    }else if(miniFollowing&&!map.isMoving()){
+     const at=map.getCenter();
+     if(at.lng!==center[0]||at.lat!==center[1])map.jumpTo({center});
+    }
+   }
+   miniData('car',[feature('Point',lngLat(pos),{bearing:miniCarAngle(pos)})]);
+   updateMiniMask();small.dirty=false;
   }
   function centreMini(duration){
    small.map.easeTo({center:lngLat(position(t)),pitch:0,bearing:0,zoom:FOLLOW_ZOOM,padding:{top:0,bottom:0,left:0,right:0},duration});
@@ -1723,19 +1811,24 @@
     });
     small={map,handlers:[],abort:new AbortController(),appliedStyle:reused?.styleKey};
     smallRetry.reset();
-    const ready=()=>{drawMiniCar();paintMiniRoute();followMini(position(typeof t==='number'?t:0));if(selection)showPreview(selection)};
+    const ready=()=>{drawMiniCar();paintMiniRoute();small.dirty=true;if(selection)showPreview(selection)};
     if(!reused)watchMapContext(map,()=>map.fire('rv:contextrestored'));
-    bindMap(small,'rv:contextrestored',()=>{lastKey='';if(!map.getStyle())small.appliedStyle=null;miniRetry.reset();applyMiniStyle()});
+    bindMap(small,'rv:contextrestored',()=>{
+     small.dirty=true;
+     if(cameraTween){cameraTween.from=miniView();cameraTween.start=null;cameraTween.size=null}
+     if(!map.getStyle())small.appliedStyle=null;
+     miniRetry.reset();applyMiniStyle();
+    });
     bindMap(small,'style.load',ready);
-    bindMap(small,'move',()=>{screenRoute=null});
+    bindMap(small,'move',()=>{screenRoute=null;small.dirty=true});
     for(const event of ['dragstart','zoomstart','movestart'])bindMap(small,event,e=>{if(large&&e.originalEvent)setMiniFollow(false)});
     map.keyboard.disableRotation();
     const canvas=map.getCanvas();canvas.tabIndex=-1;
-    canvas.addEventListener('wheel',event=>{if(large&&!resizing&&event.deltaY)setMiniFollow(false)},
+    canvas.addEventListener('wheel',event=>{if(large&&!cameraTween&&event.deltaY)setMiniFollow(false)},
      {passive:true,signal:small.abort.signal});
     canvas.addEventListener('keydown',event=>{if(large&&/^(Arrow|[+=_-])/.test(event.key))setMiniFollow(false)},
      {signal:small.abort.signal});
-    resizeMini();drawMiniRoute();ready();applyMiniStyle();
+    drawMiniRoute();ready();applyMiniStyle();
     if(reused?.pinned){setPinned(true);setLarge(true,true)}
    }catch{
     if(!disposed&&!small)smallRetry.schedule()
@@ -1790,31 +1883,32 @@
    const on=!!route&&current>=0&&miniToggle.checked&&miniVideo&&mode!=='map';
    if(!on&&large)setLarge(false,true);
    mini.hidden=!on;stage.classList.toggle('has-video-map',on);
-   if(on&&!document.body.hidden){measureSmall();if(small){resizeMini();lastKey=''}else if(!smallRetry.pending)ensureSmall()}
+   if(on&&!document.body.hidden){
+    layoutDirty=true;
+    if(small)small.dirty=true;else if(!smallRetry.pending)ensureSmall();
+   }
   }
   function resizeMini(){
    if(!small||mini.hidden)return false;
    const box=small.map.getContainer(),width=box.clientWidth,height=box.clientHeight;
    if(!width||!height||(small.width===width&&small.height===height))return false;
-   small.width=width;small.height=height;small.map.resize();lastKey='';
+   small.width=width;small.height=height;small.map.resize();
    return true;
   }
-  const resizeWatch=new ResizeObserver(()=>{
+  const resizeWatch=new ResizeObserver(entries=>{
    if(mini.hidden||document.body.hidden)return;
-   if(!resizing)measureSmall();
-   updateMiniMask();
-   if(resizing)return;
-   if(!small){if(!smallRetry.pending)ensureSmall()}else resizeMini();
+   if(entries.some(({target})=>target!==mini))layoutDirty=true;
+   if(small){
+    if(layoutDirty||!cameraTween)small.dirty=true;
+   }else{
+    measureSmall();
+    if(!smallRetry.pending)ensureSmall();
+   }
   });
   resizeWatch.observe(stage);resizeWatch.observe(mini);resizeWatch.observe(hud);
   addEventListener('pageshow',syncMini);
   miniToggle.addEventListener('change',()=>{smallRetry.reset();syncMini()});
-  addEventListener('fullscreenchange',applyMiniStyle);
-  function holdCanvas(width,height){
-   Object.assign(small.map.getContainer().style,{inset:'auto',left:'50%',top:'50%',width:width+'px',height:height+'px',transform:'translate(-50%,-50%)'});
-   resizeMini();
-  }
-  function releaseCanvas(){small.map.getContainer().removeAttribute('style');resizeMini()}
+  addEventListener('fullscreenchange',()=>{layoutDirty=true;if(small)small.dirty=true;applyMiniStyle()});
   function setExpandedInput(enabled){
    const map=small.map,canvas=map.getCanvas();
    for(const handler of [map.scrollZoom,map.keyboard]){
@@ -1824,47 +1918,23 @@
   }
   function setLarge(next,instant=false){
    if(!small||next===large)return;
-   const map=small.map,box=map.getContainer(),moving=!(instant||reduced()),wasFocused=mini.contains(document.activeElement);
-   clearTimeout(returnTimer);const revision=++resizeRevision;resizing=moving;cancelGesture();
-   const from={pitch:map.getPitch(),bearing:map.getBearing(),zoom:map.getZoom(),padding:map.getPadding(),center:map.getCenter(),mask:maskBlend};
-   cameraTween=null;map.stop();
-   if(moving){
-    holdCanvas(next?stage.clientWidth:box.clientWidth,next?stage.clientHeight:box.clientHeight);
-   }else{mini.classList.add('is-instant');releaseCanvas()}
+   const from=miniView(),wasFocused=mini.contains(document.activeElement);
+   clearTimeout(returnTimer);cancelGesture();small.map.stop();
+   // Freeze the visible geometry before switching controls and responsive CSS targets.
+   mini.style.width=from.width+'px';mini.style.height=from.height+'px';
+   mini.style.setProperty('--vmap-bleed',(from.mask-1)+'px');
    large=next;
    mini.classList.toggle('is-large',large);stage.classList.toggle('video-map-large',large);
    openMap.hidden=large;openMap.setAttribute('aria-expanded',String(large));controls.hidden=!large;
    credit.open=false;
    setExpandedInput(false);setMiniFollow(true);showPreview(null);
-   if(!moving)resizeMini();
-   const pos=position(t);
-   if(moving){
-    // Smoothly interpolate 3D <-> 2D pitch, bearing, zoom, padding, and mask in rAF while tracking the live car.
-    const targetPadding=large?{top:0,bottom:0,left:0,right:0}:collapsedCamera(pos).padding;
-    cameraTween={toLarge:large,start:null,duration:MINI_TRANSITION_MS,from,targetPadding,onDone:null};
-   }else{
-    maskBlend=large?1:0;updateMiniMask();
-    if(large)centreMini(0);else map.jumpTo(cameraAt(pos));
-    miniData('car',[feature('Point',lngLat(pos),{bearing:large?pos.bearing-map.getBearing():0})]);
+   layoutDirty=true;
+   const duration=instant||reduced()?0:MINI_TRANSITION_MS;
+   cameraTween={from,duration,start:null,size:null};
+   if(!duration){
+    const snap=small.lastTime===undefined;
+    small.lastTime=t;followMini(position(t),0,snap);
    }
-   const finish=()=>{
-    resizing=false;measureSmall();releaseCanvas();
-    maskBlend=large?1:0;updateMiniMask();
-    if(large)setExpandedInput(true);
-    lastKey='';watchConversion();
-   };
-   if(moving){
-    // CSS can start a frame late or retarget during a window resize. Release when both CSS and camera tween finish.
-    const afterTransition=()=>{
-     if(disposed||revision!==resizeRevision)return;
-     const transitions=mini.getAnimations().filter(animation=>animation.pending||animation.playState==='running');
-     if(transitions.length)Promise.allSettled(transitions.map(animation=>animation.finished)).then(afterTransition);
-     else if(cameraTween)cameraTween.onDone=afterTransition;
-     else if(map.isMoving())map.once('moveend',afterTransition);
-     else finish();
-    };
-    afterTransition();
-   }else{finish();mini.classList.remove('is-instant')}
    if(wasFocused)(large?closeMap:openMap).focus({preventScroll:true});
   }
   function setPinned(on){
@@ -1878,8 +1948,8 @@
   openMap.onclick=()=>setLarge(true);
   closeMap.onclick=()=>setLarge(false);
   pin.onclick=()=>setPinned(!pinned);
-  followMiniButton.onclick=()=>{if(!resizing){clearTimeout(returnTimer);setMiniFollow(true);centreMini(reduced()?0:280)}};
-  overviewMiniButton.onclick=()=>{if(!resizing){clearTimeout(returnTimer);setMiniFollow(false);showPreview(null);fitDrive(reduced()?0:280)}};
+  followMiniButton.onclick=()=>{if(!cameraTween){clearTimeout(returnTimer);setMiniFollow(true);centreMini(reduced()?0:280)}};
+  overviewMiniButton.onclick=()=>{if(!cameraTween){clearTimeout(returnTimer);setMiniFollow(false);showPreview(null);fitDrive(reduced()?0:280)}};
   mini.addEventListener('keydown',event=>{if(large&&event.key==='Escape'){event.preventDefault();setLarge(false)}});
 
   function projectedRoute(){
@@ -1981,7 +2051,7 @@
    pointers.clear();
   }
   mini.addEventListener('pointerdown',event=>{
-   if(!large||resizing||event.button!==0||!event.target.closest('.maplibregl-canvas'))return;
+   if(!large||cameraTween||event.button!==0||!event.target.closest('.maplibregl-canvas'))return;
    const at=mapPoint(event),radius=event.pointerType==='touch'?28:14;
    mini.setPointerCapture(event.pointerId);pointers.set(event.pointerId,at);
    clearTimeout(returnTimer);small.map.stop();
@@ -2053,7 +2123,7 @@
   const resizeTo=(width,height)=>applySize(Math.max(0,width)/stage.clientWidth,Math.max(0,height)/stage.clientHeight);
   let sizing=null;
   grip.addEventListener('pointerdown',e=>{
-   if(large||resizing||sizing||e.button!==0)return;
+   if(large||cameraTween||sizing||e.button!==0)return;
    e.preventDefault();grip.setPointerCapture(e.pointerId);
    sizing={id:e.pointerId,...point(e),width:mini.clientWidth,height:mini.clientHeight,moved:false};
    mini.classList.add('is-sizing');
