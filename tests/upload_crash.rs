@@ -121,7 +121,46 @@ fn quiet(temp: &tempfile::TempDir) -> std::path::PathBuf {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sigkill_around_chunk_fsync_resumes_from_disk_length() {
+async fn sigkill_mid_body_restores_previous_chunk_before_resume() {
+    use tokio::io::AsyncWriteExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = quiet(&temp);
+    let server = start(&root, None).await;
+    let creds = pair(server.ui, server.device).await;
+    let (log, _) = segment(72, 128 * KIB);
+    let manifest = batch("killed_body_stream_01", 72, &[("rlog.zst", &log)]);
+    let session = begin(server.device, &creds, &manifest).await;
+    let id = session["id"].as_str().unwrap();
+    assert_eq!(put(server.device, &session, 0, 0, &log[..KIB]).await.0, 200);
+    let path = format!("/api/device/uploads/{id}/files/0?offset={KIB}");
+    let request = request_bytes("PUT", &path, &bearer(&session), &log[KIB..]);
+    let mut stream = tokio::net::TcpStream::connect(server.device).await.unwrap();
+    stream
+        .write_all(&request[..request.len() - 32 * KIB])
+        .await
+        .unwrap();
+    let disk = root.join(".uploads").join(id).join("0");
+    poll("unacknowledged stream prefix", || async {
+        std::fs::metadata(&disk).is_ok_and(|m| m.len() > KIB as u64)
+    })
+    .await;
+    server.kill();
+    drop(stream);
+    let server = start(&root, None).await;
+    assert_eq!(
+        status(server.device, &session).await.1["files"][0]["received"],
+        KIB
+    );
+    assert_eq!(std::fs::read(&disk).unwrap(), log[..KIB]);
+    assert_eq!(
+        put(server.device, &session, 0, KIB, &log[KIB..]).await.0,
+        200
+    );
+    assert_eq!(finish(server.device, &session, &[&log]).await.0, 201);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sigkill_around_chunk_ack_resumes_from_disk_length() {
     for point in ["chunk_before_sync", "chunk_after_sync"] {
         let temp = tempfile::tempdir().unwrap();
         let root = quiet(&temp);
@@ -194,6 +233,8 @@ async fn sigkill_around_chunk_fsync_resumes_from_disk_length() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sigkill_during_finish_recovers_the_journal_and_receipt() {
     for point in [
+        "finish_before_file_sync",
+        "finish_after_file_sync",
         "finish_after_journal",
         "finish_after_move",
         "finish_before_receipt",
@@ -231,7 +272,12 @@ async fn sigkill_during_finish_recovers_the_journal_and_receipt() {
         let server = start(&root, None).await;
         // The uploader retries the lost finish with the same token.
         let (code, result) = finish(server.device, &session, &all).await;
-        assert_eq!(code, 200, "{point}: {result}");
+        let expected = if matches!(point, "finish_before_file_sync" | "finish_after_file_sync") {
+            201
+        } else {
+            200
+        };
+        assert_eq!(code, expected, "{point}: {result}");
         assert_eq!(result["logs"].as_array().unwrap().len(), 1, "{point}");
         assert_eq!(result["duplicates"], json!([]));
         let records = invariants(

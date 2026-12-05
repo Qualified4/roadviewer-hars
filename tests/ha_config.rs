@@ -4,6 +4,17 @@ fn tls_configuration_restricts_external_paths_and_omits_credentials_from_diagnos
     let options = Options::default();
     let config = nginx_config(&options).unwrap();
     assert!(config.contains("location /api/device/"));
+    for directive in [
+        "upstream device_backend {",
+        "server 127.0.0.1:8098;",
+        "keepalive 16;",
+        "proxy_pass http://device_backend;",
+        "proxy_http_version 1.1;",
+        "proxy_set_header Connection \"\";",
+        "proxy_request_buffering off;",
+    ] {
+        assert!(config.contains(directive), "{directive}");
+    }
     assert!(config.contains("proxy_set_header X-Request-ID $request_id;"));
     assert!(config.contains("location / { return 404; }"));
     assert!(!config.contains("location = /carrot-web"));

@@ -48,6 +48,15 @@ async fn tcp_drop_mid_chunk_keeps_only_acknowledged_bytes_and_resumes() {
         let mut stream = TcpStream::connect(server.device).await.unwrap();
         stream.write_all(&request[..head + 37 * KIB]).await.unwrap();
         stream.flush().await.unwrap();
+        let file = temp.path().join(".uploads").join(id).join("0");
+        poll("frames written before end of PUT", || async {
+            std::fs::metadata(&file).is_ok_and(|m| m.len() > 100 * KIB as u64)
+        })
+        .await;
+        assert_eq!(
+            status(server.device, &session).await.1["files"][0]["received"],
+            100 * KIB
+        );
         if reset {
             stream.set_zero_linger().unwrap();
         } else {
@@ -93,6 +102,73 @@ async fn tcp_drop_mid_chunk_keeps_only_acknowledged_bytes_and_resumes() {
         },
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn oversized_and_chunked_puts_preserve_the_session_offset() {
+    let (_temp, server, creds) = fixture().await;
+    let (log, _) = segment(71, 32 * KIB);
+    let manifest = batch("stream_limits_000001", 71, &[("rlog.zst", &log)]);
+    let session = begin(server.device, &creds, &manifest).await;
+    let path = format!(
+        "/api/device/uploads/{}/files/0?offset=0",
+        session["id"].as_str().unwrap()
+    );
+    let auth = bearer(&session);
+    let head = format!(
+        "PUT {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{}: {}\r\n",
+        auth[0].0, auth[0].1
+    );
+    let mut stream = TcpStream::connect(server.device).await.unwrap();
+    stream
+        .write_all(format!("{head}Content-Length: 9000000\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let (code, error) = parse_response(&read_all(&mut stream).await);
+    assert_eq!(
+        (code, error["error"].as_str()),
+        (413, Some("batch_too_large"))
+    );
+    assert_eq!(
+        status(server.device, &session).await.1["files"][0]["received"],
+        0
+    );
+    // No declared size: enforce the same limit while reading, before publishing any prefix.
+    let mut stream = TcpStream::connect(server.device).await.unwrap();
+    stream
+        .write_all(format!("{head}Transfer-Encoding: chunked\r\n\r\n800002\r\n").as_bytes())
+        .await
+        .unwrap();
+    let block = vec![0u8; 64 * KIB];
+    for _ in 0..128 {
+        stream.write_all(&block).await.unwrap();
+    }
+    stream.write_all(b"xx\r\n0\r\n\r\n").await.unwrap();
+    let (code, error) = parse_response(&read_all(&mut stream).await);
+    assert_eq!(
+        (code, error["error"].as_str()),
+        (413, Some("batch_too_large"))
+    );
+    assert_eq!(
+        status(server.device, &session).await.1["files"][0]["received"],
+        0
+    );
+    let mut stream = TcpStream::connect(server.device).await.unwrap();
+    stream
+        .write_all(format!("{head}Transfer-Encoding: chunked\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    for part in log.chunks(4096) {
+        stream
+            .write_all(format!("{:x}\r\n", part.len()).as_bytes())
+            .await
+            .unwrap();
+        stream.write_all(part).await.unwrap();
+        stream.write_all(b"\r\n").await.unwrap();
+    }
+    stream.write_all(b"0\r\n\r\n").await.unwrap();
+    assert_eq!(parse_response(&read_all(&mut stream).await).0, 200);
+    assert_eq!(finish(server.device, &session, &[&log]).await.0, 201);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1,47 +1,71 @@
-//! Chunk bodies are received into memory before the handler runs, while their sender holds a
-//! transfer slot: the slots bound how many such bodies are buffered at once, so a stalled sender
-//! keeps its slot until the idle or total deadline below ends the request.
-use crate::error::{ApiError, bad};
+//! A PUT keeps its transfer slot until the body finishes or its idle/total deadline expires.
+use crate::error::{ApiError, Result, bad};
 use axum::{
     body::{Body, Bytes, HttpBody},
     http::StatusCode,
 };
-use std::{pin::Pin, time::Duration};
+use http_body_util::BodyExt;
+use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
 
-pub struct Limits {
-    /// Longest silence between body frames (the device proxy's `client_body_timeout`).
-    pub idle: Duration,
-    /// Whole-body deadline; the RV1 uploader abandons a chunk request after 120 s.
-    pub total: Duration,
-    /// The route body limit. Reading stops once it is exceeded and the extractor answers 413 as before.
-    pub max: usize,
+pub struct ChunkBody {
+    body: Body,
+    remaining: Option<u64>,
+    idle: Duration,
+    deadline: Instant,
 }
 
-pub async fn receive(mut body: Body, limits: &Limits) -> Result<Bytes, ApiError> {
-    let deadline = Instant::now() + limits.total;
-    let mut buffer = Vec::new();
-    loop {
-        let wait = deadline.min(Instant::now() + limits.idle);
-        let frame = timeout_at(
-            wait,
-            std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)),
-        )
-        .await
-        // The RV1 uploader retries only `client.TRANSIENT` codes (408 would end its job), and the
-        // browser retries any 5xx; nothing was stored, so the retry resumes at the same offset.
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "upload_busy"))?;
-        match frame {
-            None => return Ok(buffer.into()),
-            Some(Err(_)) => return Err(bad("invalid_chunk")),
-            Some(Ok(frame)) => {
-                if let Ok(data) = frame.into_data() {
-                    buffer.extend_from_slice(&data);
-                    if buffer.len() > limits.max {
-                        return Ok(buffer.into());
-                    }
+impl ChunkBody {
+    pub fn new(body: Body, idle: Duration, total: Duration) -> Self {
+        Self {
+            remaining: body.size_hint().exact(),
+            body,
+            idle,
+            deadline: Instant::now() + total,
+        }
+    }
+
+    pub fn length(&self) -> Option<u64> {
+        self.remaining
+    }
+
+    pub async fn next(&mut self) -> Result<Option<Bytes>> {
+        loop {
+            if Instant::now() >= self.deadline {
+                return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "upload_busy"));
+            }
+            let frame = timeout_at(
+                self.deadline.min(Instant::now() + self.idle),
+                self.body.frame(),
+            )
+            .await
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "upload_busy"))?;
+            let Some(frame) = frame else {
+                if self.remaining.is_some_and(|n| n != 0) {
+                    return Err(bad("invalid_chunk"));
                 }
+                return Ok(None);
+            };
+            if let Ok(data) = frame.map_err(|_| bad("invalid_chunk"))?.into_data() {
+                if let Some(left) = &mut self.remaining {
+                    *left = left
+                        .checked_sub(data.len() as u64)
+                        .ok_or_else(|| bad("invalid_chunk"))?;
+                }
+                return Ok(Some(data));
             }
         }
+    }
+
+    /// Unknown-length requests must pass the route limit before a prefix can become resumable.
+    pub async fn collect_limited(&mut self, max: usize) -> Result<Bytes> {
+        let mut bytes = Vec::with_capacity(self.length().unwrap_or(0).min(max as u64) as usize);
+        while let Some(frame) = self.next().await? {
+            if frame.len() > max - bytes.len() {
+                return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large"));
+            }
+            bytes.extend_from_slice(&frame);
+        }
+        Ok(bytes.into())
     }
 }

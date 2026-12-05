@@ -31,6 +31,7 @@ use tower_http::{
     compression::{CompressionLayer, Predicate},
     services::ServeFile,
 };
+use tracing::Instrument;
 
 #[derive(Clone, Copy)]
 struct Compressible;
@@ -462,7 +463,8 @@ pub fn device(app: App) -> Router {
 async fn transfer_backpressure(State(app): State<App>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
     if request.method() == Method::PUT && path.contains("/uploads/") && path.contains("/files/") {
-        if path.starts_with("/api/device/") {
+        let device = path.starts_with("/api/device/");
+        if device {
             let name = path.split('/').nth(4).unwrap_or("");
             match app.uploads.authorize(name, request.headers()).await {
                 Ok(meta) if meta.get("result").is_some() => {
@@ -472,32 +474,57 @@ async fn transfer_backpressure(State(app): State<App>, request: Request, next: N
                 _ => {}
             }
         }
-        let Ok(Ok(_permit)) =
-            tokio::time::timeout(app.slot_wait, app.transfer_slots.acquire()).await
+        let Ok(Ok(permit)) =
+            tokio::time::timeout(app.slot_wait, app.transfer_slots.clone().acquire_owned()).await
         else {
             return ApiError(StatusCode::SERVICE_UNAVAILABLE, "upload_busy").into_response();
         };
         let (parts, body) = request.into_parts();
-        let limits = crate::body_limit::Limits {
-            idle: app.body_idle,
-            total: app.body_total,
-            max: BODY_LIMIT,
+        let length = body.size_hint().exact();
+        let too_large =
+            || crate::parity::json_too_large(device, StatusCode::PAYLOAD_TOO_LARGE.into_response());
+        if length.is_some_and(|n| n > BODY_LIMIT as u64) {
+            return too_large();
+        }
+        let body = if device && length.is_some() {
+            body
+        } else {
+            let mut chunk = crate::body_limit::ChunkBody::new(body, app.body_idle, app.body_total);
+            match chunk.collect_limited(BODY_LIMIT).await {
+                Ok(bytes) => Body::from(bytes),
+                Err(e) if e.0 == StatusCode::PAYLOAD_TOO_LARGE => return too_large(),
+                Err(e) => return close_upload_connection(e.into_response()),
+            }
         };
-        return match crate::body_limit::receive(body, &limits).await {
-            Ok(bytes) => {
-                next.run(Request::from_parts(parts, Body::from(bytes)))
-                    .await
+        // A client reset can cancel the HTTP service future during a disk write. Keep the
+        // permit and file lock until the writer has flushed or rolled back the partial PUT.
+        let response = tokio::spawn(
+            async move {
+                let _permit = permit;
+                next.run(Request::from_parts(parts, body)).await
             }
-            Err(e) => {
-                let mut response = e.into_response();
-                response
-                    .headers_mut()
-                    .insert(h::CONNECTION, "close".parse().unwrap());
-                response
-            }
+            .in_current_span(),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            ApiError(StatusCode::INTERNAL_SERVER_ERROR, "storage_error").into_response()
+        });
+        return if matches!(
+            response.status(),
+            StatusCode::BAD_REQUEST | StatusCode::SERVICE_UNAVAILABLE
+        ) {
+            close_upload_connection(response)
+        } else {
+            response
         };
     }
     next.run(request).await
+}
+fn close_upload_connection(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(h::CONNECTION, "close".parse().unwrap());
+    response
 }
 async fn ingress_access(State(app): State<App>, request: Request, next: Next) -> Response {
     if request.uri().path().starts_with("/api/device/") {
@@ -543,7 +570,6 @@ async fn diagnostics(mut request: Request, next: Next) -> Response {
     tracing::info!(request_id=%request_id,method=%request.method(),path=%request.uri().path(),"request_enter");
     let span = tracing::info_span!("http_request",request_id=%request_id,method=%request.method(),path=%request.uri().path());
     request.extensions_mut().insert(request_id.clone());
-    use tracing::Instrument;
     let mut response = next.run(request).instrument(span).await;
     response
         .headers_mut()
@@ -905,15 +931,15 @@ async fn device_chunk(
     Path((id, index)): Path<(String, usize)>,
     Query(q): Query<BTreeMap<String, String>>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Json<Value>> {
     Ok(Json(
         app.uploads
-            .chunk(
+            .chunk_body(
                 &id,
                 index,
                 q.get("offset").and_then(|v| v.parse().ok()),
-                &body,
+                crate::body_limit::ChunkBody::new(body, app.body_idle, app.body_total),
                 true,
                 &headers,
             )
@@ -925,15 +951,15 @@ async fn browser_chunk(
     Path((id, index)): Path<(String, usize)>,
     Query(q): Query<BTreeMap<String, String>>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Json<Value>> {
     Ok(Json(
         app.uploads
-            .chunk(
+            .chunk_body(
                 &id,
                 index,
                 q.get("offset").and_then(|v| v.parse().ok()),
-                &body,
+                crate::body_limit::ChunkBody::new(body, app.body_idle, app.body_total),
                 false,
                 &headers,
             )

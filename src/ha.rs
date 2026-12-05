@@ -120,6 +120,10 @@ http {{
  proxy_temp_path /tmp/hars-nginx-proxy;
  limit_req_zone $binary_remote_addr zone=device:1m rate=30r/s;
  limit_conn_zone $binary_remote_addr zone=connections:1m;
+ upstream device_backend {{
+  server 127.0.0.1:8098;
+  keepalive 16;
+ }}
  server {{
   listen 8443 ssl;
   ssl_certificate /ssl/{cert};
@@ -128,18 +132,17 @@ http {{
   ssl_session_tickets off;
   client_max_body_size 8200k;
   client_body_timeout 30s;
-  client_body_buffer_size 8200k;
   location /api/device/ {{
    limit_req zone=device burst=60 nodelay;
    limit_req_status 429;
    limit_conn connections 8;
-   proxy_pass http://127.0.0.1:8098;
+   proxy_pass http://device_backend;
    proxy_http_version 1.1;
    proxy_set_header Connection "";
    proxy_set_header Host $host;
    proxy_set_header X-Forwarded-Proto https;
    proxy_set_header X-Request-ID $request_id;
-   proxy_request_buffering on;
+   proxy_request_buffering off;
    proxy_read_timeout 180s;
   }}
 {portal_block}  location / {{ return 404; }}

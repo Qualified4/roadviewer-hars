@@ -1,5 +1,6 @@
 use crate::{
     auth::{Auth, equal, header, random_token, valid_hash, valid_nonce},
+    body_limit::ChunkBody,
     error::{ApiError, Result, bad, conflict, missing, unauthorized},
     store::{Store, atomic_json, id, now, read_json, sha, valid_id},
 };
@@ -322,6 +323,9 @@ impl Uploads {
             } else {
                 read_json(&entry.path().join("reservation.json")).await?
             };
+            if device.exists() && !entry.path().join("commit.json").exists() {
+                recover_partial_chunks(&entry.path(), &files).await?;
+            }
             sessions.insert(
                 name,
                 Arc::new(Session::load(entry.path(), files, meta).await?),
@@ -630,6 +634,27 @@ impl Uploads {
         device: bool,
         headers: &HeaderMap,
     ) -> Result<Value> {
+        let bytes = axum::body::Bytes::copy_from_slice(body);
+        let timeout = std::time::Duration::from_secs(120);
+        self.chunk_body(
+            name,
+            index,
+            offset,
+            ChunkBody::new(bytes.into(), timeout, timeout),
+            device,
+            headers,
+        )
+        .await
+    }
+    pub(crate) async fn chunk_body(
+        &self,
+        name: &str,
+        index: usize,
+        offset: Option<u64>,
+        body: ChunkBody,
+        device: bool,
+        headers: &HeaderMap,
+    ) -> Result<Value> {
         let result = self
             .write_chunk(name, index, offset, body, device, headers)
             .await;
@@ -662,7 +687,7 @@ impl Uploads {
         name: &str,
         index: usize,
         offset: Option<u64>,
-        body: &[u8],
+        mut body: ChunkBody,
         device: bool,
         headers: &HeaderMap,
     ) -> Result<Value> {
@@ -693,10 +718,12 @@ impl Uploads {
         } else {
             2 * 1024 * 1024
         };
+        // The HTTP boundary collects unknown-length PUTs under the route limit.
+        let length = body.length().ok_or_else(|| bad("invalid_chunk"))?;
         let end = offset
-            .checked_add(body.len() as u64)
+            .checked_add(length)
             .ok_or_else(|| bad("invalid_chunk"))?;
-        if body.is_empty() || body.len() as u64 > max || end > file.size {
+        if length == 0 || length > max || end > file.size {
             return Err(bad("invalid_chunk"));
         }
         let path = s.path.join(index.to_string());
@@ -709,17 +736,22 @@ impl Uploads {
         if offset < current && end <= current {
             let mut f = tokio::fs::File::open(&path).await?;
             f.seek(std::io::SeekFrom::Start(offset)).await?;
-            let mut existing = vec![0u8; body.len()];
-            f.read_exact(&mut existing).await?;
-            if existing != body {
-                return Err(conflict("offset_conflict"));
+            let mut existing = vec![0; length.min(64 * 1024) as usize];
+            while let Some(frame) = body.next().await? {
+                for part in frame.chunks(existing.len()) {
+                    f.read_exact(&mut existing[..part.len()]).await?;
+                    if existing[..part.len()] != *part {
+                        return Err(conflict("offset_conflict"));
+                    }
+                }
             }
+            self.check_session(&s, device, headers).await?;
             return Ok(json!({"received":end}));
         }
         if offset != current {
             return Err(conflict("offset_conflict"));
         }
-        if fs2::available_space(&self.store.root)? < body.len() as u64 + MARGIN {
+        if fs2::available_space(&self.store.root)? < length + MARGIN {
             return Err(ApiError(
                 StatusCode::INSUFFICIENT_STORAGE,
                 "insufficient_disk_space",
@@ -731,27 +763,63 @@ impl Uploads {
         #[cfg(unix)]
         opts.mode(0o600);
         let mut f = opts.open(path).await?;
-        let outcome = async {
-            f.write_all(body).await?;
-            // tokio's sync_data records a failed background write instead of returning it; flush reports it.
+        // Only device PUTs write frames before the full request has arrived. A process
+        // kill can interrupt them even when the HTTP future itself is cancellation-safe.
+        let pending = s.path.join(format!("{index}-{current}.pending"));
+        if device {
+            tokio::fs::File::create_new(&pending).await?;
+        }
+        // Keep file_write_us comparable to buffered uploads: exclude time awaiting the sender.
+        let mut write_time = write.elapsed();
+        let outcome: Result<()> = async {
+            while let Some(frame) = body.next().await? {
+                let started = std::time::Instant::now();
+                f.write_all(&frame).await?;
+                write_time += started.elapsed();
+            }
+            let started = std::time::Instant::now();
+            // Flush reports errors from tokio's buffered writes before acknowledging a chunk.
             f.flush().await?;
+            write_time += started.elapsed();
+            self.check_session(&s, device, headers).await?;
+            let started = std::time::Instant::now();
+            if device {
+                tokio::fs::remove_file(&pending).await?;
+            }
             crate::fault::point("chunk_before_sync");
-            f.sync_data().await
+            // Browser manifests may omit checksums. Preserve their durable resume prefix.
+            // Device files are synced and checked against the sender's digest before publication.
+            if !device {
+                f.sync_data().await?;
+            }
+            write_time += started.elapsed();
+            Ok(())
         }
         .await;
-        if outcome.is_err() {
-            // Bytes of a failed, unacknowledged write must not be offered as a resume offset.
-            let _ = f.set_len(current).await;
+        if let Err(error) = outcome {
+            // Wait for any outstanding write before truncating and releasing the file lock.
+            let _ = f.flush().await;
+            if let Err(truncate_error) = f.set_len(current).await {
+                tracing::warn!("upload_chunk_rollback_failed");
+                return Err(if error.0 == StatusCode::INSUFFICIENT_STORAGE {
+                    error
+                } else {
+                    truncate_error.into()
+                });
+            }
+            if device {
+                tokio::fs::remove_file(&pending).await?;
+            }
+            return Err(error);
         }
-        s.received[index].store(f.metadata().await?.len(), Ordering::Release);
-        outcome?;
+        s.received[index].store(end, Ordering::Release);
         s.progressed_ms
             .fetch_max((now() * 1000.) as u64, Ordering::AcqRel);
         crate::fault::point("chunk_after_sync");
         tracing::info!(
             file_lock_wait_us = lock_wait.as_micros() as u64,
-            file_write_us = write.elapsed().as_micros() as u64,
-            bytes = body.len(),
+            file_write_us = write_time.as_micros() as u64,
+            bytes = length,
             "upload_chunk_committed"
         );
         Ok(json!({"received":end}))
@@ -847,6 +915,18 @@ impl Uploads {
                 let mut digests = Vec::new();
                 for (i, f) in s.files.iter().enumerate() {
                     let path = s.path.join(i.to_string());
+                    // Also covers a restart between the last write and finish: no in-memory
+                    // "synced" flag or on-disk length is trusted as proof of durability.
+                    if device {
+                        crate::fault::point("finish_before_file_sync");
+                        tokio::fs::OpenOptions::new()
+                            .write(true)
+                            .open(&path)
+                            .await?
+                            .sync_data()
+                            .await?;
+                        crate::fault::point("finish_after_file_sync");
+                    }
                     let digest = file_hash(&path).await?;
                     let expected = hashes
                         .map(|v| v[i].as_str().unwrap())
@@ -1321,6 +1401,45 @@ async fn sync_dir(path: &Path) -> std::io::Result<()> {
     let _ = path;
     Ok(())
 }
+/// A killed writer cannot roll back its partial PUT. Each empty marker names the
+/// previous offset; a power loss may have left an even shorter prefix.
+async fn recover_partial_chunks(folder: &Path, files: &[UploadFile]) -> anyhow::Result<()> {
+    let mut parts = tokio::fs::read_dir(folder).await?;
+    while let Some(part) = parts.next_entry().await? {
+        let name = part.file_name();
+        let Some((index, offset)) = name
+            .to_str()
+            .and_then(|n| n.strip_suffix(".pending"))
+            .and_then(|n| n.split_once('-'))
+        else {
+            continue;
+        };
+        let index: usize = index
+            .parse()
+            .map_err(|_| anyhow::anyhow!("invalid pending file index"))?;
+        let offset: u64 = offset
+            .parse()
+            .map_err(|_| anyhow::anyhow!("invalid pending offset"))?;
+        anyhow::ensure!(
+            files.get(index).is_some_and(|f| offset <= f.size),
+            "invalid pending chunk"
+        );
+        let path = folder.join(index.to_string());
+        match tokio::fs::OpenOptions::new().write(true).open(path).await {
+            Ok(file) => {
+                let length = file.metadata().await?.len();
+                if length > offset {
+                    file.set_len(offset).await?;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        tokio::fs::remove_file(part.path()).await?;
+    }
+    Ok(())
+}
+
 /// One rename hides the whole session; the folder's contents are deleted afterwards and,
 /// after a crash, at the next startup.
 pub(crate) async fn remove_session(path: &Path) -> std::io::Result<()> {
