@@ -340,6 +340,7 @@ impl Archive {
         st.needs_activation = true;
         st.recovered = false;
         st.held_checked = false;
+        self.host.store.invalidate_list();
     }
 
     /// Python's settings POST swap (caller holds the cycle lock): the backend is rebuilt when what it is bound to
@@ -380,6 +381,7 @@ impl Archive {
         st.needs_activation |= rebuild || enabled_now || refresh;
         drop(st);
         *lock(&self.index_cache) = None;
+        self.host.store.invalidate_list();
         self.settings_changed.store(true, Ordering::SeqCst);
         self.wake.notify_waiters();
     }

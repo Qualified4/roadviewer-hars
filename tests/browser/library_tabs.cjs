@@ -248,6 +248,107 @@ http.serve_forever()`],{env:{...process.env,RV_DATA:dir,RV_INGRESS_ONLY:'0'},std
   assert(await shell.evaluate(()=>window.mountedPage===document.getElementById('pageHost').firstElementChild),'hash changes never remount the library');
   assert.equal(await shell.locator('#navigationStatus').textContent(),'');
   assert.deepEqual(shellErrors,[]);
+  await checkLibraryStartup(base);
   console.log('PASS: library tabs (keyboard, hash links, session memory, shell hash changes), header usage/archive, counts, date sections, route cards (status, drive summary, storage, thumbnails), chips AND search, phone tab bar, warning and row tap');
  }finally{await browser.close();if(python&&python.exitCode===null){python.kill();await once(python,'exit')}fs.rmSync(dir,{recursive:true,force:true})}
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+
+async function checkLibraryStartup(base){
+ const browser=await chromium.launch({headless:true});
+ try{
+  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  await context.addInitScript(()=>{
+   const idle=requestIdleCallback.bind(window);
+   window.heldCards=[];
+   window.requestIdleCallback=(callback,options)=>options?.timeout===120
+    ?window.heldCards.push(callback):idle(callback,options);
+  });
+  const page=await context.newPage(),requests=[],errors=[];
+  page.on('request',r=>requests.push(r.url().slice(base.length)));
+  page.on('pageerror',e=>errors.push(e.message));
+  const logs=Array.from({length:25},(_,i)=>({
+   id:String(i).padStart(32,'0'),name:`0000${(0x100+i).toString(16)}--abcdef1234--0`,status:'ready',
+   duration:60,uploaded:1700000000,bytes:6,prepared_bytes:0,log_bytes:1,
+   tags:i===24?[{name:'끝 주행',color:'mint'}]:[],has_track:i===0,video:i===0,camera_mask:1,
+  }));
+  let release,hold=new Promise(resolve=>{release=resolve}),revision=1,details=0;
+  await page.route('**/api/logs?view=summary',async route=>{
+   if(hold)await hold;
+   const etag=`"startup-${revision}"`;
+   if(route.request().headers()['if-none-match']===etag)return route.fulfill({status:304});
+   return route.fulfill({headers:{etag},json:{view:'summary',logs,concurrency:1,max_upload_mb:512}});
+  });
+  await page.route('**/api/logs/'+logs[0].id,route=>{
+   details++;
+   return route.fulfill({json:{...logs[0],log_bytes:1,download_options:[{source:'front',mp4:true,original:true,bytes:5}]}});
+  });
+  await page.route('**/api/tracks*',route=>route.fulfill({json:{routes:[{ids:[logs[0].id],segments:[logs[0].id],key:'route',points:[[0,37,127],[10,37.1,127.1]]}]}}));
+  await page.goto(base);
+  await page.locator('.log-placeholder').first().waitFor();
+  assert.equal(await page.locator('.log-placeholder').count(),3);
+  assert(requests.indexOf('api/logs?view=summary')<requests.findIndex(url=>url.startsWith('?fragment=1')));
+  assert(!requests.some(url=>url.includes('assets/tab-')));
+  release();hold=null;
+  await page.waitForFunction(()=>document.querySelectorAll('.log-route').length===12&&heldCards.length);
+  assert.equal(await page.locator('.log-route').count(),12);
+  assert.equal(await page.locator('#list').getAttribute('aria-busy'),null);
+  await page.evaluate(()=>heldCards.shift()({didTimeout:false,timeRemaining:()=>50}));
+  await page.waitForFunction(()=>document.querySelectorAll('.log-route').length===18);
+  // Filtering finds a match in the still-unmounted tail, and selection includes every matching row.
+  await page.locator('#logSearch').fill('끝 주행');
+  await page.waitForFunction(()=>document.querySelectorAll('.log-route:not([hidden])').length===1);
+  await page.locator('#bulkOpen').click();
+  await page.locator('#bulkAll').check();
+  assert.equal(await page.locator('#bulkCount').textContent(),'1개 구간 선택');
+  await page.locator('#bulkClose').click();
+  await page.locator('#logSearch').fill('');
+  await page.locator('#bulkOpen').click();await page.locator('#bulkAll').check();
+  assert.equal(await page.locator('#bulkCount').textContent(),'25개 구간 선택');
+  await page.locator('#bulkClose').click();
+  assert.equal(details,0);
+  await page.locator('.log-route').first().locator('.log-route-chevron').click();
+  await page.locator('.log-row').first().locator('.recording-more summary').click();
+  await page.locator('.log-row').first().getByRole('button',{name:'다운로드',exact:true}).click();
+  await page.getByRole('dialog',{name:'로그 및 영상 다운로드'}).waitFor();
+  assert.equal(details,1);
+  assert.equal(await page.locator('.rv-download-one').count(),2);
+  await page.getByRole('button',{name:'닫기',exact:true}).click();
+  const count=page.locator('.log-route-count').first();
+  await count.evaluate(node=>{node.textContent='유지'});
+  const conditional=page.waitForResponse(r=>r.url().includes('view=summary')&&r.status()===304);
+  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  await conditional;
+  await page.waitForFunction(()=>!document.getElementById('refresh').classList.contains('is-loading'));
+  assert.equal(await count.textContent(),'유지');
+
+  await page.waitForFunction(()=>localStorage.getItem('roadviewer-log-summary:2:/'));
+  hold=new Promise(resolve=>{release=resolve});
+  revision++;logs[0]={...logs[0],pinned:true};
+  let releaseBundle;
+  const bundleHeld=new Promise(resolve=>{releaseBundle=resolve});
+  await page.route('**/assets/page-library.js*',async route=>{await bundleHeld;await route.continue()});
+  await page.reload({waitUntil:'commit'});
+  await page.locator('.rv-boot-card[data-cached]').first().waitFor();
+  releaseBundle();
+  await page.locator('.log-route').first().waitFor();
+  assert.equal(await page.locator('#rvStartup').count(),0);
+  assert.equal(await page.locator('.log-placeholder').count(),0,'cached cards render while the summary fetch is held');
+  assert.equal(await page.locator('[data-filter="filter:pinned"] .chip-count').textContent(),'0');
+  release();hold=null;
+  await page.waitForFunction(()=>document.querySelector('[data-filter="filter:pinned"] .chip-count').textContent==='1');
+  assert(!requests.some(url=>url.includes('assets/tab-')));
+  await showTab(page,'storage');
+  await page.waitForFunction(()=>document.querySelector('#archiveForm').dataset.loaded==='true');
+  assert.equal(requests.filter(url=>url.startsWith('assets/tab-storage-devices.js')).length,1);
+  await showTab(page,'devices');
+  await page.locator('[data-device-view=diagnostics]').click();
+  await page.locator('[data-device-view=diagnostics][aria-pressed=true]').waitFor();
+  assert.equal(requests.filter(url=>url.startsWith('assets/tab-diagnostics.js')).length,1);
+  await showTab(page,'logs');
+  await page.locator('#logView [data-view=map]').click();
+  await page.locator('#logMap').waitFor();
+  assert.equal(requests.filter(url=>url.startsWith('assets/tab-maps.js')).length,1);
+  assert.deepEqual(errors,[]);
+ }finally{await browser.close()}
+}

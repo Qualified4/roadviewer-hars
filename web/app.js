@@ -1719,7 +1719,7 @@ $('pinLog').onclick=async()=>{
 // Downloads open the download dialog; recordings without download options list the log and each camera video.
 // On phones the 보기 choices join this menu (the app bar has no room for a 보기 button).
 const phoneLayout=matchMedia('(max-width:719px)');
-let replayLog=null;
+let replayLog=null,replayListIsSummary=false;
 function replayMenuButton(text,className){const button=document.createElement('button');button.type='button';button.textContent=text;if(className)button.className=className;return button}
 async function replayDelete(url,expected){
  const response=await fetch(url,{method:'DELETE',headers:{'X-RoadViewer-Request':'1'}});
@@ -1745,7 +1745,22 @@ function renderReplayDownloads(log){
   return button;
  };
  if(log?.status==='ready'||log?.status==='queued')nodes.push(destructive('제거','','대기 중이면 변환을 취소하고, 변환된 분석·그래프와 재생용 임시 영상을 제거할까요? 원본 로그와 보관 영상은 유지되며 자동으로 다시 변환되지 않습니다.','../../api/logs/'+id+'/prepared','unconverted'));
- if(log?.download_options){const download=replayMenuButton('다운로드');download.onclick=()=>{details.open=false;openRecordingDownload([log],'../../','all')};nodes.push(download)}
+ if(log&&(log.download_options||replayListIsSummary)){
+  const download=replayMenuButton('다운로드');
+  download.onclick=async()=>{
+   details.open=false;
+   try{
+    let item=log;
+    if(!item.download_options){
+     const response=await fetch('../../api/logs/'+id,{cache:'no-store'});
+     if(!response.ok)throw Error('다운로드 정보를 읽을 수 없습니다.');
+     item=await response.json();
+    }
+    openRecordingDownload([item],'../../','all');
+   }catch(e){showError(e.message)}
+  };
+  nodes.push(download);
+ }
  else if(log){
   const items=recordingDownloads(log,'../../'),videos=items.filter(item=>item.video);
   nodes.push(...items.filter(item=>!item.video).map(downloadLink));
@@ -1809,7 +1824,7 @@ async function loadLogNavigation({reuseRecent=false}={}){
   let list=cached;
   // Reuse the snapshot during quick segment changes, within the library's normal poll interval.
   if(!reuseRecent||!cached||performance.now()-cached.checked>=3000||!cached.data.logs.some(log=>log.id===current)){
-   const response=await fetch('../../api/logs',{cache:'no-store',headers:cached?.tag?{'If-None-Match':cached.tag}:{}});
+   const response=await fetch('../../api/logs?view=summary',{cache:'no-store',headers:cached?.tag?{'If-None-Match':cached.tag}:{}});
    if(response.status!==304||!cached){
     if(!response.ok)throw Error('로그 목록을 불러오지 못했습니다.');
     const data=await response.json();if(!Array.isArray(data?.logs))throw Error('로그 목록을 불러오지 못했습니다.');
@@ -1817,7 +1832,7 @@ async function loadLogNavigation({reuseRecent=false}={}){
    }
    if(globalThis.__rvLogListCache===cached){list.checked=performance.now();globalThis.__rvLogListCache=list}
   }
-  const {logs}=list.data;
+  const {logs}=list.data;replayListIsSummary=list.data.view==='summary';
   const active=logs.find(log=>log.id===current);
   segmentStartedAt=active?.started_at;renderRecordedTime();
   window.rvMaps?.replayLog?.(active,logs);  // Reconcile eager track load / cache revision with the live list.

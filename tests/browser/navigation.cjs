@@ -165,7 +165,7 @@ http.serve_forever()
     assert.deepEqual([listReads,progressReads],before,'the parked library stops both list and progress polling');
    }
    const revalidated=listNotModified;
-   const resumed=page.waitForResponse(r=>r.url()===base+'api/logs'&&r.status()===304);
+   const resumed=page.waitForResponse(r=>r.url()===base+'api/logs?view=summary'&&r.status()===304);
    const listHeld=width===1440?once(requests,'list-held',{signal:AbortSignal.timeout(5000)}):null;
    holdList=!!listHeld;
    await page.goBack();await page.waitForURL(base);await page.locator('.log-row .replay').first().waitFor();

@@ -1,2 +1,42 @@
 <!doctype html>
-<html lang="ko"><head><meta charset="utf-8"><base id="pageBase"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><script src="__ASSETS__theme.js?v=__VERSION__"></script><title>Road Viewer · Home Assistant</title><style>:where(html,body){background:#0C0D10;color-scheme:dark}@media(prefers-color-scheme:light){:where(html:not([data-theme=dark]),html:not([data-theme=dark]) body){background:#EEF0F3;color-scheme:light}}:where(html[data-theme=light],html[data-theme=light] body){background:#EEF0F3;color-scheme:light}html,body{margin:0}:where(body){color:#E9EBEE}:where(html[data-theme=light] body){color:#14171C}@media(prefers-color-scheme:light){:where(html:not([data-theme=dark]) body){color:#14171C}}#navigationStatus{position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:10000;max-width:90%;padding:10px 16px;border:0;border-radius:12px;background:var(--pop,#1B1E24);color:var(--text,#E9EBEE);box-shadow:var(--pop-shadow,0 0 0 1px rgba(255,255,255,.08),0 12px 32px rgba(0,0,0,.45));font:14px "Pretendard Variable",system-ui}#navigationStatus:empty{display:none}</style><link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin><link rel="preload" href="__ASSETS__fonts/PretendardVariable-1.3.9.woff2?v=1.3.9" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="__ASSETS__style.css?v=__VERSION__"><link id="libraryStyle" rel="stylesheet" href="__ASSETS__library.css?v=__VERSION__"><link rel="stylesheet" href="__ASSETS__motion.css?v=__VERSION__"><link rel="icon" type="image/svg+xml" href="__ASSETS__icon.svg?v=__VERSION__"></head><body><div id="navigationStatus" role="status"></div><div id="pageHost"></div><script src="__ASSETS__element-motion.js?v=__VERSION__"></script><script src="__ASSETS__ripple.js?v=__VERSION__"></script><script type="module" src="__ASSETS__navigation.js?v=__VERSION__"></script></body></html>
+<html lang="ko"><head><meta charset="utf-8"><base id="pageBase"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><script>if(__LIBRARY__)window.__rvEarlyLogsPromise=fetch('api/logs?view=summary',{cache:'no-store'}).catch(()=>null);</script><script src="__ASSETS__theme.js?v=__VERSION__"></script><link rel="modulepreload" href="__ASSETS__page-scope.js?v=__VERSION__">__LIBRARY_PRELOAD__<title>Road Viewer · Home Assistant</title><style>:where(html,body){background:#0C0D10;color-scheme:dark}@media(prefers-color-scheme:light){:where(html:not([data-theme=dark]),html:not([data-theme=dark]) body){background:#EEF0F3;color-scheme:light}}:where(html[data-theme=light],html[data-theme=light] body){background:#EEF0F3;color-scheme:light}html,body{margin:0}:where(body){color:#E9EBEE}:where(html[data-theme=light] body){color:#14171C}@media(prefers-color-scheme:light){:where(html:not([data-theme=dark]) body){color:#14171C}}#navigationStatus{position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:10000;max-width:90%;padding:10px 16px;border:0;border-radius:12px;background:var(--pop,#1B1E24);color:var(--text,#E9EBEE);box-shadow:var(--pop-shadow,0 0 0 1px rgba(255,255,255,.08),0 12px 32px rgba(0,0,0,.45));font:14px "Pretendard Variable",system-ui}#navigationStatus:empty{display:none}
+.rv-startup{--rv-bg-surface:#181A1E;--rv-bg-elevated:#202329;--rv-border-subtle:#2A2E36;--rv-text-secondary:#9CA3AF;max-width:1080px;margin:auto;font:14px system-ui,sans-serif}
+:root[data-theme=light] .rv-startup{--rv-bg-surface:#FFFFFF;--rv-bg-elevated:#EEF0F3;--rv-border-subtle:#E0E3E8;--rv-text-secondary:#525866}
+@media(prefers-color-scheme:light){:root:not([data-theme=dark]) .rv-startup{--rv-bg-surface:#FFFFFF;--rv-bg-elevated:#EEF0F3;--rv-border-subtle:#E0E3E8;--rv-text-secondary:#525866}}
+.rv-startup header{display:flex;align-items:center;gap:8px;padding:12px 16px;font-size:16px;font-weight:700;border-bottom:1px solid var(--rv-border-subtle)}
+.rv-startup main{padding:16px 12px}.rv-startup h2{margin:0;font-size:24px}.rv-startup p{margin:4px 0 12px;color:var(--rv-text-secondary)}
+.rv-startup-filters{height:72px;margin:0 0 20px;background:linear-gradient(var(--rv-bg-elevated) 0 100%) left top/100% 36px no-repeat,linear-gradient(var(--rv-bg-elevated) 0 100%) left bottom/70% 24px no-repeat;border-radius:8px}
+.rv-startup-day{display:block;margin:12px 0 8px;color:var(--rv-text-secondary)}
+.rv-boot-card{box-sizing:border-box;min-height:136px;margin:0 0 12px;padding:12px;border:1px solid var(--rv-border-subtle);border-radius:16px;background:var(--rv-bg-surface);display:flex;align-items:flex-start;gap:12px}
+.rv-boot-card::before{content:"";flex:0 0 112px;height:64px;border-radius:8px;background:var(--rv-bg-elevated)}
+.rv-boot-card .rv-boot-info{display:grid;gap:8px;min-width:0}.rv-boot-info span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--rv-text-secondary)}
+</style><link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin><link rel="preload" href="__ASSETS__style.css?v=__VERSION__" as="style"><link rel="icon" type="image/svg+xml" href="__ASSETS__icon.svg?v=__VERSION__"></head><body><div id="navigationStatus" role="status"></div><div id="pageHost"><div id="rvStartup" class="rv-startup" hidden aria-busy="true">
+<header><img src="__ASSETS__icon.svg?v=__VERSION__" width="24" height="24" alt="">Road Viewer</header>
+<main><h2>로그</h2><p role="status">목록 불러오는 중…</p><div class="rv-startup-filters" aria-hidden="true"></div>
+<div id="rvStartupCards" aria-hidden="true"><div class="rv-boot-card"></div><div class="rv-boot-card"></div><div class="rv-boot-card"></div></div></main>
+</div></div><script>
+if(__LIBRARY__&&(!location.hash||location.hash==='#logs'))(()=>{
+ const preview=document.getElementById('rvStartup'),cards=document.getElementById('rvStartupCards');
+ try{
+  const tab=sessionStorage.getItem('roadviewer-library-tab');
+  if(!location.hash&&tab&&tab!=='logs')return;
+  const snapshot=JSON.parse(localStorage.getItem('roadviewer-log-summary:2:'+location.pathname));
+  if(snapshot?.schema===2&&snapshot.rows?.length&&Array.isArray(snapshot.cards)){
+   window.__rvStartupSnapshot=snapshot;
+   const text=(tag,value)=>{const node=document.createElement(tag);node.textContent=value;return node};
+   const views=[];let day=null;
+   for(const card of snapshot.cards.slice(0,3)){
+    if(card.day!==day){
+     day=card.day;const heading=text('strong',day);heading.className='rv-startup-day';views.push(heading);
+    }
+    const row=document.createElement('article');row.className='rv-boot-card';row.dataset.cached='true';
+    const info=document.createElement('div');info.className='rv-boot-info';
+    info.append(text('strong',card.time),text('span',card.name+' · '+card.count+'개 구간'),
+     text('span',[card.duration,card.status].filter(Boolean).join(' · ')));row.append(info);views.push(row);
+   }
+   if(views.length)cards.replaceChildren(...views);
+  }
+ }catch{}
+ preview.hidden=false;
+})();
+</script><link rel="stylesheet" href="__ASSETS__style.css?v=__VERSION__"><link id="libraryStyle" rel="stylesheet" href="__ASSETS__library.css?v=__VERSION__"><link rel="stylesheet" href="__ASSETS__motion.css?v=__VERSION__"><script defer src="__ASSETS__element-motion.js?v=__VERSION__"></script><script defer src="__ASSETS__ripple.js?v=__VERSION__"></script><script type="module" src="__ASSETS__navigation.js?v=__VERSION__"></script></body></html>

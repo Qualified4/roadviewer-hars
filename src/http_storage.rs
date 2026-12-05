@@ -12,7 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::atomic::Ordering, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 /// A conversion is stopped before its recording is deleted (Python terminates the decoder).
 const CONVERSION_STOP: Duration = Duration::from_secs(30);
@@ -53,7 +53,7 @@ pub async fn settings(
         storage::save_settings(&app.store.root, &settings).await?;
     }
     let used = app.store.used().await?;
-    app.used.store(used, Ordering::Relaxed);
+    app.update_used(used);
     let mut snapshot = json!({
         "max_bytes": settings["max_bytes"],
         "policy": settings["policy"],
@@ -89,6 +89,7 @@ pub async fn pin(
     }
     settings["pinned_logs"] = json!(pins);
     storage::save_settings(&app.store.root, &settings).await?;
+    app.store.invalidate_list();
     Ok(Json(json!({"pinned":pinned})))
 }
 
@@ -134,7 +135,7 @@ pub async fn delete_log(
     app.jobs.progress.write().await.remove(&id);
     crate::http_archive::process_pending(&app.archive).await;
     if let Ok(used) = app.store.used().await {
-        app.used.store(used, Ordering::Relaxed);
+        app.update_used(used);
     }
     Ok(Json(json!({"deleted":id})))
 }
@@ -180,8 +181,9 @@ async fn stop_conversion(app: &App, id: &str) -> Result<()> {
 pub async fn cleanup(State(app): State<App>) -> Result<Json<Value>> {
     let removed = app.uploads.discard_incomplete().await?;
     if let Ok(used) = app.store.used().await {
-        app.used.store(used, Ordering::Relaxed);
+        app.update_used(used);
     }
+    app.store.invalidate_list();
     Ok(Json(json!({"removed_bytes":removed})))
 }
 

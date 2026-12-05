@@ -3,7 +3,7 @@
 use crate::parity::{RecordingOrder, SOURCES, STORED_KINDS, number};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
     time::{SystemTime, UNIX_EPOCH},
@@ -317,6 +317,155 @@ pub fn row(folder: &Path, meta: &Value) -> Map<String, Value> {
     row
 }
 
+/// The summary only needs camera presence. The detail endpoint carries sizes and formats.
+pub(crate) fn summarize(row: &mut Map<String, Value>) {
+    let mut cameras = 0;
+    for camera in row
+        .get("video_downloads")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        cameras |= match camera["source"].as_str() {
+            Some("front") => 1,
+            Some("wide") => 2,
+            Some("qcamera") => 4,
+            _ => 0,
+        };
+    }
+    let video_status = row
+        .get("video_state")
+        .and_then(Value::as_object)
+        .and_then(|states| {
+            [
+                "corrupt",
+                "storage_unavailable",
+                "checking",
+                "available",
+                "missing",
+            ]
+            .into_iter()
+            .find(|state| states.values().any(|value| value == *state))
+        });
+    row.retain(|key, _| {
+        matches!(
+            key.as_str(),
+            "id" | "name"
+                | "files"
+                | "status"
+                | "uploaded"
+                | "started_at"
+                | "duration"
+                | "tags"
+                | "pinned"
+                | "error"
+                | "auto_excluded"
+                | "progress"
+                | "drive_summary"
+                | "has_track"
+                | "conversion_revision"
+                | "video"
+                | "bytes"
+                | "prepared_bytes"
+                | "thumbnail"
+                | "thumbnail_version"
+                | "storage_locations"
+                | "archive_error"
+        )
+    });
+    // These absent defaults have the same meaning in the library and replay controls.
+    for key in ["pinned", "auto_excluded", "has_track"] {
+        if row.get(key) == Some(&Value::Bool(false)) {
+            row.remove(key);
+        }
+    }
+    for key in ["progress", "error"] {
+        if row.get(key) == Some(&Value::Null) {
+            row.remove(key);
+        }
+    }
+    if cameras != 0 {
+        row.insert("camera_mask".into(), json!(cameras));
+    }
+    if let Some(status) = video_status {
+        row.insert("video_status".into(), json!(status));
+    }
+    if let Some(files) = row.get_mut("files").and_then(Value::as_object_mut) {
+        files.retain(|key, _| key == "rlog.zst");
+    }
+}
+
+type FileStamp = (u128, u64, u64);
+
+pub(crate) struct DiskSnapshot {
+    settings: Option<FileStamp>,
+    folders: BTreeMap<PathBuf, BTreeMap<PathBuf, FileStamp>>,
+}
+
+fn disk_stamp(meta: &std::fs::Metadata) -> FileStamp {
+    #[cfg(unix)]
+    let ino = std::os::unix::fs::MetadataExt::ino(meta);
+    #[cfg(not(unix))]
+    let ino = 0;
+    (stamp(meta), meta.len(), ino)
+}
+
+fn prepared_stamps(path: &Path, folder: &Path, out: &mut BTreeMap<PathBuf, FileStamp>) {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            prepared_stamps(&path, folder, out);
+        } else if kind.is_file()
+            && let Ok(meta) = entry.metadata()
+        {
+            out.insert(
+                path.strip_prefix(folder).unwrap().to_owned(),
+                disk_stamp(&meta),
+            );
+        }
+    }
+}
+
+pub(crate) fn disk_snapshot(root: &Path, ids: &[String]) -> DiskSnapshot {
+    let folders = ids
+        .iter()
+        .map(|id| {
+            let folder = root.join(id);
+            let mut files = BTreeMap::new();
+            for name in STORED_KINDS.into_iter().chain(["meta.json"]) {
+                if let Ok(meta) = std::fs::symlink_metadata(folder.join(name)) {
+                    files.insert(PathBuf::from(name), disk_stamp(&meta));
+                }
+            }
+            prepared_stamps(&folder.join("prepared"), &folder, &mut files);
+            (folder, files)
+        })
+        .collect();
+    let settings = std::fs::metadata(root.join(crate::storage::SETTINGS))
+        .ok()
+        .as_ref()
+        .map(disk_stamp);
+    DiskSnapshot { settings, folders }
+}
+
+pub(crate) fn disk_changed(old: &DiskSnapshot, new: &DiskSnapshot) -> bool {
+    let mut cache = CACHE.lock().unwrap();
+    let mut changed = old.settings != new.settings || old.folders.len() != new.folders.len();
+    for (folder, files) in &new.folders {
+        if old.folders.get(folder) != Some(files) {
+            cache.remove(folder);
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn round3(v: f64) -> f64 {
     format!("{v:.3}").parse().unwrap_or(v)
 }
@@ -324,7 +473,7 @@ fn round3(v: f64) -> f64 {
 pub fn route_starts(items: &mut [Map<String, Value>], now: f64) {
     let mut routes: BTreeMap<String, Vec<(u64, usize)>> = BTreeMap::new();
     for (i, item) in items.iter().enumerate() {
-        let order = RecordingOrder::of(&Value::Object(item.clone()));
+        let order = RecordingOrder::from_row(item);
         if let (Some(key), Some(n)) = (order.route_key(), order.segment()) {
             routes.entry(key).or_default().push((n, i));
         }
@@ -338,7 +487,7 @@ pub fn route_starts(items: &mut [Map<String, Value>], now: f64) {
             .collect::<Vec<_>>();
         let clocks = segments
             .iter()
-            .filter_map(|(n, i)| number(&items[*i].get("clock_offset").cloned()?).map(|v| (*n, v)))
+            .filter_map(|(n, i)| number(items[*i].get("clock_offset")?).map(|v| (*n, v)))
             .collect::<Vec<_>>();
         if gps.is_empty() && clocks.is_empty() {
             continue;
@@ -377,15 +526,14 @@ pub fn route_starts(items: &mut [Map<String, Value>], now: f64) {
 }
 
 pub fn sort(items: &mut [Map<String, Value>]) {
-    items.sort_by_cached_key(|m| std::cmp::Reverse(RecordingOrder::of(&Value::Object(m.clone()))));
+    items.sort_by_cached_key(|m| std::cmp::Reverse(RecordingOrder::from_row(m)));
 }
 
 pub fn forget_missing(root: &Path, ids: &[String]) {
-    let keep = ids.iter().map(|i| root.join(i)).collect::<Vec<_>>();
-    CACHE
-        .lock()
-        .unwrap()
-        .retain(|k, _| !k.starts_with(root) || keep.contains(k));
+    let keep: HashSet<&Path> = ids.iter().map(Path::new).collect();
+    CACHE.lock().unwrap().retain(|k, _| {
+        k.parent() != Some(root) || k.file_name().is_some_and(|id| keep.contains(Path::new(id)))
+    });
 }
 
 #[cfg(test)]

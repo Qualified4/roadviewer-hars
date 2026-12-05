@@ -254,6 +254,7 @@ pub async fn gdrive_disconnect(AxState(app): AxState<App>) -> Response {
         return error(StatusCode::CONFLICT, "gdrive_not_selected");
     };
     conn.disconnect();
+    app.store.invalidate_list();
     reply(StatusCode::OK, json!({"connected": false}))
 }
 
@@ -370,16 +371,29 @@ pub async fn list_state(archive: &Archive) -> State {
 /// `remote_copies` and `archive_error` only on rows that have them. The index itself never reaches the list.
 pub fn list_fields(archive: &Archive, meta: &Value, share: Option<State>) -> Map<String, Value> {
     let id = meta["id"].as_str().unwrap_or_default();
-    let host = &archive.host;
-    let registered = |k: &str| host.stored(id, meta, k) || index::location(meta, k) == "removed";
     let mut out = Map::new();
     if let Some(share) = share {
+        let folder = archive.host.folder(id);
+        let registered = crate::archive::MEDIA_KINDS
+            .into_iter()
+            .filter_map(|kind| {
+                let place = index::location(meta, kind);
+                let local = place == "local" && folder.join(kind).is_file();
+                (place == "removed"
+                    || index::is_archived_location(&place)
+                    || place == "local" && (local || index::remote(meta, kind).is_some()))
+                .then_some((kind, (place, local)))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
         let mut states = Map::new();
         for (source, original, mp4) in SOURCES {
             let found = [original, mp4]
                 .into_iter()
-                .filter(|k| registered(k))
-                .map(|k| archive.indexed_state(id, meta, k, share))
+                .filter_map(|k| {
+                    registered
+                        .get(k)
+                        .map(|(_, local)| Archive::indexed_state_with_local(meta, k, share, *local))
+                })
                 .min_by_key(|s| STATE_RANK.iter().position(|r| r == s).unwrap_or(0));
             if let Some(state) = found {
                 states.insert(source.into(), json!(state));
@@ -387,15 +401,11 @@ pub fn list_fields(archive: &Archive, meta: &Value, share: Option<State>) -> Map
         }
         let mut locations = Map::new();
         for (part, kinds) in parts() {
-            let where_: Vec<String> = kinds
-                .iter()
-                .filter(|k| registered(k))
-                .map(|k| index::location(meta, k))
-                .collect();
-            if let Some(w) = ["nas", "gdrive", "local", "removed"]
-                .into_iter()
-                .find(|w| where_.iter().any(|x| x == w))
-            {
+            if let Some(w) = ["nas", "gdrive", "local", "removed"].into_iter().find(|w| {
+                kinds
+                    .iter()
+                    .any(|k| registered.get(k).is_some_and(|(place, _)| place == w))
+            }) {
                 locations.insert(part.into(), json!(w));
             }
         }

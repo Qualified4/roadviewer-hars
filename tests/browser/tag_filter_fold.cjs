@@ -23,16 +23,27 @@ const logs=Array.from({length:50},(_,i)=>({id:'s'+i,name:`0000041b--a1b2c3d4e5 /
     assert.equal(await page.locator('#logChips').evaluate(e=>getComputedStyle(e).flexWrap),'nowrap');
     await page.close();continue;
    }
+   const more=page.locator('.chip-more');
+   await more.waitFor();
+   const toggle=async expanded=>{
+    await more.click();
+    await page.waitForFunction(expanded=>{
+     const button=document.querySelector('.chip-more');
+     return !button.hidden&&button.getAttribute('aria-expanded')===String(expanded)
+       && (expanded?button.textContent.trim()==='접기':/^\+\d+개 더보기/.test(button.textContent));
+    },expanded);
+    return state();
+   };
    let s=await state();
    assert.equal(s.rows,2,'folded to two rows at '+width);assert.equal(s.moreRow,1,'the more chip ends the second row');
    assert(s.hidden>0&&s.more===`+${s.hidden}개 더보기`,'the more chip counts the folded tags: '+JSON.stringify(s));
-   await page.locator('.chip-more').click();s=await state();
+   s=await toggle(true);
    assert.equal(s.hidden,0,'더보기 shows every tag');assert(s.rows>2);assert.equal(s.more,'접기');assert.equal(s.expanded,'true');
-   await page.locator('.chip-more').click();assert.equal((await state()).more,`+${(await state()).hidden}개 더보기`);
-   await page.locator('.chip-more').click();assert.equal((await state()).more,'접기');
+   s=await toggle(false);assert.equal(s.more,`+${s.hidden}개 더보기`);
+   assert.equal((await toggle(true)).more,'접기');
    // Picking a tag from the unfolded rows, then folding: the selected tag moves to the front and stays visible.
    await page.locator('.filter-chip[data-filter="tag:tag:태그45"]').click();
-   await page.locator('.chip-more').click();s=await state();assert.equal(s.rows,2);
+   s=await toggle(false);assert.equal(s.rows,2);
    const picked=page.locator('.filter-chip[data-filter="tag:tag:태그45"]');
    assert(await picked.isVisible(),'the selected tag is never folded away');assert.equal(await picked.getAttribute('aria-pressed'),'true');
    assert.equal(await page.locator('.log-row:not([hidden])').count()>=0,true);

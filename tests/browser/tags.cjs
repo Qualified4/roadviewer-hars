@@ -29,7 +29,7 @@ http.serve_forever()`],{env:{...process.env,RV_DATA:dir,RV_INGRESS_ONLY:'0'},std
   assert((await page.locator('body').evaluate(e=>getComputedStyle(e).fontFamily)).includes('Pretendard Variable'));
   const row=id=>page.locator(`.log-row[data-id="${id}"]`),dialog=page.locator('.tag-dialog');
   // An unchanged list is answered 304 on the poll and stays as it was; a change made elsewhere arrives on the next poll.
-  {const unchanged=await page.waitForResponse(r=>r.url().endsWith('/api/logs')&&r.status()===304);assert(unchanged.request().headers()['if-none-match'],'the poll names the list it holds');
+  {const unchanged=await page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/api/logs')&&r.status()===304);assert(unchanged.request().headers()['if-none-match'],'the poll names the list it holds');
    assert.equal(await page.locator('.log-row').count(),2);assert.equal(await page.locator('#error').textContent(),'');
    const tag=tags=>page.request.post(base+'api/logs/'+ids[1]+'/tags',{headers:{'X-RoadViewer-Request':'1'},data:{tags}});
    assert((await tag([{name:'다른 기기',color:'cyan'}])).ok());await row(ids[1]).getByText('다른 기기',{exact:true}).waitFor();
@@ -107,7 +107,7 @@ http.serve_forever()`],{env:{...process.env,RV_DATA:dir,RV_INGRESS_ONLY:'0'},std
   // Web-owned filter works in the Ingress shell and remains applied during polling.
   const chip=name=>page.locator('#logChips .filter-chip').filter({hasText:name});
   await chip('야간 주행').click();assert.equal(await chip('야간 주행').getAttribute('aria-pressed'),'true');assert(await row(ids[0]).isVisible());assert(await row(ids[1]).isHidden());
-  await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/logs')),page.locator('#refresh').click()]);await page.waitForFunction(()=>!document.getElementById('refresh').disabled);assert(await row(ids[1]).isHidden());
+  await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/api/logs')),page.locator('#refresh').click()]);await page.waitForFunction(()=>!document.getElementById('refresh').disabled);assert(await row(ids[1]).isHidden());
   await chip('태그 없음').click();assert(await row(ids[0]).isHidden());assert(await row(ids[1]).isVisible());
   await chip('전체').click();assert(await row(ids[0]).isVisible());assert(await row(ids[1]).isVisible());
   // Existing tags are searchable and selecting one reuses its color.

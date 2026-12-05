@@ -1219,3 +1219,9 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
  #deviceSubNav{width:100%}
  #deviceSubNav>button{padding:4px 8px;font-size:12px}
 }
+
+/* The list and its cards reserve the first-screen space while the summary loads. */
+.log-placeholder{min-height:144px;margin:8px 0;border:1px solid var(--line);border-radius:16px;background:var(--surface);display:flex;align-items:center;gap:16px;padding:16px}
+.log-placeholder::before,.log-placeholder::after{content:"";display:block;border-radius:8px;background:var(--line-strong)}
+.log-placeholder::before{width:80px;height:64px}
+.log-placeholder::after{width:min(48%,240px);height:24px}

@@ -180,16 +180,25 @@ impl Archive {
     /// Python `indexed_state`: the library list's state from the index and the archive's state (`share`), so the
     /// list never stats the archive per file.
     pub fn indexed_state(&self, id: &str, meta: &Value, kind: &str, share: State) -> ResolveState {
+        let local =
+            index::location(meta, kind) == "local" && self.host.folder(id).join(kind).is_file();
+        Self::indexed_state_with_local(meta, kind, share, local)
+    }
+
+    pub(crate) fn indexed_state_with_local(
+        meta: &Value,
+        kind: &str,
+        share: State,
+        local: bool,
+    ) -> ResolveState {
         let e = index::entry(meta, kind);
         let where_ = e["location"].as_str().unwrap_or("local");
         if where_ == "removed" {
             return "missing";
         }
-        let local = self.host.folder(id).join(kind);
-        let remote_only =
-            where_ == "local" && index::remote(meta, kind).is_some() && !local.is_file();
+        let remote_only = where_ == "local" && index::remote(meta, kind).is_some() && !local;
         if !index::is_archived_location(where_) && !remote_only {
-            if !local.is_file() {
+            if !local {
                 return "missing";
             }
             return if where_ == "local" && e["error"] == "remote_mismatch" || !error_set(&e) {

@@ -5,7 +5,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{Mutex, RwLock};
@@ -115,6 +118,7 @@ pub async fn prospective_path(path: &Path) -> std::io::Result<PathBuf> {
 
 pub struct Store {
     pub root: PathBuf,
+    pub(crate) list_revision: AtomicU64,
     pub records: RwLock<BTreeMap<String, Value>>,
     record_locks: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
     pub registration: Mutex<()>,
@@ -193,6 +197,7 @@ impl Store {
         Ok(Arc::new(Self {
             root,
             prepared,
+            list_revision: AtomicU64::new(0),
             records: RwLock::new(records),
             record_locks: Mutex::new(BTreeMap::new()),
             registration: Mutex::new(()),
@@ -224,6 +229,9 @@ impl Store {
             .cloned()
             .ok_or_else(|| missing("not_found"))
     }
+    pub(crate) fn invalidate_list(&self) {
+        self.list_revision.fetch_add(1, Ordering::Release);
+    }
     pub async fn save_meta(&self, meta: Value) -> Result<()> {
         let name = meta["id"]
             .as_str()
@@ -232,7 +240,9 @@ impl Store {
             .to_owned();
         atomic_json(&self.root.join(&name).join("meta.json"), &meta).await?;
         let folder = self.root.join(&name);
-        self.records.write().await.insert(name, meta);
+        let mut records = self.records.write().await;
+        records.insert(name, meta);
+        self.invalidate_list();
         crate::track::invalidate_recording(&folder);
         Ok(())
     }

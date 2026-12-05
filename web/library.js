@@ -1,7 +1,8 @@
 'use strict';const $=id=>document.getElementById(id);let selected=[],busy=false,cleaning=false,refreshing=false,progressRequest=null,listRevision=0,listRequest=null;const logRows=new Map(),logGroups=new Map();
 // Every drive starts folded when the list opens; what was unfolded is not remembered (an older build saved it).
 try{localStorage.removeItem('roadviewer-expanded-routes')}catch{}
-let uploadController=null,networkRestarting=false;
+let uploadController=null;
+const deviceNetwork={restarting:false,busy:()=>busy};
 let concurrencySaving=false,concurrencyRevision=0,savedConcurrency=1,savedAutoConvert=true;
 const names={unconverted:'미변환',queued:'대기 중',processing:'처리 중',ready:'재생 가능',error:'변환 실패'};
 let bulkSelection=null;
@@ -123,9 +124,18 @@ const linkedTab=hash=>{
  if(hash==='#devices'||hash.startsWith('#devices/')||hash==='#diagnostics'||hash==='#snapshots')return 'devices';
  return hash.slice(1);
 };
+function loadLinkedTab(tab){
+ queueMicrotask(()=>{
+  if(!libraryScoped||libraryDisposed)return;
+  if(tab==='storage'||tab==='devices')ensureLibraryTab('storage-devices').catch(tabError);
+  if(tab==='devices'&&/#(?:devices\/)?(?:diagnostics|snapshots)$/.test(window.location.hash))
+   ensureLibraryTab('diagnostics').then(()=>window.rvSyncDeviceHash?.()).catch(tabError);
+  if(tab==='logs'&&['#map','#drive-map'].includes(window.location.hash))ensureLibraryTab('maps').catch(tabError);
+ });
+}
 function selectTab(tab,{focus=false,hash=true}={}){
  if(!LIBRARY_TABS.includes(tab))tab='logs';
- const changed=libraryTab!==null&&libraryTab!==tab;libraryTab=tab;
+ const changed=libraryTab!==null&&libraryTab!==tab;libraryTab=tab;loadLinkedTab(tab);
  for(const button of tabButtons){
   const on=button.dataset.tab===tab,panel=$(button.getAttribute('aria-controls'));
   button.setAttribute('aria-selected',String(on));button.tabIndex=on?0:-1;
@@ -149,7 +159,8 @@ function readLinkedTab(){
  if(window.location.pathname!==location.pathname)return;
  const tab=linkedTab(window.location.hash);
  if(LIBRARY_TABS.includes(tab)&&tab!==libraryTab)selectTab(tab,{hash:false});
- if(tab==='devices')window.rvSyncDeviceHash?.();
+ if(tab==='devices'){loadLinkedTab(tab);window.rvSyncDeviceHash?.()}
+ if(tab==='logs'&&['#map','#drive-map'].includes(window.location.hash))loadLinkedTab(tab);
 }
 window.addEventListener('hashchange',readLinkedTab);
 {
@@ -158,7 +169,7 @@ window.addEventListener('hashchange',readLinkedTab);
  selectTab(LIBRARY_TABS.includes(linked)?linked:saved,{hash:false});
 }
 
-// Header summary: local usage against the limit, and the archive connection (filled by storage-devices.js).
+// The header also shows local usage and archive state while the settings tabs are closed.
 const headerStorage={used:null,max:null,logs:null,archive:null};
 const sameUnitSize=(used,max)=>{const a=storageSize(used),b=storageSize(max),unit=b.split(' ')[1];return a.split(' ')[1]===unit?`${a.split(' ')[0]}/${b}`:`${a} / ${b}`};
 function syncHeaderStorage(){
@@ -173,6 +184,26 @@ function syncHeaderStorage(){
  const archive=headerStorage.archive,dot=$('headerArchive');dot.hidden=!archive;
  if(archive){$('headerArchiveText').textContent=archive.text;dot.dataset.state=archive.state}
 }
+// The library header: local usage against the limit and the archive connection, from the same storage block.
+function showHeaderStorage(s){
+ headerStorage.used=s.used_bytes;headerStorage.max=s.max_bytes;const a=s.archive,drive=a?.backend==='gdrive';
+ const text=!a?.enabled?null:drive?gdriveStatusText(a.gdrive||{},a.state):ARCHIVE_STATES[a.state]||'확인 중';
+ headerStorage.archive=text?{text:(drive?'Drive ':'NAS ')+text,state:text==='연결됨'?'ok':text==='확인 중'?'checking':'error'}:null;
+ syncHeaderStorage();
+}
+// Every 3 s while the archive reads 'checking' (the server answers as soon as its probe is back), every 10 s otherwise.
+const HEADER_CHECKING_MS=3000,HEADER_MS=10000;let headerTimer=null;
+async function refreshHeaderStorage(){
+ clearTimeout(headerTimer);
+ if(!document.hidden&&$('storageSettings').hidden)try{showHeaderStorage(await api('api/settings/storage',{signal:AbortSignal.timeout(60000)}))}catch{}
+ headerTimer=setTimeout(refreshHeaderStorage,headerStorage.archive?.state==='checking'?HEADER_CHECKING_MS:HEADER_MS);
+}
+const ARCHIVE_STATES={connected:'연결됨',unavailable:'연결 불가',checking:'확인 중'};
+function gdriveStatusText(g,state){
+ if(!g.connected)return '연결 안 됨';
+ return g.last_auth_error?'인증 만료':ARCHIVE_STATES[state]||'확인 중';
+}
+const settingsRequest=(url,body,method='POST')=>api(url,{method,headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
 function showUploadPill(percent){
  const pill=$('uploadPill');pill.hidden=percent===null;if(percent===null)return;
  $('uploadPillText').textContent=`업로드 ${percent}%`;pill.style.setProperty('--upload',String(percent/100));
@@ -256,12 +287,12 @@ function recordingActions(m){
  };
  if(m.status==='queued'){const queued=document.createElement('button');queued.type='button';queued.textContent=names.queued;queued.disabled=true;queued.className='recording-pending';actions.append(queued)}
  (removing?menu:actions).append(conversion);
- if(m.download_options)menuButton(menu,'다운로드',()=>openRecordingDownload([m]));
+ if(m.download_options||listIsSummary)menuButton(menu,'다운로드',()=>downloadLogs([m]));
  menuButton(menu,'태그 편집',()=>editRecordingTags([m],()=>refresh()),'tag-edit');
- if(m.has_track)menuButton(menu,'지도에서 보기',()=>window.rvMaps?.showSegment(m.id),'map-segment');
+ if(m.has_track)menuButton(menu,'지도에서 보기',()=>openSegmentMap(m.id),'map-segment');
  menuButton(menu,'로그 이름 복사',()=>ensureRow(m.id)?.row.querySelector('.log-name .copy-recording')?.click(),'copy-name');
  const pin=menuButton(menu,m.pinned?'구간 고정 해제':'구간 고정',()=>pinRecording(m,pin),'pin-recording');pin.setAttribute('aria-pressed',String(!!m.pinned));
- if(!m.download_options)for(const item of recordingDownloads(m,''))menu.append(downloadLink(item));
+ if(!m.download_options&&!listIsSummary)for(const item of recordingDownloads(m,''))menu.append(downloadLink(item));
  const del=document.createElement('button');del.type='button';del.className='delete';del.textContent='완전 삭제';
  del.onclick=async()=>{
   if(!confirm(`${m.name}
@@ -286,7 +317,7 @@ function routeActions(group,ready,convertible){
  pin.title=partial?`${pinnedCount}/${group.logs.length}개 구간 고정됨 · 전체 구간 고정`:allPinned?'전체 구간 고정 해제':'전체 구간 고정';pin.setAttribute('aria-label',pin.title);pin.setAttribute('aria-pressed',partial?'mixed':String(allPinned));pin.disabled=!!group.pinning;
  pin.innerHTML=PIN_ICON;pin.onclick=()=>pinLogGroup(group,!allPinned);actions.append(pin);
  const {more,menu}=moreMenu('주행 관리 메뉴');
- menuButton(menu,'전체 구간 다운로드',()=>openRecordingDownload(group.logs.map(log=>({...log,download_options:log.download_options||[]}))));
+ menuButton(menu,'전체 구간 다운로드',()=>downloadLogs(group.logs));
  menuButton(menu,'전체 구간 태그 편집',()=>editRecordingTags(group.logs,()=>refresh(),true));
  actions.append(more);return actions;
 }
@@ -294,13 +325,13 @@ function routeActions(group,ready,convertible){
 function recordingChanged(m){
  listRequest?.abort();listRevision++;refreshing=false;
  const cached=logRows.get(m.id);if(!cached)return;
- cached.signature=null;cached.status=m.status;cached.log={...cached.log,...m};
+ listShown=null;cached.signature=null;cached.status=m.status;cached.log={...cached.log,...m};
  // A row not built yet keeps only the data: it is built from cached.log.
  if(cached.row){
   cached.state.className=m.status==='processing'?'state state-processing':'state';cached.state.dataset.status=m.status;showState(cached.state,m);
   const actions=recordingActions(m);cached.actions.replaceWith(actions);cached.actions=actions;
  }
- for(const group of logGroups.values()){const index=group.logs.findIndex(log=>log.id===m.id);if(index<0)continue;group.logs[index]={...group.logs[index],...m};if(group.firstLog.id===m.id)group.firstLog=group.logs[index];syncGroupActions(group)}
+ for(const group of logGroups.values()){const index=group.logs.findIndex(log=>log.id===m.id);if(index<0)continue;group.logs[index]={...group.logs[index],...m};if(group.firstLog.id===m.id)group.firstLog=group.logs[index];if(group.element)syncGroupActions(group)}
 }
 document.addEventListener('click',e=>document.querySelectorAll('.recording-more[open]').forEach(more=>{if(!more.contains(e.target))more.open=false}));
 // A touch outside an open menu only closes it: the row, button or card under the finger is not activated as well.
@@ -315,7 +346,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelect
 // Hand off the selected name so the replay title is available immediately.
 document.addEventListener('click',e=>{
  const link=e.target.closest?.('a.replay'),id=link?.getAttribute('href').split('/').filter(Boolean).at(-1),cached=id&&logRows.get(id);if(!cached)return;
- try{sessionStorage.setItem('rv-route',JSON.stringify({id,text:cached.display}))}catch{}
+ try{sessionStorage.setItem('rv-route',JSON.stringify({id,text:recordingIdentity(cached.log.name,cached.log.files).display}))}catch{}
 });
 // Phones: a ready segment row plays when tapped anywhere outside its own controls.
 document.addEventListener('click',e=>{
@@ -332,9 +363,27 @@ const STORAGE_PLACE_NAMES={local:'Home Assistant',gdrive:'Google Drive',nas:'NAS
 const storageIcon=d=>`<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const STORAGE_ICONS={local:storageIcon('<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 14h.01M11 14h6"/>'),gdrive:storageIcon('<path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6.1 9.2 4.5 4.5 0 0 0 7 18z"/>'),nas:storageIcon('<rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M8 7.5h.01M8 16.5h.01"/>'),removed:storageIcon('<path d="M5 12h14"/>')};
 // Each part of one recording and where it is kept; nothing for a recording that is still uploading.
+const CAMERA_SOURCES=['front','wide','qcamera'];
+let listIsSummary=false;
+function cameraSources(m){
+ return m.camera_mask?CAMERA_SOURCES.filter((_,i)=>(m.camera_mask&(1<<i))!==0):(m.video_downloads||[]).map(video=>video.source);
+}
+async function downloadLogs(logs,source='',mode){
+ try{
+  const items=new Array(logs.length);let next=0;
+  async function read(){
+   while(next<logs.length){
+    const i=next++,log=logs[i],row=log.download_options||!listIsSummary?log:await api(`api/logs/${encodeURIComponent(log.id)}`);
+    items[i]={...row,download_options:row.download_options||[]};
+   }
+  }
+  await Promise.all(Array.from({length:Math.min(8,logs.length)},read));
+  openRecordingDownload(items,source,mode);
+ }catch(e){error(e.message)}
+}
 function storagePlaces(m){
  if(m.status==='uploading')return [];
- const known=m.storage_locations||{},present=new Set([...Object.keys(known),'rlog',...(m.video_downloads||[]).map(video=>video.source)]);
+ const known=m.storage_locations||{},present=new Set([...Object.keys(known),'rlog',...cameraSources(m)]);
  return STORAGE_PARTS.filter(([part])=>present.has(part)).map(([part,label])=>({part,label,place:STORAGE_PLACES[known[part]]?known[part]:'local'}));
 }
 // One line for where a recording is kept: "모두 로컬", "로그 로컬 · 영상 Drive", or "혼합" when the cameras differ.
@@ -448,21 +497,22 @@ function driveLine(drive){
 function unionTags(logs){const tags=new Map();for(const log of logs)for(const tag of log.tags||[])if(!tags.has(tagKey(tag.name)))tags.set(tagKey(tag.name),tag);return [...tags.values()]}
 const segmentProgress=id=>logRows.get(id)?.state?.querySelector('.state-progress>span')?.style.getPropertyValue('--progress')||'0';
 function syncRouteBar(group){
+ if(!group.bar)return;
  for(const block of group.bar.children)if(block.dataset.status==='processing'&&block.dataset.id)block.style.setProperty('--progress',segmentProgress(block.dataset.id));
 }
 // The route card summarises its segments; only changed parts are rebuilt so polling never flickers.
 function syncRouteCard(group,route){
  const logs=group.logs,thumb=cardThumbnail(group),duration=logs.reduce((sum,log)=>sum+(Number.isFinite(log.duration)?log.duration:0),0);
- const statusSignature=JSON.stringify([route.title,group.firstLog.id,group.firstLog.started_at,group.firstLog.uploaded,logs.map(log=>[log.id,log.status,log.duration,log.tags,log.drive_summary,log.storage_locations,log.video_downloads?.length,log.name])]);
+ const statusSignature=JSON.stringify([route.title,group.firstLog.id,group.firstLog.started_at,group.firstLog.uploaded,logs.map(log=>[log.id,log.status,log.duration,log.tags,log.drive_summary,log.storage_locations,log.camera_mask||log.video_downloads?.map(video=>video.source),log.name])]);
  setThumbnail(group.thumb,thumbnailUrl(thumb));
  if(group.cardSignature!==statusSignature){
   group.cardSignature=statusSignature;
   const started=startDate(group.firstLog),uploaded=uploadDate(group.firstLog),when=started?clockText(started)+' 출발':uploaded?'업로드 '+clockText(uploaded):null;
   group.time.textContent=route.segment===null?route.title:when||route.title;
-  group.time.title=`첫 구간${group.firstSegment===null?'':' '+group.firstSegment}${started?' · 출발 '+started.toLocaleString():''} · 업로드 ${uploaded?uploaded.toLocaleString():'일시 없음'}`;
+  group.time.title=`첫 구간${group.firstSegment===null?'':' '+group.firstSegment}${started?' · 출발 '+localeText(started):''} · 업로드 ${uploaded?localeText(uploaded):'일시 없음'}`;
   group.name.textContent=route.segment===null?when||'기타 로그':route.title;
   group.duration.hidden=!duration;group.duration.textContent=durationText(duration);
-  group.tags.replaceWith(group.tags=recordingTagBadges(unionTags(logs),'fit'));group.tags.classList.add('route-tags');
+  group.tags.replaceWith(group.tags=recordingTagBadges(unionTags(logs),'fit',chipScroller.matches?6:16));group.tags.classList.add('route-tags');
   // Up to 20 segments: one block each. Longer drives show their first 20 blocks and a "+" in the colour of the most
   // urgent status among the rest (failed, processing, queued, unconverted, ready), so a long drive never looks like a
   // single segment and work still running further on stays visible. The card's title already gives the exact count.
@@ -522,7 +572,8 @@ async function pinLogGroup(group,pinned){
  }catch(e){error(`전체 구간 고정${pinned?'':' 해제'}: ${done}/${targets.length}개 변경 완료. ${e.message}`)}
  finally{group.pinning=false;group.element.querySelectorAll('.pin-recording').forEach(button=>button.disabled=false);syncGroupActions(group);await refresh()}
 }
-function createLogGroup(route){
+function createLogGroup(group){
+ const {route}=group;
  const element=document.createElement('details'),summary=document.createElement('summary'),main=document.createElement('div'),heading=document.createElement('div'),time=document.createElement('h3'),meta=document.createElement('span'),name=document.createElement('span'),count=document.createElement('span'),bar=document.createElement('div'),facts=document.createElement('div'),chevron=document.createElement('button'),body=document.createElement('div'),actions=document.createElement('div');
  const thumb=thumbnailBox('route-thumb'),duration=document.createElement('span');duration.className='route-duration';thumb.append(duration);
  element.className='log-route';element.dataset.route=route.key;element.open=false;
@@ -536,7 +587,7 @@ function createLogGroup(route){
  chevron.onclick=event=>{event.preventDefault();event.stopPropagation();prepareUnfold(group);window.rvDisclosure.animate(element)};
  element.addEventListener('toggle',()=>{chevron.setAttribute('aria-expanded',String(element.open));chevron.setAttribute('aria-label',element.open?'구간 접기':'구간 펼치기')});
  actions.className='log-route-actions';summary.append(thumb,main,actions,chevron);body.className='log-route-segments';element.append(summary,body);
- const group={element,body,count,actions,thumb,duration,time,name,tags,bar,facts};
+ Object.assign(group,{element,body,count,actions,thumb,duration,time,name,tags,bar,facts});
  summary.addEventListener('click',event=>{
   // Menus and buttons in the header act on their own; a click on a menu's padding must not fold the card. The empty
   // rest of the actions row (beside the buttons, e.g. under the thumbnail on phones) folds it like the rest of the card.
@@ -547,39 +598,80 @@ function createLogGroup(route){
  return group;
 }
 const listDays=new Map();
+const FIRST_CARDS=12,CARD_BATCH=6;
+let groupOrder=[],orderedDays=new Map(),cardJob=null;
 function arrangeLogGroups(logs,entries){
  const groups=new Map();
- logs.forEach((log,i)=>{
-  const route=logRoute(log);let group=groups.get(route.key);
-  if(!group){group=logGroups.get(route.key);if(!group){group=createLogGroup(route);logGroups.set(route.key,group)}
-   group.logs=[];group.entries=[];group.firstLog=log;group.firstSegment=route.segment;group.route=route;groups.set(route.key,group)}
+ for(let i=0;i<logs.length;i++){
+  const log=logs[i],route=logRoute(log);let group=groups.get(route.key);
+  if(!group){
+   group=logGroups.get(route.key)||{};
+   group.logs=[];group.entries=[];group.firstLog=log;group.firstSegment=route.segment;group.route=route;
+   groups.set(route.key,group);logGroups.set(route.key,group);
+  }
   if(route.segment!==null&&(group.firstSegment===null||route.segment<group.firstSegment)){group.firstLog=log;group.firstSegment=route.segment}
   group.logs.push(log);group.entries.push(entries[i]);
- });
- // A card lists its segments from 0 down, whatever order the server gives (newest upload first); unnumbered logs last,
- // in the server's order.
- const segmentOf=log=>logRoute(log).segment??Infinity;
+ }
+ const days=new Map();
  for(const group of groups.values()){
+  const segmentOf=log=>logRoute(log).segment??Infinity;
   const order=group.logs.map((_,i)=>i).sort((a,b)=>segmentOf(group.logs[a])-segmentOf(group.logs[b])||a-b);
   group.logs=order.map(i=>group.logs[i]);group.entries=order.map(i=>group.entries[i]);
-  placeRows(group);syncRouteCard(group,group.route);syncGroupActions(group);
+  const date=logDate(group.firstLog),key=dayKey(date);
+  if(!days.has(key))days.set(key,{date,groups:[]});
+  days.get(key).groups.push(group);
  }
- // Date sections in the server's order (newest routes first); a day collects its routes where it first appears.
- const days=new Map();
- for(const group of groups.values()){const date=logDate(group.firstLog),key=dayKey(date);if(!days.has(key))days.set(key,{date,groups:[]});days.get(key).groups.push(group.element)}
- const sections=[...days].map(([key,{date,groups}])=>{
-  let day=listDays.get(key);
-  if(!day){const element=document.createElement('section'),title=document.createElement('h3'),list=document.createElement('div');element.className='log-day';element.dataset.day=key;title.className='log-day-title';list.className='log-day-routes';element.append(title,list);day={element,title,list};listDays.set(key,day)}
-  const [relative,full]=dayLabel(date),label=relative+'|'+full;
-  if(day.label!==label){day.label=label;day.title.replaceChildren(...[relative,full].filter(Boolean).map(text=>Object.assign(document.createElement('span'),{textContent:text})))}
-  reconcileLogs(day.list,groups);return day.element;
- });
- reconcileLogs($('list'),sections);
  for(const key of listDays.keys())if(!days.has(key))listDays.delete(key);
- for(const key of logGroups.keys())if(!groups.has(key))logGroups.delete(key);
- groupOrder=[...days.values()].flatMap(day=>day.groups.map(element=>logGroups.get(element.dataset.route)));
+ for(const key of logGroups.keys())if(!groups.has(key)){cancelGroupChunks(logGroups.get(key));logGroups.delete(key)}
+ orderedDays=days;
+ groupOrder=[...days.values()].flatMap(day=>day.groups);
+ for(const [i,group] of groupOrder.entries()){
+  if(i<FIRST_CARDS||group.element)mountCard(group);
+ }
+ placeCards();scheduleCards();
  $('logCounts').textContent=`주행 ${groups.size}번 · 구간 ${logs.length}개 · 재생 가능 ${logs.filter(log=>log.status==='ready').length}개`;
 }
+function mountCard(group){
+ if(!group.element)createLogGroup(group);
+ for(const entry of group.entries)if(entry.status==='processing'&&!entry.row)buildRow(entry);
+ placeRows(group);syncRouteCard(group,group.route);syncGroupActions(group);syncCardFilter(group);
+}
+function placeCards(){
+ const sections=[];
+ for(const [key,{date,groups}] of orderedDays){
+  const cards=groups.flatMap(group=>group.element?[group.element]:[]);if(!cards.length)continue;
+  let day=listDays.get(key);
+  if(!day){
+   const element=document.createElement('section'),title=document.createElement('h3'),list=document.createElement('div');
+   element.className='log-day';element.dataset.day=key;title.className='log-day-title';list.className='log-day-routes';element.append(title,list);
+   day={element,title,list};listDays.set(key,day);
+  }
+  const [relative,full]=dayLabel(date),label=relative+'|'+full;
+  if(day.label!==label){day.label=label;day.title.replaceChildren(...[relative,full].filter(Boolean).map(text=>Object.assign(document.createElement('span'),{textContent:text})))}
+  reconcileLogs(day.list,cards);day.element.hidden=cards.every(card=>card.hidden);sections.push(day.element);
+ }
+ reconcileLogs($('list'),sections);
+}
+function mountCards(predicate,limit=Infinity,deadline){
+ let mounted=0;
+ for(const group of groupOrder){
+  if(group.element||!predicate(group))continue;
+  mountCard(group);mounted++;
+  if(mounted>=limit||deadline&&deadline.timeRemaining()<2)break;
+ }
+ if(mounted){placeCards();mapPreviews.syncCards()}
+}
+function scheduleCards(){
+ if(cardJob||groupOrder.every(group=>group.element))return;
+ // Give the first cards a paint before the browser starts on the rest.
+ cardJob=requestAnimationFrame(()=>{cardJob=requestAnimationFrame(()=>{
+  const batch=deadline=>{cardJob=null;mountCards(()=>true,CARD_BATCH,deadline);scheduleCards();scheduleRowBuild()};
+  cardJob=window.requestIdleCallback?requestIdleCallback(batch,{timeout:120}):requestAnimationFrame(()=>batch());
+ })});
+}
+window.addEventListener('scroll',()=>{
+ if(!document.hidden&&scrollY+innerHeight>=document.documentElement.scrollHeight-160)mountCards(()=>true);
+},{passive:true});
 function renderRow(m,cached){
  const row=cached?.row||document.createElement('div');row.className=cached?'log-row is-update':'log-row';row.dataset.id=m.id;row.dataset.status=m.status;
  const thumb=cached?.thumb||thumbnailBox('log-thumb'),info=cached?.info||document.createElement('div'),title=cached?.title||document.createElement('div'),state=cached?.state||document.createElement('span');
@@ -594,8 +686,8 @@ function renderRow(m,cached){
  title.append(recordingTagBadges(m.tags,'fit'));
  setThumbnail(thumb,m.status==='ready'?thumbnailUrl(m):null);
  const meta=document.createElement('div');meta.className='log-meta';
- const cameras=(m.video_downloads||[]).length,videoText=m.video?(cameras>1?`영상 ${cameras}종`:'영상 있음'):'영상 없음';
- const metaStart=(m.duration!=null?m.duration.toFixed(1)+'초 · ':'')+`보관 파일 ${storageSize(m.bytes)} · 변환 ${storageSize(m.prepared_bytes)} · `,videoState=mediaState(m.video_state);
+ const cameras=cameraSources(m).length,videoText=m.video?(cameras>1?`영상 ${cameras}종`:'영상 있음'):'영상 없음';
+ const metaStart=(m.duration!=null?m.duration.toFixed(1)+'초 · ':'')+`보관 파일 ${storageSize(m.bytes)} · 변환 ${storageSize(m.prepared_bytes)} · `,videoState=m.video_status||mediaState(m.video_state);
  if(videoState){const badge=document.createElement('span');badge.className='media-state media-state-'+videoState;badge.textContent=MEDIA_STATE_LABELS[videoState];meta.append(metaStart,badge)}else meta.textContent=metaStart+videoText;
  const lines=[title,meta],where=storageSummary(m);
  if(where){const line=document.createElement('div');line.className='log-storage';line.append(storageLine(where,storagePlaces(m).map(p=>`${p.label}: ${STORAGE_PLACE_NAMES[p.place]}`).join('\n')));if(where==='혼합')line.append(storageParts(m));lines.push(line)}
@@ -612,11 +704,11 @@ function renderRow(m,cached){
 // the list down; a card that opens first builds its own rows right then (prepareUnfold, before the fold measures them,
 // or the observer below for [open] set by code), and selection mode, which works on every row, builds the rest at once
 // (buildAllRows).
-let groupOrder=[],rowBuild=null;
+let rowBuild=null;
 // update: the row is not new (a folded card's): it skips the new-row entrance (motion.css) when its card unfolds.
 function buildRow(entry,update=true){
  if(entry.row)return entry;
- Object.assign(entry,renderRow(entry.log,null));if(update)entry.row.classList.add('is-update');entry.row.hidden=!!entry.hidden;return entry;
+ entry.signature=rowSignature(entry.log);Object.assign(entry,renderRow(entry.log,null));if(update)entry.row.classList.add('is-update');entry.row.hidden=!!entry.hidden;return entry;
 }
 // A card's body holds its rows in the card's segment order. A folded card whose rows are only partly built keeps the
 // ones already shown (minus removed logs) and takes the new ones once all are built: every change to the list costs a
@@ -669,13 +761,13 @@ function prepareUnfold(group){
  }
  buildGroupRows(group);group.entries.forEach(entry=>entry.row.classList.add('is-update'));
 }
-function buildAllRows(){for(const group of logGroups.values())buildGroupRows(group)}
-function ensureRow(id){const entry=logRows.get(id);if(entry&&!entry.row)buildGroupRows(groupOrder.find(group=>group.entries.includes(entry)));return entry}
+function buildAllRows(){mountCards(()=>true);for(const group of logGroups.values())buildGroupRows(group)}
+function ensureRow(id){const entry=logRows.get(id);if(entry&&!entry.row){const group=logGroups.get(logRoute(entry.log).key);mountCards(item=>item===group);buildGroupRows(group)}return entry}
 // The background fills the cards that start within the first BACKGROUND_ROWS rows of the list (the latest drives); a
 // card further down gets its rows when it opens. Building every row of a long list (900 logs: 52,000 elements) kept a
 // phone busy for 6 seconds after each load and made every later restyle of the page slower.
 const BACKGROUND_ROWS=120;
-function backgroundGroups(){const groups=[];let before=0;for(const group of groupOrder){if(before>=BACKGROUND_ROWS)break;if(group.entries.some(entry=>!entry.row))groups.push(group);before+=group.entries.length}return groups}
+function backgroundGroups(){const groups=[];let before=0;for(const group of groupOrder){if(before>=BACKGROUND_ROWS)break;if(group.element&&group.entries.some(entry=>!entry.row))groups.push(group);before+=group.entries.length}return groups}
 function scheduleRowBuild(){
  if(rowBuild||!backgroundGroups().length)return;
  rowBuild=window.requestIdleCallback?{idle:requestIdleCallback(buildSlice,{timeout:400})}:{timer:setTimeout(()=>buildSlice(null),16)};
@@ -692,15 +784,66 @@ function buildSlice(deadline){
 // A card opened by code (or anything else that sets [open]) gets its rows before the next paint.
 new MutationObserver(records=>{for(const {target} of records)if(target.open&&target.matches('details.log-route')){const group=logGroups.get(target.dataset.route);if(group&&!group._chunkRaf)buildGroupRows(group)}}).observe($('list'),{subtree:true,attributes:true,attributeFilter:['open']});
 // Keep the row/title/state connected when metadata changes so CSS animations retain their live timeline.
-const listError='로그 목록을 읽을 수 없습니다.';let listFailures=0,listErrorShown=null,listShown=null;
+const listError='로그 목록을 읽을 수 없습니다.',LIST_URL='api/logs?view=summary';
+let listFailures=0,listErrorShown=null,listShown=null;
+const LIST_SNAPSHOT_VERSION=2,listStorageKey='roadviewer-log-summary:'+LIST_SNAPSHOT_VERSION+':'+location.pathname;
+// Columns are positional in storage so a snapshot can keep whole drives within its byte budget.
+const SNAPSHOT_FIELDS=['id','name','status','uploaded','started_at','duration','tags','pinned','files',
+ 'video','camera_mask','drive_summary','has_track','conversion_revision','bytes','prepared_bytes',
+ 'thumbnail','thumbnail_version','storage_locations','video_status','archive_error','auto_excluded','error'];
+function saveListSnapshot(snapshot){
+ if(!snapshot.tag||snapshot.data.view!=='summary')return;
+ const save=()=>{
+  try{
+   if(globalThis.__rvLogListCache!==snapshot||JSON.parse(localStorage.getItem(listStorageKey))?.tag===snapshot.tag)return;
+   const groups=groupOrder.slice(0,18),rows=[],encoder=new TextEncoder();
+   const source=new Map(groups.map(group=>[group.route.key,[]]));
+   for(const log of snapshot.data.logs)source.get(logRoute(log).key)?.push(log);
+   const cards=groups.slice(0,3).map(group=>({
+    time:group.time?.textContent,name:group.name?.textContent,count:group.entries.length,
+    duration:group.duration?.textContent,status:group.facts?.querySelector('.route-status')?.textContent,
+    day:dayLabel(logDate(group.firstLog)).filter(Boolean).join(' '),
+   }));
+   let size=256+encoder.encode(JSON.stringify(cards)).length;
+   for(const logs of source.values()){
+    const drive=logs.map(log=>SNAPSHOT_FIELDS.map(key=>log[key]??null));
+    const bytes=encoder.encode(JSON.stringify(drive)).length;
+    if(size+bytes>=150000)break;
+    rows.push(...drive);size+=bytes;
+   }
+   localStorage.setItem(listStorageKey,JSON.stringify({schema:LIST_SNAPSHOT_VERSION,tag:snapshot.tag,rows,cards}));
+  }catch{}
+ };
+ if(window.requestIdleCallback)requestIdleCallback(save,{timeout:1000});else setTimeout(save,0);
+}
+function showCachedList(){
+ const cached=globalThis.__rvLogListCache;
+ if(cached?.data.view==='summary'){renderList(cached);return true}
+ try{
+  const saved=globalThis.__rvStartupSnapshot||JSON.parse(localStorage.getItem(listStorageKey));
+  globalThis.__rvStartupSnapshot=null;
+  if(saved?.schema===LIST_SNAPSHOT_VERSION&&saved.tag&&Array.isArray(saved.rows)&&saved.rows.length){
+   const logs=saved.rows.map(row=>{
+    const log={};
+    for(const [i,key] of SNAPSHOT_FIELDS.entries())if(row[i]!==null)log[key]=row[i];
+    return log;
+   });
+   renderList({tag:saved.tag,data:{logs,view:'summary'}},{partial:true});return true;
+  }
+ }catch{}
+ return false;
+}
 async function refresh({poll=false}={}){
- if(busy||networkRestarting||bulkSelection?.running||document.hidden||(poll&&refreshing))return;
+ if(busy||deviceNetwork.restarting||bulkSelection?.running||document.hidden||(poll&&refreshing))return;
  // A user action supersedes any list snapshot taken before that action completed.
  listRequest?.abort();const request=listRequest=new AbortController(),revision=++listRevision;
  refreshing=true;const settingsRevision=concurrencyRevision;$('refresh').classList.add('is-loading');
  try{
   const cached=globalThis.__rvLogListCache;
-  const r=await fetch('api/logs',{cache:'no-store',signal:request.signal,headers:cached?.tag?{'If-None-Match':cached.tag}:{}});
+  const early=globalThis.__rvEarlyLogsPromise;globalThis.__rvEarlyLogsPromise=null;
+  const prefetched=early?await early:null;
+  const r=prefetched&&prefetched.status!==401?prefetched:await fetch(LIST_URL,{cache:'no-store',signal:request.signal,headers:cached?.tag?{'If-None-Match':cached.tag}:{}});
+
   let snapshot=cached;
   if(r.status!==304||!cached){
    if(r.status===401){const e=Error('Home Assistant 세션이 만료되었습니다. 페이지를 새로고침해 주세요.');e.status=401;throw e}
@@ -710,37 +853,13 @@ async function refresh({poll=false}={}){
   }
   if(revision!==listRevision||request.signal.aborted)return;
   if(globalThis.__rvLogListCache===cached){snapshot.checked=performance.now();globalThis.__rvLogListCache=snapshot}
-  // The 3-second poll of a list already on the page stops here: reading it again cost a phone about a tenth of its
-  // time with 900 logs. A refresh after an action (not a poll) always goes through the list again.
-  const shown=poll&&r.status===304&&listShown===snapshot.tag,{data}=snapshot;
+  // A conditional response never rebuilds the list that's already on screen.
+  const shown=r.status===304&&!!snapshot.tag&&listShown===snapshot.tag;
   // A list that reads again clears its own earlier failure (other messages stay).
   listFailures=0;if(listErrorShown!==null&&$('error').textContent===listErrorShown)error('');listErrorShown=null;
   if(shown)return;
-  if(!concurrencySaving&&settingsRevision===concurrencyRevision){savedConcurrency=(Number.isInteger(data.concurrency)&&data.concurrency>=1&&data.concurrency<=16)?data.concurrency:1;const select=$('concurrency');select.value=String(savedConcurrency);select.disabled=false;select.dispatchEvent(new Event('rv:sync'));savedAutoConvert=data.auto_convert!==false;syncAutoConvert()}
-  updateTagCatalog(data.logs);
-  headerStorage.used=data.storage_used_bytes;headerStorage.logs=data.logs.length;syncHeaderStorage();
-  // Uploads from a device or another browser show in the header chip too (this page's own upload drives it itself).
-  if(!busy){const u=data.uploads;showUploadPill(u&&u.total_bytes>0?Math.min(100,Math.floor(u.received_bytes/u.total_bytes*100)):null)}
-  $('uploadLimit').textContent=`한 번에 업로드할 파일 합계 최대 ${data.max_upload_mb} MB`;$('empty').hidden=!!data.logs.length;
-  // Rows of folded cards are not built here: the cards show first and their rows follow in the background (buildSlice).
-  // Built rows that changed are updated in place; a new row of an open card, one being processed (its progress shows in
-  // the card's bar) and every row during selection mode are built right away.
-  const entries=data.logs.map(m=>{
-   const {progress,...details}=m,signature=JSON.stringify(details);let cached=logRows.get(m.id);
-   if(cached?.signature===signature){if(cached.row)showState(cached.state,m);cached.log=m;return cached}
-   const identity=recordingIdentity(m.name,m.files),fields={signature,status:m.status,tags:m.tags||[],video:m.video,conversion_revision:m.conversion_revision,log:m,display:identity.display,search:searchText(m,identity)};
-   if(cached?.row)cached={...renderRow(m,cached),...fields,hidden:cached.hidden};
-   else{
-    const open=!!logGroups.get(logRoute(m).key)?.element.open;cached=Object.assign(cached||{row:null},fields);
-    if(open||m.status==='processing'||bulkSelection?.active)buildRow(cached,!open);
-   }
-   logRows.set(m.id,cached);return cached;
-  });
-  // Only rows in an open card can move on screen; rows of folded cards (most of a long list) are not measured.
-  const motion=window.RoadViewerMotion,before=new Map([...logRows].filter(([,cached])=>cached.row?.parentNode?.parentNode?.open).map(([id,cached])=>[id,motion.capture(cached.row)]));
-  const ids=new Set(data.logs.map(m=>m.id));for(const id of logRows.keys())if(!ids.has(id))logRows.delete(id);
-  arrangeLogGroups(data.logs,entries);renderChips();applyFilters();window.rvMaps?.listed(data.logs);if(motion.allowed())entries.forEach(entry=>entry.row&&before.has(entry.log.id)&&motion.play(entry.row,before.get(entry.log.id)));
-  scheduleRowBuild();listShown=snapshot.tag;
+  renderList(snapshot,{settingsRevision});
+  saveListSnapshot(snapshot);
  }catch(e){
   // Back from a long time in the background, the first request can fail before Home Assistant renews the ingress
   // session or the connection wakes up: one failure retries in a second, only a repeated one is shown.
@@ -748,11 +867,50 @@ async function refresh({poll=false}={}){
    if(e.status===401){error(e.message);listErrorShown=e.message}
    else if(++listFailures>1){error(e.message);listErrorShown=e.message}
    else setTimeout(()=>refresh(),1000);
+   if(listErrorShown&&$('list').hasAttribute('aria-busy')){$('list').replaceChildren();$('list').removeAttribute('aria-busy');$('logCounts').textContent=listError}
   }
  }finally{if(revision===listRevision){refreshing=false;$('refresh').classList.remove('is-loading')}}
 }
+function rowSignature(log){
+ if(listIsSummary)return JSON.stringify(SNAPSHOT_FIELDS.map(key=>log[key]??null));
+ const {progress,...fields}=log;return JSON.stringify(fields);
+}
+function renderList(snapshot,{partial=false,settingsRevision=concurrencyRevision}={}){
+ const {data}=snapshot;listIsSummary=data.view==='summary';
+  if(!partial&&!concurrencySaving&&settingsRevision===concurrencyRevision){savedConcurrency=(Number.isInteger(data.concurrency)&&data.concurrency>=1&&data.concurrency<=16)?data.concurrency:1;const select=$('concurrency');select.value=String(savedConcurrency);select.disabled=false;select.dispatchEvent(new Event('rv:sync'));savedAutoConvert=data.auto_convert!==false;syncAutoConvert()}
+  updateTagCatalog(data.logs);
+  if(!partial){headerStorage.used=data.storage_used_bytes;headerStorage.logs=data.logs.length;syncHeaderStorage()}
+  // Uploads from a device or another browser show in the header chip too (this page's own upload drives it itself).
+  if(!partial&&!busy){const u=data.uploads;showUploadPill(u&&u.total_bytes>0?Math.min(100,Math.floor(u.received_bytes/u.total_bytes*100)):null)}
+  if(!partial)$('uploadLimit').textContent=`한 번에 업로드할 파일 합계 최대 ${data.max_upload_mb} MB`;$('empty').hidden=!!data.logs.length;
+  // Rows of folded cards are not built here: the cards show first and their rows follow in the background (buildSlice).
+  // Built rows that changed are updated in place; a new row of an open card, one being processed (its progress shows in
+  // the card's bar) and every row during selection mode are built right away.
+  const entries=data.logs.map(m=>{
+   let cached=logRows.get(m.id);
+   const fields={status:m.status,tags:m.tags||[],video:m.video,conversion_revision:m.conversion_revision,log:m};
+   if(cached?.row){
+    const signature=rowSignature(m);
+    if(cached.signature!==signature)Object.assign(cached,renderRow(m,cached),{signature,search:null});
+    else if(m.status==='processing')showState(cached.state,m);
+    Object.assign(cached,fields);
+   }else{
+    cached=Object.assign(cached||{row:null},fields,{search:null});
+    const open=logGroups.get(logRoute(m).key)?.element?.open;
+    if(open||bulkSelection?.active)buildRow(cached,!open);
+   }
+   logRows.set(m.id,cached);return cached;
+  });
+  // Only rows in an open card can move on screen; rows of folded cards (most of a long list) are not measured.
+  const motion=window.RoadViewerMotion,before=new Map([...logRows].filter(([,cached])=>cached.row?.parentNode?.parentNode?.open).map(([id,cached])=>[id,motion.capture(cached.row)]));
+  const ids=new Set(data.logs.map(m=>m.id));for(const id of logRows.keys())if(!ids.has(id))logRows.delete(id);
+  arrangeLogGroups(data.logs,entries);renderChips();applyFilters();if(!partial)mapPreviews.listed(data.logs);if(motion.allowed())entries.forEach(entry=>entry.row&&before.has(entry.log.id)&&motion.play(entry.row,before.get(entry.log.id)));
+  $('bulkOpen').disabled=partial||!!bulkSelection?.running;
+  if(!partial){listShown=snapshot.tag;scheduleRowBuild()}
+  $('list').removeAttribute('aria-busy');
+}
 async function refreshProgress(){
- if(document.hidden||busy||networkRestarting||progressRequest||refreshing||![...logRows.values()].some(row=>row.status==='processing'||row.status==='queued'))return;
+ if(document.hidden||busy||deviceNetwork.restarting||progressRequest||refreshing||![...logRows.values()].some(row=>row.status==='processing'||row.status==='queued'))return;
  const request=progressRequest=new AbortController(),revision=listRevision;
  try{
   const response=await fetch('api/progress',{cache:'no-store',signal:request.signal});
@@ -791,7 +949,16 @@ function renderChips(){
  const tags=[...recordingTagCatalog];
  // A selected tag that no log carries any more stays visible with (0) so it can be cleared.
  for(const value of tagFilter)if(value.startsWith('tag:')&&!tags.some(tag=>'tag:'+tagKey(tag.name)===value))tags.push({name:value.slice(4),color:'slate',missing:true});
- const tagChips=[chip('tag:untagged','태그 없음',logs.filter(m=>!(m.tags||[]).length).length,tagFilter.has('untagged')),...tags.map(tag=>chip('tag:tag:'+tagKey(tag.name),tag.name,tag.missing?0:logs.filter(m=>tagMatches(m.tags||[],'tag:'+tagKey(tag.name))).length,tagFilter.has('tag:'+tagKey(tag.name)),Object.hasOwn(TAG_PALETTE,tag.color)?tag.color:'mint'))];
+ const counts=new Map();let untagged=0;
+ for(const log of logs){
+  const keys=new Set((log.tags||[]).map(tag=>tagKey(tag.name)));
+  if(!keys.size)untagged++;
+  for(const key of keys)counts.set(key,(counts.get(key)||0)+1);
+ }
+ const tagChips=[chip('tag:untagged','태그 없음',untagged,tagFilter.has('untagged')),...tags.map(tag=>{
+  const key=tagKey(tag.name);
+  return chip('tag:tag:'+key,tag.name,counts.get(key)||0,tagFilter.has('tag:'+key),Object.hasOwn(TAG_PALETTE,tag.color)?tag.color:'mint');
+ })];
  const separator=document.createElement('span');separator.className='chip-separator';separator.setAttribute('aria-hidden','true');
  // Folded to two rows, the selected tags come first among the tags so they are never folded away.
  if(!chipsExpanded){const on=c=>c.getAttribute('aria-pressed')==='true';tagChips.sort((a,b)=>on(b)-on(a))}
@@ -799,18 +966,19 @@ function renderChips(){
  const next=[...items,separator,...tagChips,more],signature=JSON.stringify([chipsExpanded,next.map(e=>[e.dataset.filter,e.textContent,e.getAttribute('aria-pressed')])]);
  if(box.dataset.signature===signature)return;
  const active=document.activeElement?.closest?.('#logChips')?document.activeElement:null,focused=active&&(active.classList.contains('chip-more')?'.chip-more':`[data-filter="${CSS.escape(active.dataset.filter)}"]`);
- box.dataset.signature=signature;box.replaceChildren(...next);fitChips();
- if(focused)box.querySelector(focused)?.focus({preventScroll:true});
+ box.dataset.signature=signature;box.replaceChildren(...next);scheduleFitChips(focused==='.chip-more');
+ if(focused&&focused!=='.chip-more')box.querySelector(focused)?.focus({preventScroll:true});
 }
 // Tablets and desktops wrap the chips: past two rows the rest fold behind a "+N개 더보기" chip at the end of the second
 // row, which unfolds them all (then reads 접기). Phones scroll one row sideways instead and never fold.
 let chipsExpanded=false;
+const chipScroller=matchMedia('(max-width:719px)');
 const MORE_CHEVRON='<svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
 function fitChips(){
  const box=$('logChips'),more=box.querySelector('.chip-more');if(!more)return;
  // The toggle is only hidden when nothing folds: hiding it while measuring would drop its keyboard focus.
  const tags=[...box.querySelectorAll('.filter-chip[data-filter^="tag:"]')];tags.forEach(c=>c.hidden=false);
- if(!box.offsetParent||getComputedStyle(box).flexWrap==='nowrap'){more.hidden=true;return}
+ if(chipScroller.matches||!box.offsetParent){more.hidden=true;return}
  const first=box.firstElementChild,top=first.offsetTop,pitch=first.offsetHeight+(parseFloat(getComputedStyle(box).rowGap)||0);
  const row=el=>Math.round((el.offsetTop-top)/pitch),last=[...box.children].filter(e=>e!==more).at(-1);
  if(row(last)<2){more.hidden=true;return}
@@ -820,7 +988,17 @@ function fitChips(){
  let folded=0;const label=()=>{more.innerHTML=`+${folded}개 더보기 `+MORE_CHEVRON;more.setAttribute('aria-label',`태그 ${folded}개 더보기`)};
  for(let i=tags.length-1;i>=0&&(folded===0||row(more)>1);i--){if(tags[i].getAttribute('aria-pressed')==='true')continue;tags[i].hidden=true;folded++;label()}
 }
-new ResizeObserver(()=>fitChips()).observe($('logChips'));
+let chipFrame=null,restoreChipFocus=false;
+function scheduleFitChips(focusMore=false){
+ restoreChipFocus ||= focusMore;
+ if(chipFrame!==null)return;
+ chipFrame=requestAnimationFrame(()=>{
+  chipFrame=null;fitChips();
+  if(restoreChipFocus&&document.activeElement?.tagName==='BODY')$('logChips').querySelector('.chip-more:not([hidden])')?.focus({preventScroll:true});
+  restoreChipFocus=false;
+ });
+}
+new ResizeObserver(()=>scheduleFitChips()).observe($('logChips'));
 $('logChips').addEventListener('click',e=>{
  if(e.target.closest('.chip-more')){chipsExpanded=!chipsExpanded;renderChips();return}
  const button=e.target.closest('.filter-chip');if(!button)return;
@@ -834,13 +1012,20 @@ $('logChips').addEventListener('click',e=>{
  if(picked){picked.classList.add('is-selected-pop');picked.addEventListener('animationend',()=>picked.classList.remove('is-selected-pop'),{once:true})}
 });
 $('logSearch').addEventListener('input',()=>{logQuery=$('logSearch').value.trim().toLowerCase();applyFilters()});
+function syncCardFilter(group){
+ if(!group.element)return;
+ const active=logFilter!=='all'||!!tagFilter.size||!!logQuery,visible=group.entries.filter(entry=>!entry.hidden).length;
+ group.element.hidden=!visible;
+ group.count.textContent=active?`${visible} / ${group.entries.length}개 구간`:`${group.entries.length}개 구간`;
+}
 function applyFilters(){
  const test=FILTERS.find(([value])=>value===logFilter)?.[2]||(()=>true),query=logQuery.replace(/\s+/g,' '),active=logFilter!=='all'||!!tagFilter.size||!!query;let shown=0;
  for(const cached of logRows.values()){
-  const matches=test(cached.log||{})&&[...tagFilter].every(value=>tagMatches(cached.tags||[],value))&&(!query||!!cached.search?.includes(query));
-  cached.hidden=!matches;if(cached.row)cached.row.hidden=!matches;if(matches&&(!cached.row||cached.row.isConnected))shown++;
+  const matches=test(cached.log||{})&&[...tagFilter].every(value=>tagMatches(cached.tags||[],value))&&(!query||(cached.search??=searchText(cached.log,recordingIdentity(cached.log.name,cached.log.files))).includes(query));
+  cached.hidden=!matches;if(cached.row)cached.row.hidden=!matches;if(matches)shown++;
  }
- for(const group of logGroups.values()){const visible=group.entries.filter(entry=>!entry.hidden).length;group.element.hidden=!visible;group.count.textContent=active?`${visible} / ${group.entries.length}개 구간`:`${group.entries.length}개 구간`}
+ if(active)mountCards(group=>group.entries.some(entry=>!entry.hidden));
+ for(const group of logGroups.values())syncCardFilter(group);
  for(const day of listDays.values())day.element.hidden=![...day.list.children].some(route=>!route.hidden);
  $('tagFilterStatus').hidden=!active;$('tagFilterStatus').textContent=shown?`${shown}개 로그 표시 중`:tagFilter.size&&logFilter==='all'&&!query?'선택한 태그에 해당하는 로그가 없습니다.':'조건에 맞는 로그가 없습니다.';
  bulkSelection?.sync();window.rvMaps?.filtered();
@@ -984,10 +1169,51 @@ $('upload').onclick=async()=>{
 };
 // Screen mode lives in the 설정 tab (theme.js owns the state).
 {const theme=window.RoadViewerTheme?.control();if(theme)document.getElementById('themeControl').append(theme)}
-const pageReady=refresh();setInterval(()=>refresh({poll:true}),3000);setInterval(refreshProgress,1000);
+const libraryScoped=typeof env!=='undefined',libraryTabs=new Map();
+let libraryDisposed=false;
+if(typeof onPageDispose==='function')onPageDispose(()=>{libraryDisposed=true});
+const currentLibraryTab=()=>libraryTab;
+function ensureLibraryTab(name){
+ if(!libraryScoped)return Promise.resolve();
+ if(!libraryTabs.has(name)){
+  const pending=Promise.resolve().then(async()=>{
+   const style=new URL(document.head.querySelector('link[href*="style.css"]').href);
+   const url=new URL(`tab-${name}.js`,style);url.search=style.search;
+   const module=await import(url);
+   if(libraryDisposed)return;
+   if(name==='maps')mountCards(()=>true);
+   module.mount(env,{$,api,apiResult,archiveEta,COPY_ICON,copyTextToClipboard,deviceNetwork,popIcon,
+    refresh,storageSize,showHeaderStorage,ARCHIVE_STATES,gdriveStatusText,settingsRequest,
+    deviceDetails:$('deviceSettings'),PLAY_ICON,applyFilters,clockText,durationText,firstReady,currentLibraryTab,
+    localeDate,logDate,logGroups,logRoute,reconcileLogs,renderRow,selectTab,shortClock,mapPreviews,
+    retryTask,trackSignal,trackSessionCache});
+  }).catch(cause=>{libraryTabs.delete(name);throw cause});
+  libraryTabs.set(name,pending);
+ }
+ return libraryTabs.get(name);
+}
+function tabError(cause){error(cause.message||'화면을 불러오지 못했습니다. 다시 시도해 주세요.')}
+const openSegmentMap=id=>ensureLibraryTab('maps').then(()=>window.rvMaps?.showSegment(id)).catch(tabError);
+const mapPreviews=createMapPreviews({logGroups,isMap:()=>window.rvMaps?.mode?.()==='map',openMap:(group,options)=>
+ ensureLibraryTab('maps').then(()=>window.rvMaps?.openDrive(group,options)).catch(tabError)});
+if(libraryScoped){
+ $('logView').addEventListener('click',event=>{
+  const button=event.target.closest('[data-view="map"]');
+  if(button&&!window.rvMaps)ensureLibraryTab('maps').then(()=>button.click()).catch(tabError);
+ });
+ $('deviceSubNav').addEventListener('click',event=>{
+  const button=event.target.closest('[data-device-view]');
+  if(button&&button.dataset.deviceView!=='list'&&!window.rvDeviceView)
+   ensureLibraryTab('diagnostics').then(()=>button.click()).catch(tabError);
+ });
+}
+void refreshHeaderStorage();
+const cachedFirstPaint=showCachedList();
+const firstRefresh=refresh();
+const pageReady=cachedFirstPaint?Promise.resolve():firstRefresh;setInterval(()=>refresh({poll:true}),3000);setInterval(refreshProgress,1000);
 if(typeof onPageSuspend==='function')onPageSuspend(()=>{listRequest?.abort();progressRequest?.abort()});
 if(typeof onPageResume==='function')onPageResume(()=>{readLinkedTab();void refresh()});
-// A hidden tab stops polling (each list request scans storage); catch up as soon as it is shown again.
+// A hidden tab stops polling (the hidden page does not need list updates); catch up as soon as it is shown again.
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
 
 

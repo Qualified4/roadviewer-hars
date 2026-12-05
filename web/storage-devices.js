@@ -9,7 +9,6 @@ function resetPairCopy(){
  $('pairCopyIcon').innerHTML=COPY_ICON;$('pairCopyStatus').textContent='';$('pairCopy').title='페어링 코드 복사';
 }
 let pairingTimer=null,pairingBusy=false,pairingGeneration=0,pairingIssuing=false;
-const settingsRequest=(url,body,method='POST')=>api(url,{method,headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
 function showStorage(s){
  storageSnapshotState=s;
  $('storageMaximumLabel').textContent=s.archive?.backend==='gdrive'&&s.archive.effective_mode==='move'?'소프트 한도':'설정 한도';
@@ -77,21 +76,7 @@ async function movePrepared(direction){
 }
 $('preparedMoveNas').onclick=()=>void movePrepared('nas');
 $('preparedMoveLocal').onclick=()=>void movePrepared('local');
-// The library header: local usage against the limit and the archive connection, from the same storage block.
-function showHeaderStorage(s){
- headerStorage.used=s.used_bytes;headerStorage.max=s.max_bytes;const a=s.archive,drive=a?.backend==='gdrive';
- const text=!a?.enabled?null:drive?gdriveStatusText(a.gdrive||{},a.state):ARCHIVE_STATES[a.state]||'확인 중';
- headerStorage.archive=text?{text:(drive?'Drive ':'NAS ')+text,state:text==='연결됨'?'ok':text==='확인 중'?'checking':'error'}:null;
- syncHeaderStorage();
-}
-// Every 3 s while the archive reads 'checking' (the server answers as soon as its probe is back), every 10 s otherwise.
-const HEADER_CHECKING_MS=3000,HEADER_MS=10000;let headerTimer=null;
-async function refreshHeaderStorage(){
- clearTimeout(headerTimer);
- if(!document.hidden&&storageDetails.hidden)try{showHeaderStorage(await storageSnapshot())}catch{}
- headerTimer=setTimeout(refreshHeaderStorage,headerStorage.archive?.state==='checking'?HEADER_CHECKING_MS:HEADER_MS);
-}
-const ARCHIVE_STATES={connected:'연결됨',unavailable:'연결 불가',checking:'확인 중'},ARCHIVE_ERRORS={storage_unavailable:'NAS에 연결할 수 없습니다.',nas_full:'NAS 공간이 부족합니다.',nas_full_no_candidates:'NAS가 가득 찼지만 정리할 수 있는 파일이 없습니다.',hash_mismatch:'NAS 사본 검증에 실패했습니다.',os_error:'NAS에 파일을 복사하지 못했습니다.'};
+const ARCHIVE_ERRORS={storage_unavailable:'NAS에 연결할 수 없습니다.',nas_full:'NAS 공간이 부족합니다.',nas_full_no_candidates:'NAS가 가득 찼지만 정리할 수 있는 파일이 없습니다.',hash_mismatch:'NAS 사본 검증에 실패했습니다.',os_error:'NAS에 파일을 복사하지 못했습니다.'};
 // Google Drive: the panel shows only what the status block names; of a waiting sign-in, only the code and the address.
 const DRIVE_ERRORS={storage_unavailable:'Google Drive에 연결할 수 없습니다.',remote_full:'Google Drive 공간이 부족합니다.',rate_limited:'Google Drive 요청 한도를 넘었습니다. 다음 주기에 다시 시도합니다.',auth_expired:'Google Drive 인증이 만료되었습니다. 다시 연결하세요.',hash_mismatch:'Google Drive 사본 검증에 실패했습니다.',os_error:'Google Drive에 파일을 올리지 못했습니다.'};
 const GDRIVE_AUTH_ERRORS={access_denied:'사용자가 승인을 거부했습니다',code_expired:'코드가 만료되었습니다. 다시 연결하세요',auth_expired:'인증이 만료되었습니다. 다시 연결하세요',invalid_grant:'인증이 만료되었습니다. 다시 연결하세요',invalid_client:'클라이언트 ID/비밀키가 올바르지 않습니다',signed_out:'연결이 해제되어 업로드를 중단했습니다. 다시 연결하세요'};
@@ -129,10 +114,6 @@ function showArchive(a){
  showArchiveJob(a);
  if(a.last_error)$('storageStatus').textContent='마지막 아카이브 오류: '+((drive?DRIVE_ERRORS:ARCHIVE_ERRORS)[a.last_error]||a.last_error);
  if(drive)showGdrive(a);
-}
-function gdriveStatusText(g,state){
- if(!g.connected)return '연결 안 됨';
- return g.last_auth_error?'인증 만료':ARCHIVE_STATES[state]||'확인 중';
 }
 // With archiving off the state is 'disabled' and says nothing of the account: the sign-in block alone does.
 const gdriveAccountText=g=>g.pending&&typeof g.pending==='object'?'연결 대기 중':gdriveStatusText(g,'connected');
@@ -740,7 +721,7 @@ $('pairDialog').addEventListener('close',()=>{pairingGeneration++;clearInterval(
 
 let networkSettings=null,networkSaving=false,networkDirty=false;
 function networkFormState(){
- const enabled=$('deviceNetworkEnabled').checked,locked=networkSaving||networkRestarting||!networkSettings;
+ const enabled=$('deviceNetworkEnabled').checked,locked=networkSaving||deviceNetwork.restarting||!networkSettings;
  $('deviceNetworkEnabled').disabled=locked;$('devicePortField').hidden=!enabled;
  $('deviceNetworkPort').disabled=locked||!enabled;$('deviceNetworkPort').required=enabled;
  $('deviceNetworkState').textContent=enabled?'켜짐':'꺼짐';
@@ -756,14 +737,14 @@ function showNetwork(data){
  networkFormState();
 }
 async function loadNetwork(){
- if(networkSaving||networkRestarting||networkDirty)return;
- try{const data=await api('api/settings/device-network');if(!networkDirty&&!networkSaving&&!networkRestarting)showNetwork(data)}
+ if(networkSaving||deviceNetwork.restarting||networkDirty)return;
+ try{const data=await api('api/settings/device-network');if(!networkDirty&&!networkSaving&&!deviceNetwork.restarting)showNetwork(data)}
  catch(e){$('deviceNetworkStatus').textContent=e.message}
 }
 $('deviceNetworkEnabled').onchange=()=>{networkDirty=true;networkFormState()};
 $('deviceNetworkPort').oninput=()=>{networkDirty=true;networkFormState()};
 $('deviceNetworkForm').onsubmit=async e=>{
- e.preventDefault();if(networkSaving||networkRestarting)return;
+ e.preventDefault();if(networkSaving||deviceNetwork.restarting)return;
  const enabled=$('deviceNetworkEnabled').checked,port=enabled?Number($('deviceNetworkPort').value):null;
  if(enabled&&(!Number.isInteger(port)||port<1||port>65535)){$('deviceNetworkStatus').textContent='포트는 1~65535 사이의 정수로 입력하세요.';return}
  networkSaving=true;networkFormState();
@@ -772,15 +753,15 @@ $('deviceNetworkForm').onsubmit=async e=>{
  finally{networkSaving=false;networkFormState()}
 };
 $('deviceNetworkRestart').onclick=async()=>{
- if(networkRestarting||networkDirty||!networkSettings)return;
- if(busy){$('deviceNetworkStatus').textContent='파일 업로드가 끝난 뒤 재시작하세요.';return}
+ if(deviceNetwork.restarting||networkDirty||!networkSettings)return;
+ if(deviceNetwork.busy()){$('deviceNetworkStatus').textContent='파일 업로드가 끝난 뒤 재시작하세요.';return}
  if(!confirm('Road Viewer를 재시작해 저장한 네트워크 설정을 적용할까요? 진행 중인 업로드·재생이 끊기고 변환 중인 로그는 다시 처리될 수 있습니다.'))return;
- const bootId=networkSettings.boot_id;networkRestarting=true;networkFormState();
+ const bootId=networkSettings.boot_id;deviceNetwork.restarting=true;networkFormState();
  $('deviceNetworkStatus').textContent='재시작을 요청하고 있습니다…';
  try{await settingsRequest('api/settings/device-network/restart',{})}
  catch(e){
   // A dropped response can mean Supervisor has already stopped this worker.
-  if(e.code){networkRestarting=false;networkFormState();$('deviceNetworkStatus').textContent=e.message;return}
+  if(e.code){deviceNetwork.restarting=false;networkFormState();$('deviceNetworkStatus').textContent=e.message;return}
  }
  $('deviceNetworkStatus').textContent='Road Viewer를 재시작하고 있습니다. 다시 연결되면 적용 상태를 표시합니다…';
  const deadline=Date.now()+180000;
@@ -790,15 +771,14 @@ $('deviceNetworkRestart').onclick=async()=>{
    const response=await fetch('api/settings/device-network',{cache:'no-store',signal:AbortSignal.timeout(5000)});
    if(!response.ok)continue;
    const data=await response.json();
-   if(data.boot_id!==bootId){networkRestarting=false;showNetwork(data);void loadDevices().catch(e=>$('deviceStatus').textContent=e.message);void refresh();return}
-   if(data.restart_error&&!data.restarting){networkRestarting=false;showNetwork(data);return}
+   if(data.boot_id!==bootId){deviceNetwork.restarting=false;showNetwork(data);void loadDevices().catch(e=>$('deviceStatus').textContent=e.message);void refresh();return}
+   if(data.restart_error&&!data.restarting){deviceNetwork.restarting=false;showNetwork(data);return}
   }catch{}
  }
- networkRestarting=false;networkFormState();
+ deviceNetwork.restarting=false;networkFormState();
  $('deviceNetworkStatus').textContent='아직 재시작 완료를 확인하지 못했습니다. 잠시 후 장치 탭을 다시 열어 확인하세요. 앱이 시작되지 않으면 Home Assistant의 Road Viewer 로그를 확인하세요.';
 };
 // The tab shown at load (a #storage or #devices link, or the last tab) loads like a freshly opened panel.
 if(!storageDetails.hidden)void loadStorageEditor();
 if(!deviceDetails.hidden){loadNetwork();loadDevices().catch(e=>$('deviceStatus').textContent=e.message);syncDevicePolling()}
 if(typeof onPageDispose==='function')onPageDispose(()=>{if(devicePollTimer){clearInterval(devicePollTimer);devicePollTimer=null}});
-void refreshHeaderStorage();

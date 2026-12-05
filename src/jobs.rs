@@ -796,7 +796,9 @@ impl Jobs {
                     jobs.publication_error(&record, &generation, error).await;
                 }
                 jobs.active.lock().await.remove(&record);
-                jobs.progress.write().await.remove(&record);
+                if jobs.progress.write().await.remove(&record).is_some() {
+                    jobs.store.invalidate_list();
+                }
             });
         }
         Ok(())
@@ -1041,6 +1043,7 @@ impl Jobs {
                         .is_some_and(|p| (0.0..=100.).contains(&p))
                 {
                     self.progress.write().await.insert(record.into(), v);
+                    self.store.invalidate_list();
                 } else {
                     crate::media::relay_remux_event(record, &line);
                 }
