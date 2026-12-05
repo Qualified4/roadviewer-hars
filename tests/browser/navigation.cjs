@@ -52,9 +52,17 @@ http.serve_forever()
    await page.addInitScript(()=>{
     window.liveMorphs=[];window.snapshotCalls=0;const animateElement=Element.prototype.animate;Element.prototype.animate=function(frames,options){const animation=animateElement.call(this,frames,options);if(frames[0]?.transformOrigin==='0 0')liveMorphs.push(this.className||this.tagName);if(this.closest('.app-brand')&&frames[0]?.transform){const m=/scale\(([^,]+),([^\)]+)\)/.exec(frames[0].transform);if(m&&Math.abs(Number(m[1])-Number(m[2]))>.0001)window.distortedBrand=true};return animation};
     window.pageMotions=[];const startTransition=document.startViewTransition.bind(document);document.startViewTransition=update=>{snapshotCalls++;const transition=startTransition(update);transition.ready.then(()=>pageMotions.push({root:getComputedStyle(document.documentElement).viewTransitionName,title:!!document.querySelector('[style*="rv-route"]'),background:getComputedStyle(document.documentElement,'::view-transition').backgroundColor,morph:document.getAnimations().some(a=>a.effect?.pseudoElement==='::view-transition-group(rv-route)')}),()=>{});return transition};
-    window.pendingFrames=new Set();const request=requestAnimationFrame,cancel=cancelAnimationFrame;
-    window.requestAnimationFrame=callback=>{const id=request(time=>{pendingFrames.delete(id);callback(time)});pendingFrames.add(id);return id};
-    window.cancelAnimationFrame=id=>{pendingFrames.delete(id);cancel(id)};
+    // A resumed library can schedule its own chip fitting and card batches. Follow replay frames
+    // through the native scheduler so disposal can still be observed through the scope's cancellation.
+    window.pendingReplayFrames=new Set();window.replayFramesScheduled=0;
+    const request=requestAnimationFrame,cancel=cancelAnimationFrame;
+    window.requestAnimationFrame=callback=>{
+     const replay=/\/assets\/page-replay\.js\b/.test(new Error().stack);
+     const id=request(time=>{pendingReplayFrames.delete(id);callback(time)});
+     if(replay){pendingReplayFrames.add(id);replayFramesScheduled++}
+     return id;
+    };
+    window.cancelAnimationFrame=id=>{pendingReplayFrames.delete(id);cancel(id)};
    });
    await page.goto(base);await page.locator('.log-row .replay').first().waitFor();
    const libraryLength=await page.evaluate(()=>history.length);
@@ -192,7 +200,9 @@ http.serve_forever()
    await page.goForward();await page.waitForURL(base+'view/'+ids[1]+'/');await page.locator('.back').click();await page.waitForURL(base);await page.locator('.log-row .replay').first().waitFor();
    await page.waitForFunction(()=>!document.documentElement.classList.contains('rv-navigation-transition'));
    assert.deepEqual(await page.evaluate(()=>liveMorphs),[],'returning to the library does not morph');
-   await page.waitForFunction(()=>pendingFrames.size===0);assert.equal(await page.evaluate(()=>pendingFrames.size),0,'departed replay RAF loop is cancelled');
+   assert(await page.evaluate(()=>replayFramesScheduled>0),'the instrumentation observed replay frames');
+   await page.waitForFunction(()=>pendingReplayFrames.size===0);
+   assert.equal(await page.evaluate(()=>pendingReplayFrames.size),0,'departed replay RAF loop is cancelled');
    await checkSweep();
    const before=listReads;await page.waitForTimeout(3200);assert(listReads-before<=2,'only the current library poller survives');
    await page.waitForFunction(()=>!document.documentElement.classList.contains('rv-navigation-transition'));
