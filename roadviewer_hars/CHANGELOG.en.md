@@ -1,3 +1,8 @@
+## 2.6.0
+
+- Log list backend caching and lightweight summary API: added a `list_revision`-backed in-memory `/api/logs` cache (JSON, pre-compressed gzip, and ETag with zero disk `stat()` calls on `304 Not Modified`), switched `forget_missing` to `HashSet`, added the lightweight list summary endpoint (`GET /api/logs?view=summary` while keeping `GET /api/logs` 100% backward compatible), and added server-side memory caching for versioned fragments (`/?fragment=1&v=...`) and assembled JS bundles (#108).
+- Log list startup rendering and deferred tab loading: applied single-pass `O(N)` aggregation in `renderChips()` with rAF-deferred `fitChips()`, lazy `searchText()`/`details` generation, skipping redundant re-renders on `304`, priority rendering of the top 12 drive cards with idle batch mounting, `localStorage` SWR instant display with low-saturation skeletons, early `/api/logs?view=summary` prefetch in `shell.html`, lazy-split loading for non-initial tabs (Maps, Storage, Devices, Diagnostics) with HA Ingress subpath support, and removal of the 2.06 MB font preload (#108).
+
 ## 2.5.2
 
 - Mobile replay driving clock positioning fix: fixed the driving clock (`HH:MM:SS`) being hidden or shifted by minimap, scroll, and `hud-idle` collision avoidance on mobile replay views by removing collision shifting and `no-room` hiding, pinning it at top center (`top: 8px`), placing it behind top controls (`z-index`) with `pointer-events: none` when controls are visible, and applying safe-area insets only in `:fullscreen` (#106).

@@ -1,3 +1,8 @@
+## 2.6.0
+
+- 로그 목록 백엔드 캐시 및 경량 요약 API: `list_revision` 기반 `/api/logs` 메모리 캐시(JSON·사전 gzip·ETag, `304 Not Modified` 시 디스크 `stat()` 0회), `forget_missing` `HashSet` 전환, 목록 전용 경량 요약 엔드포인트(`GET /api/logs?view=summary`, 기존 `GET /api/logs` 100% 하위 호환), 버전 쿼리 프래그먼트(`/?fragment=1&v=...`) 및 조립 JS 번들 서버 메모리 캐시를 추가했습니다(#108).
+- 로그 목록 초기 렌더링 및 탭 지연 로드 최적화: `renderChips()` 단일 `O(N)` 집계·`fitChips()` rAF 분리, `searchText()`/`details` 지연 생성, `304` 복귀 재렌더 스킵, 상위 12개 주행 카드 우선 렌더·유휴 배치 마운트, `localStorage` SWR 즉시 표시 및 저채도 스켈레톤, `shell.html` `/api/logs?view=summary` 조기 프리페치, 비초기 탭(지도·저장소·장치·진단) 지연 분리 로드(HA Ingress 서브경로 대응), 2.06 MB 폰트 프리로드 제거를 적용했습니다(#108).
+
 ## 2.5.2
 
 - 모바일 재생 화면 주행 시계 위치 보정: 모바일 재생 화면에서 주행 시계(`HH:MM:SS`)가 미니맵·스크롤·`hud-idle` 충돌 회피 로직으로 가려지거나 밀리던 문제를 수정했습니다(충돌 이동·`no-room` 숨김 로직 제거, 상단 중앙 `top: 8px` 고정, 버튼 표시 시 버튼 뒤 `z-index` 배치 및 `pointer-events: none` 유지, `:fullscreen` 전용 safe-area 적용)(#106).
