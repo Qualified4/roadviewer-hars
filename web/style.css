@@ -1099,8 +1099,7 @@ button.fcw-jump{display:inline-flex;align-items:center;gap:5px;min-height:28px;p
 .leaflet-marker-icon.map-car{display:grid;place-items:center;background:none;border:0}
 .map-car-body{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--map-car-color,var(--accent));color:var(--map-car-ink,#fff);box-shadow:0 0 0 2.5px #fff,0 2px 8px rgba(0,0,0,.4);transform-origin:50% 50%}  /* turned and placed every frame by maps.js: no transition */
 .map-car-body svg path{fill:currentColor}
-/* The rear axle is 74% down the vehicle shell. Align it to Leaflet's centered iconAnchor. */
-.map-car-body[data-car-icon=vehicle]{--map-car-axle:9.68px;width:44px;height:44px;background:none;border-radius:0;box-shadow:none;color:var(--map-car-color,var(--map-ego));position:relative;top:calc(-1 * var(--map-car-axle));transform-origin:50% calc(50% + var(--map-car-axle))}
+.map-car-body[data-car-icon=vehicle]{width:44px;height:44px;background:none;border-radius:0;box-shadow:none;color:var(--map-car-color,var(--map-ego))}
 .map-vehicle-shell{fill:currentColor;stroke:var(--map-car-outline,currentColor);stroke-width:1}
 .map-vehicle-glass{fill:var(--map-car-ink,var(--map-label))}
 .map-car-body[data-car-color]:not([data-car-color=auto]){--map-car-ink:#17212b;--map-car-outline:#17212b}
@@ -1131,6 +1130,7 @@ button.fcw-jump{display:inline-flex;align-items:center;gap:5px;min-height:28px;p
 .video-map-mask{position:absolute;pointer-events:none}
 .video-map-surface{position:absolute;inset:var(--vmap-bleed,-1px) var(--vmap-bleed,-1px) 0 0;overflow:hidden;-webkit-mask-image:url(#videoMapFade);mask-image:url(#videoMapFade);-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-position:0 0;mask-position:0 0;-webkit-mask-size:100% 100%;mask-size:100% 100%}
 .video-map .video-map-canvas{position:absolute;inset:0}
+.video-map .video-map-canvas.is-held{left:auto;bottom:auto}
 .video-map .maplibregl-canvas{min-width:100%;min-height:100%}
 .video-map-open{position:absolute;inset:0;width:100%;background:none;border:0;border-radius:0;box-shadow:none;cursor:zoom-in;touch-action:none}
 .video-map .video-map-open:where(:enabled):is(:hover,:active){background:none;filter:none}
