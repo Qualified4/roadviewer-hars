@@ -76,7 +76,7 @@ const assertFollow=async(page,native=false)=>{
    const {x,y}=map.project(car.geometry.coordinates);
    return Math.hypot(x-box.width/2,y-box.height/2)<1;
   }
-  const car=el.querySelector('.map-car-body').getBoundingClientRect();
+  const car=el.querySelector('.leaflet-marker-icon.map-car').getBoundingClientRect();
   return Math.hypot(car.left+car.width/2-box.left-box.width/2,car.top+car.height/2-box.top-box.height/2)<1;
  },native);
 };
@@ -85,17 +85,20 @@ const assertToolbar=async (page,selector)=>assert(await page.locator(selector).e
  return buttons.every((b,i)=>b.left>=box.left&&b.right<=box.right&&buttons.slice(i+1).every(c=>b.right<=c.left||b.bottom<=c.top||c.right<=b.left||c.bottom<=b.top));
 }),'map controls fit without overlap at 390 px');
 
-async function assertMiniCar(page,kind){
- await page.waitForFunction(kind=>{
+async function assertMiniCar(page,kind,color=null){
+ await page.waitForFunction(({kind,color})=>{
   const map=rvTestMini;
   if(!map.getLayer('rv-car'))return false;
   const icon=map.getLayoutProperty('rv-car','icon-image'),image=typeof icon==='string'?map.getImage(icon)?.data:null;
-  if(!image)return false;
-  const alpha=(x,y)=>image.data[4*(y*image.width+x)+3];
-  // The upper shoulder of the vehicle is filled, while the arrow only has its tip at that height.
-  return alpha(32,10)>200&&alpha(22,10)===(kind==='arrow'?0:255)
-   &&map.queryRenderedFeatures({layers:['rv-car']}).some(marker=>marker.properties.bearing===0);
- },kind);
+  if(!image||image.width!==96||image.height!==96||map.getLayoutProperty('rv-car','icon-anchor')!=='center')return false;
+  const {width,data}=image,alpha=(x,y)=>data[4*(y*width+x)+3];
+  const rows=Array.from({length:96},(_,y)=>y).filter(y=>data.subarray(y*width*4,(y+1)*width*4).some((value,i)=>i%4===3&&value>200));
+  const [front,rear]=[48-rows[0],rows.at(-1)-48];
+  const fill=Array.from(data.subarray((38*width+48)*4,(38*width+48)*4+3));
+  const pivot=kind==='arrow'?Math.abs(front-rear)<=5:Math.abs(front/(front+rear)-.74)<.03;
+  return pivot&&alpha(48,38)>200&&(!color||color.every((value,i)=>value===fill[i]))
+   &&map.queryRenderedFeatures({layers:['rv-car']}).some(marker=>Number.isFinite(marker.properties.bearing));
+ },{kind,color});
 }
 async function assertMiniCorner(page,kind='vehicle'){
  await page.locator('#egoSpeed').scrollIntoViewIfNeeded();
@@ -145,70 +148,70 @@ function assertReplayHud(page,shown){
   return style.opacity===(shown?'1':'0')&&(style.pointerEvents!=='none')===shown;
  }),shown);
 }
-async function assertMiniClose(page){
- const {start,middle,end,closed,midPitch}=await page.evaluate(async()=>{
+async function assertMiniTransition(page,{expand,reverse=false,playing=false,retarget=false,label}){
+ const samples=await page.evaluate(async({expand,reverse,playing,retarget})=>{
   const mini=document.getElementById('videoMap'),stage=document.getElementById('videoStage'),map=rvTestMini,canvas=map.getContainer();
-  const turned=!!mini.closest('.is-turned'),data=await map.getSource('rv-car').getData();
-  const measure=()=>{
+  const turned=!!mini.closest('.is-turned'),source=map.getSource('rv-car'),setData=source.setData;
+  let car=(await source.getData()).features[0];
+  source.setData=function(data){car=data.features[0];return setData.call(this,data)};
+  const toggle=()=>mini.querySelector('.video-map-'+(mini.classList.contains('is-large')?'close':'open')).click();
+  const play=document.getElementById('play'),maxWidth=stage.style.maxWidth;
+  const frames=[],nextFrame=()=>new Promise(requestAnimationFrame);
+  const read=()=>{
    const frame=mini.getBoundingClientRect(),box=canvas.getBoundingClientRect(),host=stage.getBoundingClientRect();
-   const p=map.project(data.features[0].geometry.coordinates);
-   const top=turned?host.right-frame.right:frame.top-host.top;
-   const right=turned?host.bottom-frame.bottom:host.right-frame.right;
-   return {w:mini.clientWidth,h:mini.clientHeight,canvasWidth:canvas.clientWidth,top,right,pitch:map.getPitch(),
-    x:p.x+(turned?box.top-frame.top:box.left-frame.left),y:p.y+(turned?frame.right-box.right:box.top-frame.top),
-    held:!!canvas.style.width,resizes:rvNativeResizes};
+   const p=map.project(car.geometry.coordinates),padding=map.getPadding();
+   return {w:mini.clientWidth,h:mini.clientHeight,cw:canvas.clientWidth,ch:canvas.clientHeight,
+    stageWidth:stage.clientWidth,top:turned?host.right-frame.right:frame.top-host.top,right:turned?host.bottom-frame.bottom:host.right-frame.right,
+    x:p.x,y:p.y,pitch:map.getPitch(),bearing:map.getBearing(),padX:padding.left,padY:padding.top,
+    fit:!mini.style.width,resizes:rvNativeResizes,time:document.getElementById('seek').valueAsNumber};
   };
-  const nextFrame=()=>new Promise(requestAnimationFrame);
-  const start=measure();
-  mini.querySelector('.video-map-close').click();
-  const transitions=mini.getAnimations().filter(animation=>animation instanceof CSSTransition);
-  if(!transitions.some(animation=>animation.transitionProperty==='width'))throw Error('expected an animated minimap close');
-  // Sample the clipping frame at fixed points even when a busy runner skips a rendered frame.
-  for(const animation of transitions){animation.pause();animation.currentTime=animation.effect.getTiming().duration/2}
-  const pitches=[];
-  const deadline=performance.now()+2000;
-  while((map.isMoving()||Math.abs(map.getPitch()-56)>.5)&&performance.now()<deadline){
-   await nextFrame();
-   pitches.push(map.getPitch());
-  }
-  const middle=measure();
-  for(const animation of transitions)animation.currentTime=animation.effect.getTiming().duration-1;
-  const end=measure();
-  for(const animation of transitions)animation.play();
-  await Promise.all(transitions.map(animation=>animation.finished));
-  await nextFrame();await nextFrame();
-  return {start,middle,end,closed:measure(),midPitch:pitches.find(p=>p>10&&p<45)??null};
- });
- const samples=JSON.stringify({start,middle,end,closed,midPitch});
- for(const sample of [start,middle,end,closed]){
-  assert(Math.abs(sample.top)<.5&&Math.abs(sample.right)<.5,'top-right corner stays flush with the video frame '+samples);
- }
- assert(midPitch!==null&&Math.abs(closed.pitch-56)<.5,'closing smoothly interpolates 2D -> 3D pitch '+samples);
- assert(middle.w<start.w&&middle.w>closed.w&&middle.held&&middle.canvasWidth===start.w,'the full canvas stays centered behind the shrinking frame '+samples);
- assert(middle.x<middle.w&&middle.x>0&&middle.y<middle.h&&middle.y>0,'the car stays within the shrinking viewport '+samples);
- assert.equal(end.resizes,start.resizes,'the canvas does not resize before the transition finishes');
- assert.equal(closed.resizes,start.resizes+1,'closing resizes the WebGL canvas once');
- assert(!closed.held&&Math.abs(closed.x-closed.w*.7)<1&&Math.hypot(end.x-closed.x,end.y-closed.y)<2,'the car keeps its position when the held canvas is released '+samples);
+  if(mini.classList.contains('is-large')===expand&&!reverse)throw Error('unexpected starting minimap state');
+  try{
+   if(playing)play.click();
+   frames.push(read());toggle();
+   const deadline=performance.now()+2300;
+   let reversed=false,retargeted=false;
+   while(performance.now()<deadline){
+    await nextFrame();const frame=read();frames.push(frame);
+    if(reverse&&!reversed&&frame.pitch>1&&frame.pitch<55){
+     toggle();frames.push(read());reversed=true;
+    }
+    if(retarget&&!retargeted&&frame.pitch>1&&frame.pitch<55){
+     stage.style.maxWidth=Math.round(stage.clientWidth*.8)+'px';
+     map.fire('style.load');
+     document.getElementById('videoMiniMap').dispatchEvent(new Event('change'));
+     retargeted=true;
+    }
+    if(frame.fit&&(!reverse||reversed)&&(!retarget||retargeted)){
+     await nextFrame();frames.push(read());break;
+    }
+   }
+   return frames;
+  }finally{source.setData=setData;stage.style.maxWidth=maxWidth;if(playing&&play.dataset.playing==='true')play.click()}
+ },{expand,reverse,playing,retarget});
+ const start=samples[0],end=samples.at(-2),next=samples.at(-1);
+ const arc=(a,b)=>Math.abs(((a-b)%360+540)%360-180);
+ const residual={position:Math.hypot(end.x-next.x,end.y-next.y),pitch:Math.abs(end.pitch-next.pitch),bearing:arc(end.bearing,next.bearing)};
+ const expectedPitch=expand?0:56;
+ const info=JSON.stringify({label,frames:samples.length,start,end,next,residual});
+ assert(end.fit&&next.fit&&end.pitch===expectedPitch,'transition reaches the expected pitch and fits the responsive layout '+info);
+ assert(samples.some(frame=>frame.pitch>.1&&frame.pitch<55.9),'transition draws a frame with interpolated pitch '+info);
+ assert(samples.every(frame=>Math.abs(frame.top)<.5&&Math.abs(frame.right)<.5),'top-right edge stays flush '+info);
+ assert(samples.every(frame=>Math.abs(frame.cw-frame.w)<=1&&Math.abs(frame.ch-frame.h)<=1),'canvas and exterior grow together '+info);
+ assert(samples.every((frame,i)=>i===0||frame.resizes-samples[i-1].resizes<=1),'the WebGL canvas resizes at most once per frame '+info);
+ if(playing)assert(next.time>start.time,'the transition ran during playback '+info);
+ if(retarget)assert(end.w===end.stageWidth&&end.stageWidth<start.stageWidth,'expansion ends at the new stage width '+info);
+ if(reverse)assert(samples.some((frame,i)=>i>0&&frame.pitch<samples[i-1].pitch)
+  &&samples.some((frame,i)=>i>0&&frame.pitch>samples[i-1].pitch),'rapid reversal continues from an interpolated pitch '+info);
+ assert(residual.position<=1&&residual.pitch<=.1&&residual.bearing<=.1,'the first normal frame has no endpoint snap '+info);
+ assert(Math.abs(end.padX-(expand?0:end.cw*.4))<.1,'original horizontal camera padding '+info);
+ const expectedTop=await page.locator('.video-hud').evaluate((hud,{expand,height})=>expand?0:Math.min(height*.22,hud.offsetTop+hud.offsetHeight+12),{expand,height:end.ch});
+ assert(Math.abs(end.padY-expectedTop)<.1,'original vertical camera padding '+info);
+ console.log('minimap transition '+JSON.stringify({label,frames:samples.length,...residual}));
 }
-async function assertMiniOpen(page){
- const {startPitch,midPitch,endPitch,endBearing,resizesBefore,resizesAfter}=await page.evaluate(async()=>{
-  const mini=document.getElementById('videoMap'),map=rvTestMini;
-  const nextFrame=()=>new Promise(requestAnimationFrame);
-  const startPitch=map.getPitch(),resizesBefore=rvNativeResizes;
-  mini.querySelector('.video-map-open').click();
-  const pitches=[];
-  const deadline=performance.now()+2000;
-  while((document.querySelector('.video-map-canvas').style.width||map.isMoving()||map.getPitch()>.5)&&performance.now()<deadline){
-   await nextFrame();
-   pitches.push(map.getPitch());
-  }
-  await nextFrame();
-  return {startPitch,midPitch:pitches.find(p=>p>10&&p<45)??null,endPitch:map.getPitch(),endBearing:map.getBearing(),resizesBefore,resizesAfter:rvNativeResizes};
- });
- const info=JSON.stringify({startPitch,midPitch,endPitch,endBearing,resizesBefore,resizesAfter});
- assert(Math.abs(startPitch-56)<.5&&midPitch!==null&&Math.abs(endPitch)<.5&&Math.abs(endBearing)<.5,'opening smoothly interpolates 3D -> 2D pitch and bearing '+info);
- assert.equal(resizesAfter-resizesBefore,1,'opening resizes the WebGL canvas once '+info);
-}
+const assertMiniClose=(page,label='paused close')=>assertMiniTransition(page,{expand:false,label});
+const assertMiniOpen=(page,label='paused open')=>assertMiniTransition(page,{expand:true,label});
+
 async function assertExpandedFade(page,mini){
  const probe=await page.addStyleTag({content:`
   #videoStage{background:#000}
@@ -283,6 +286,15 @@ async function assertMiniFade(page,mini){
  routeA[1][31][1]=routeA[1][30][1];routeA[1][31][2]=routeA[1][30][2];
  routeA[1][42][3]=0;routeA[1][42][4]=210;
  routeA[1][45][3]=40;
+ // Two constant-rate bends, then bad receiver headings during a stop and a GPS-only restart.
+ for(let i=46;i<=60;i++){
+  const bearing=t=>t<=49?320+(t-46)*30:410+(t-49)*60;
+  const prev=routeA[1][i-1],direction=(i<=52?bearing(i-.5):110)*Math.PI/180;
+  const meters=i<=52||i>=57?12.5:i>=55?.8:0;
+  routeA[1][i]=[i,prev[1]+meters/111195*Math.cos(direction),prev[2]+meters/111195*Math.sin(direction)/Math.cos(prev[1]*Math.PI/180),
+   i<52?12.5:i<54?0:null,i<=52?bearing(i)%360:i===53?329:null];
+ }
+
  const hex=k=>'0123456789'[k];
  const logs=[
   ...routeA.map((points,k)=>({id:hex(k).repeat(32),name:`00000395--0d0eda17c5 / 구간 ${k}`,uploaded:30+k,points,tags:k===0?[{name:'출근',color:'blue'}]:[],video:k===1||k===2})),
@@ -693,11 +705,19 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    {const car=page.locator('#routeMapView .map-car-body');assert.equal(await car.getAttribute('data-car-icon'),'vehicle');
     assert.equal(await car.evaluate(e=>e.getBoundingClientRect().width>=44),true,'larger vehicle marker');
     assert.equal(await car.locator('.map-vehicle-shell').count(),1);
+    const pivot=()=>car.evaluate(e=>{
+     const {transformOrigin,top}=getComputedStyle(e),[,y]=transformOrigin.split(' ').map(parseFloat);
+     return {y,offset:parseFloat(top)||0,height:e.offsetHeight};
+    });
+    const axle=await pivot();
+    assert(axle.y>axle.height/2&&Math.abs(axle.y+axle.offset-22)<.1,'the rear axle sits on the Leaflet anchor');
     const bearing=await car.evaluate(e=>e.style.transform.match(/rotate\(([^)]+)\)/)?.[1]);
     await page.locator('#routeMapView .rv-map-options-button').click();
     const choices=page.locator('.rv-map-options:not([hidden])');
     await choices.locator('[data-map-car="arrow"]').click();
     assert.equal(await car.getAttribute('data-car-icon'),'arrow');assert.equal(await car.locator('svg path').count(),1);
+    const arrow=await pivot();
+    assert.equal(arrow.y,arrow.height/2,'the Leaflet arrow rotates around its center');
     assert.equal(await car.evaluate(e=>e.style.transform.match(/rotate\(([^)]+)\)/)?.[1]),bearing,'switching icons preserves the heading');
     assert.equal(await page.evaluate(()=>localStorage.getItem('roadviewer-map-car-icon')),'arrow');
     assert.equal(await page.locator('#mapCarIcon [data-map-car="arrow"]').getAttribute('aria-pressed'),'true','small map settings share the choice');
@@ -757,7 +777,7 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
      const inside=(a,b)=>a.left<=b.left+1&&a.top<=b.top+1&&a.right>=b.right-1&&a.bottom>=b.bottom-1;
      t.state=()=>{
       let car=null;map.eachLayer(l=>{if(l.options?.icon?.options?.className==='map-car')car=l.getLatLng()});
-      const box=m.getBoundingClientRect(),c=gl.getCanvas().getBoundingClientRect(),q=gl.project([car.lng,car.lat]),b=m.querySelector('.map-car-body').getBoundingClientRect(),at=[b.left+b.width/2,b.top+b.height/2];
+      const box=m.getBoundingClientRect(),c=gl.getCanvas().getBoundingClientRect(),q=gl.project([car.lng,car.lat]),b=m.querySelector('.leaflet-marker-icon.map-car').getBoundingClientRect(),at=[b.left+b.width/2,b.top+b.height/2];
       const line=window.rvTestNearLine(m,at);
       return {base:Math.hypot(c.left+q.x-at[0],c.top+q.y-at[1]),line,layer:map.rvGlLayer.options.padding,lines:map.options.renderer.options.padding,margin:map.rvMargin,
        basemapCovers:inside(c,box),linesCover:inside(m.querySelector('.leaflet-overlay-pane svg').getBoundingClientRect(),box),renders:t.renders,redraws:t.redraws};
@@ -850,7 +870,10 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    await assertMiniCorner(page,'arrow');
    await page.locator('#overlayHeightSettings').tap();
    await dialog.locator('#mapCarIcon [data-map-car="vehicle"]').tap();
-   await assertMiniCar(page,'vehicle');
+   await dialog.locator('#mapCarColors [data-map-color="rose"]').tap();
+   await assertMiniCar(page,'vehicle',[242,164,189]);
+   assert.deepEqual(await page.evaluate(()=>['roadviewer-map-car-icon','roadviewer-map-car-color'].map(key=>localStorage.getItem(key))),['vehicle','rose']);
+   await dialog.locator('#mapCarColors [data-map-color="auto"]').tap();
    await dialog.getByRole('button',{name:'다크',exact:true}).tap();
    await page.locator('#overlayHeightClose').tap();
    assert(await open.isVisible());
@@ -892,7 +915,7 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    await page.waitForTimeout(400);assert(await close.isVisible(),'pinned remains expanded after the seek');
    if(scheme==='dark'){
     await page.emulateMedia({reducedMotion:'no-preference'});
-    await assertMiniClose(page);
+    await assertMiniClose(page,'turned fullscreen close');
     await page.emulateMedia({reducedMotion:'reduce'});
    }else await close.tap();
    if(scheme==='dark'){
@@ -1065,7 +1088,7 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    await seek(3);await page.waitForFunction(()=>Math.abs(rvTestMini.getBearing()+1)<.15);
    await seek(4);await page.waitForFunction(()=>Math.abs(rvTestMini.getBearing()-2)<.15);
    await seek(42);await page.waitForFunction(()=>Math.abs(rvTestMini.getZoom()-17.1)<.02);
-   assert(Math.abs(await page.evaluate(()=>rvTestMini.getBearing())-2)<.15,'low speed keeps the previous heading');
+   assert(Math.abs(await page.evaluate(()=>rvTestMini.getBearing())-90)<.15,'a seek into a stop uses the preceding local heading');
    await seek(45);await page.waitForFunction(()=>Math.abs(rvTestMini.getZoom()-14.6)<.02);
    await seek(10.1);
    await page.waitForFunction(()=>Math.abs(rvTestMini.getBearing()-9)<.5);
@@ -1084,10 +1107,42 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    });
    const duringTurn=turn.filter(sample=>sample.time>10.2&&sample.time<10.75);
    assert(duringTurn.some(sample=>sample.bearing>12&&sample.bearing<45),'the heading changes between GPS samples');
-   for(let i=1;i<duringTurn.length;i++){
-    const previous=duringTurn[i-1],next=duringTurn[i];
-    assert(Math.abs(next.bearing-previous.bearing)<=55*(next.now-previous.now)/1000+1,'the rotating map respects the angular speed limit');
-   }
+   await seek(46);await page.waitForFunction(()=>Math.abs(rvTestMini.getBearing()+40)<.15);
+   const curve=await page.evaluate(async()=>{
+    const map=rvTestMini,source=map.getSource('rv-car'),setData=source.setData,play=document.getElementById('play'),seek=document.getElementById('seek');
+    const frames=[];
+    source.setData=function(data){
+     const car=data.features[0],time=seek.valueAsNumber;
+     frames.push({time,bearing:map.getBearing(),marker:car.properties.bearing});
+     return setData.call(this,data);
+    };
+    try{
+     play.click();
+     const deadline=performance.now()+18000;
+     while(seek.valueAsNumber<57.7&&performance.now()<deadline)await new Promise(requestAnimationFrame);
+    }finally{
+     if(play.dataset.playing==='true')play.click();
+     source.setData=setData;
+    }
+    return frames;
+   });
+   const arc=(a,b)=>((b-a)%360+540)%360-180;
+   const curveError=(start,end,target)=>{
+    const frames=curve.filter(frame=>frame.time>=start&&frame.time<=end);
+    assert(frames.length>=5,'enough replay frames to measure curve tracking '+JSON.stringify(frames));
+    return Math.max(...frames.map(frame=>Math.abs(arc(frame.bearing,target(frame.time)))));
+   };
+   const error30=curveError(46.3,48.7,time=>320+(time-46)*30);
+   const error60=curveError(49.3,51.7,time=>410+(time-49)*60);
+   const stopped=curve.filter(frame=>frame.time>=52.2&&frame.time<=55.1);
+   assert(stopped.length>=5);
+   const stopDrift=Math.max(...stopped.map(frame=>Math.abs(arc(stopped[0].bearing,frame.bearing))));
+   const restartError=curveError(57.1,57.65,()=>110);
+   const markerLead=Math.max(...curve.filter(frame=>frame.time>=49.3&&frame.time<=51.7).map(frame=>frame.marker));
+   console.log('minimap heading '+JSON.stringify({error30,error60,stopDrift,restartError,markerLead}));
+   assert(error30<=5&&error60<=5,'camera phase lag at 30/60 degrees per second '+JSON.stringify({error30,error60}));
+   assert(stopDrift<=.1&&restartError<=5,'heading holds at a stop and resumes using GPS-only speed '+JSON.stringify({stopDrift,restartError}));
+   assert(markerLead>.5,'the projected car heading leads the camera on the curve '+markerLead);
    // Observe the seek on the first animation frame, well before a smoothed turn could complete.
    const snapped=await page.evaluate(async()=>{
     const seek=document.getElementById('seek');seek.value='14';seek.dispatchEvent(new Event('input'));
@@ -1158,7 +1213,7 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
      &&canvas.clientWidth===box.clientWidth&&canvas.clientHeight===box.clientHeight&&Math.abs(map.getPadding().left-box.clientWidth*.4)<1
      &&Math.abs(map.getPadding().top-Math.min(box.clientHeight*.22,document.querySelector('.video-hud').offsetTop+document.querySelector('.video-hud').offsetHeight+12))<1;
    },tall);
-   await open.click();await page.waitForFunction(()=>!document.querySelector('.video-map-canvas').style.width&&!rvTestMini.isMoving());
+   await open.click();await page.waitForFunction(()=>!document.getElementById('videoMap').style.width&&!rvTestMini.isMoving());
    await assertMiniClose(page);
    await assertMiniCorner(page,'arrow');
    await assertMiniFade(page,mini);
@@ -1167,9 +1222,22 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    assert.equal(await page.evaluate(key=>localStorage.getItem(key),key),null,'double-click restores the default size');
    await seek(14);await waitSeek(page,14,.02);
 
+   await assertMiniTransition(page,{expand:true,playing:true,label:'playing open'});
+   await assertMiniTransition(page,{expand:false,playing:true,label:'playing close'});
+   await assertMiniTransition(page,{expand:false,reverse:true,label:'rapid open-to-close reversal'});
+   await assertMiniTransition(page,{expand:true,retarget:true,label:'resize and style reload during open'});
+   await settleLayout(page);
+   await assertMiniClose(page,'close after the stage resizes');
+   await seek(14);await waitSeek(page,14,.02);
    const geometry=()=>page.locator('#videoStage').boundingBox();
    const frame=await geometry();
    await assertMiniOpen(page);
+   await assertFollow(page,true);
+   await page.evaluate(()=>{
+    const map=rvTestMini;
+    map.fire('webglcontextlost',{originalEvent:new Event('webglcontextlost',{cancelable:true})});
+    map.fire('webglcontextrestored');
+   });
    await assertFollow(page,true);
    await assertExpandedFade(page,mini);
    assert.deepEqual(await geometry(),frame,'the overlay leaves the video geometry intact');
@@ -1215,10 +1283,7 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    await close.waitFor();
    assert.equal(await pin.getAttribute('aria-pressed'),'true');
    assert.equal(await page.evaluate(()=>rvNativeCreated),1);
-   const beforeClose=await page.evaluate(()=>rvNativeResizes);
-   await close.click();
-   await page.waitForFunction(()=>!document.querySelector('.video-map-canvas').style.width&&!rvTestMini.isMoving());
-   assert.equal(await page.evaluate(()=>rvNativeResizes)-beforeClose,1,'closing resizes the WebGL canvas once');
+   await assertMiniClose(page,'close after a segment change');
    await assertMiniCorner(page,'arrow');
    await assertMiniFade(page,mini);
    await page.getByRole('link',{name:'로그 목록'}).click();await page.waitForURL(base);
