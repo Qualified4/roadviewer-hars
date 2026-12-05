@@ -1,3 +1,8 @@
+## 2.6.2
+
+- Restored replay minimap expand/collapse transition animation: resolved the 2.6.1 bug where per-frame WebGL resizing wiped out the transition animation by applying single-resize top-right anchored `holdCanvas` with 3D focal-length compensation to restore smooth 280ms transitions and eliminate end-of-transition snaps (#112).
+- Restored centered car icon pivot and improved curve path alignment: restored the 50% center rotation pivot for the car icon consistently across the replay minimap and Maps tab, and applied `skipHeld`-centered path tangent (`t±0.5s`), GPS jump suppression, and stopped-start initial heading preservation for cleaner curve alignment (#112).
+
 ## 2.6.1
 
 - Replay 3D minimap expand/collapse transition fix: unified expand and collapse transitions into a single synchronized `requestAnimationFrame` tween to eliminate the abrupt 3D tilt/heading snap at the end of transitions (#110).
