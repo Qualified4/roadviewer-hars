@@ -1,3 +1,9 @@
+## 2.6.1
+
+- Replay 3D minimap expand/collapse transition fix: unified expand and collapse transitions into a single synchronized `requestAnimationFrame` tween to eliminate the abrupt 3D tilt/heading snap at the end of transitions (#110).
+- Reduced minimap rotation lag on curves: shortened heading smoothing time constants, added look-ahead target tracking, and applied 3D perspective-projected relative angles to the collapsed marker for responsive curve tracking (#110).
+- Rear-axle rotation pivot for the car icon: applied a rear-axle rotation pivot exclusively to the car marker icon while keeping the center pivot for the arrow icon consistently across both the replay minimap and the Maps tab, preserving existing padding, icon, and color settings (#110).
+
 ## 2.6.0
 
 - Log list backend caching and lightweight summary API: added a `list_revision`-backed in-memory `/api/logs` cache (JSON, pre-compressed gzip, and ETag with zero disk `stat()` calls on `304 Not Modified`), switched `forget_missing` to `HashSet`, added the lightweight list summary endpoint (`GET /api/logs?view=summary` while keeping `GET /api/logs` 100% backward compatible), and added server-side memory caching for versioned fragments (`/?fragment=1&v=...`) and assembled JS bundles (#108).
