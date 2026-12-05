@@ -1,3 +1,8 @@
+## 2.6.3
+
+- The internal HAOS nginx streams device uploads and reuses backend connections. Device PUTs of known length write incoming data directly to disk.
+- Device uploads now call `fdatasync` once per file at finish. Tests verify resuming after a dropped connection or server crash and checking the stored file checksum before registration.
+
 ## 2.6.2
 
 - Restored replay minimap expand/collapse transition animation: resolved the 2.6.1 bug where per-frame WebGL resizing wiped out the transition animation by applying single-resize top-right anchored `holdCanvas` with 3D focal-length compensation to restore smooth 280ms transitions and eliminate end-of-transition snaps (#112).
