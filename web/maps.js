@@ -40,7 +40,7 @@
   for(const body of document.querySelectorAll('.map-car-body')){body.dataset.carColor=color;if(color==='auto')body.style.removeProperty('--map-car-color');else body.style.setProperty('--map-car-color',carColorHex())}
   syncCarChoices();redrawMiniCar();
  }
- const carArt=kind=>kind==='arrow'?'<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 3 19 20 12 16 5 20Z"/></svg>':'<svg viewBox="0 0 24 24" width="44" height="44" aria-hidden="true"><rect class="map-vehicle-shell" x="6" y="1" width="12" height="22" rx="3"/><rect class="map-vehicle-glass" x="8" y="4" width="8" height="3" rx="1"/></svg>';
+ const carArt=kind=>kind==='arrow'?'<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 3 19 21 12 17 5 21Z"/></svg>':'<svg viewBox="0 0 24 24" width="32" height="32" aria-hidden="true"><rect class="map-vehicle-shell" x="6" y="1" width="12" height="22" rx="3"/><rect class="map-vehicle-glass" x="8" y="4" width="8" height="3" rx="1"/></svg>';
  function showCarChoice(root){for(const choice of root.querySelectorAll('button[data-map-car]'))choice.setAttribute('aria-pressed',String(choice.dataset.mapCar===mapCar));for(const choice of root.querySelectorAll('button[data-map-color]'))choice.setAttribute('aria-pressed',String(choice.dataset.mapColor===mapCarColor))}
  function setMapCar(kind){
   if(!['vehicle','arrow'].includes(kind)||kind===mapCar)return;mapCar=kind;try{localStorage.setItem(CAR_KEY,kind)}catch{}
@@ -1066,7 +1066,7 @@
   }
   function destroyAllParked(){for(const slot of [...replayPool.parked.keys()])destroyParked(slot)}
   let route=null,unconverted=[],driveKey='',current=-1,big=null,small=null,bigPending=false,smallPending=false,lastKey='',following=true,mode='road';
-  let disposed=false;
+  let disposed=false,headingPoints=[];
   const sameDrive=entry=>entry.driveKey===driveKey||route?.some(segment=>entry.ids.includes(segment.id));
   function parkTarget(slot,target){
    clearTimeout(target.widen);clearTimeout(target.warmupTimer);target.abort?.abort();
@@ -1074,7 +1074,7 @@
    target.layerGroup?.clearLayers();target.layerGroup?.remove();
    const map=target.map;
    if(slot==='small'){
-    map.stop();
+    map.stop();releaseCanvas();
    }else{
     const pane=map.getPane('mapPane'),glBox=map.rvGlLayer?.getContainer?.();
     if(pane)pane.style.translate='';if(glBox)glBox.style.translate='';
@@ -1116,6 +1116,8 @@
    const nextRoute=value.segments.filter(segment=>segment.points.length),nextCurrent=nextRoute.findIndex(segment=>segment.id===id);
    if(nextCurrent<0){destroyAllParked();return}  // This segment has no GPS: no map (its drive's other segments are not this replay).
    route=nextRoute;unconverted=value.unconverted||[];current=nextCurrent;driveKey=route.map(s=>s.id).join(',');
+   const points=restoreHeldFixes(route[current].points);
+   route[current]={...route[current],points};headingPoints=headingTrack(points);
    for(const [slot,entry] of replayPool.parked)if(!sameDrive(entry))destroyParked(slot);
    if(big){
     big.layerGroup.clearLayers();
@@ -1123,7 +1125,8 @@
     big.layerGroup.addLayer(big.bookmarks);
     drawRouteBookmarks();
    }
-   if(small){small.lastTime=undefined;small.heading=null;drawMiniRoute()}
+   replayHeading=null;
+   if(small){small.zoom=undefined;drawMiniRoute()}
    lastKey='';
    // The 지도 tab appears once this segment has a track; a saved 지도 tab (telemetry.js fell back to 주행 상황) returns.
    mapTab.hidden=false;let saved=null;try{saved=localStorage.getItem('roadviewer-analysis-tab')}catch{}
@@ -1182,8 +1185,7 @@
   window.addEventListener('rv:analysistab',e=>{const next=e.detail==='map'?'map':'road';if(next!==mode)setMode(next)});
   // Position at replay time t: between this segment's 1 Hz points. A held sample (the receiver repeating its last fix
   // once while the car moves) is passed over, so the car does not stop for a second and then jump twice as far. The
-  // heading turns between the two samples' bearings the short way round (each from the receiver, or the path itself
-  // where it gave none).
+  // heading comes from the same interpolated path.
   const same=(p,q)=>!!p&&!!q&&p[1]===q[1]&&p[2]===q[2];
   const held=(points,j)=>j>0&&j<points.length-1&&same(points[j-1],points[j])&&!same(points[j-2],points[j-1])&&!same(points[j],points[j+1])&&!(Number.isFinite(points[j][3])&&points[j][3]<.5);
   function legBearing(from,to){
@@ -1191,15 +1193,8 @@
    const radians=Math.PI/180,longitude=((to[2]-from[2])%360+540)%360-180;
    return Math.atan2(longitude*Math.cos(from[1]*radians),to[1]-from[1])/radians;
   }
-  function heading(points,j){
-   const p=points[j];if(Number.isFinite(p[4]))return p[4];
-   // A stopped start may repeat one fix for seconds: orient before playback, using the first distinct fix.
-   let next=j+1,previous=j-1;
-   while(next<points.length&&same(p,points[next]))next++;
-   while(previous>=0&&same(p,points[previous]))previous--;
-   const [from,to]=next<points.length?[p,points[next]]:previous>=0?[points[previous],p]:[p,p];
-   return legBearing(from,to);
-  }
+  const fixDistance=([lat,lon],[nextLat,nextLon])=>
+   Math.hypot(nextLat-lat,shortArc(lon,nextLon)*Math.cos(lat*radians))*111195;
   function trackSample(time,points,skipHeld=false){
    let low=0,high=points.length-1;
    while(low<high){const mid=Math.ceil((low+high)/2);if(points[mid][0]<=time)low=mid;else high=mid-1}
@@ -1208,47 +1203,69 @@
    if(skipHeld){if(held(points,to))to++;else if(held(points,from))from--}
    const a=points[from],b=points[to],span=b[0]-a[0],k=span>0?Math.max(0,Math.min(1,(time-a[0])/span)):0;
    const dLon=b[2]-a[2];
-   const lat=a[1]+(b[1]-a[1])*k,lon=a[2]+(Math.abs(dLon)>180?shortArc(a[2],b[2]):dLon)*k;
-   return {latlng:[lat,lon],index:i,k,from,to,a,b,span};
+   const lat=lerp(a[1],b[1],k),lon=a[2]+(Math.abs(dLon)>180?shortArc(a[2],b[2]):dLon)*k;
+   return {latlng:[lat,lon],index:i,k,a,b,span};
   }
   function position(time,points=route[current].points){
-   const {latlng,index,k,from,to,a,b}=trackSample(time,points,true);
-   const ha=heading(points,from),hb=heading(points,to);
-   const bearing=ha!==null&&hb!==null?ha+shortArc(ha,hb)*k:ha??hb??0;
-   return {latlng,bearing:(bearing%360+360)%360,speed:lerp(a[3]??0,b[3]??0,k),index,k,from,to};
+   const {latlng,index,k,a,b}=trackSample(time,points,true);
+   return {latlng,speed:lerp(a[3]??0,b[3]??0,k),index,k};
   }
   // The stored track is roughly 1 Hz. Avoid treating a long gap between fixes as a measured turn.
-  const MAX_FIX_GAP=2.5, TANGENT_WINDOW=.5, HEADING_LOOKAHEAD=.10;
-  function miniMotion(time,points){
-   const sample=trackSample(time,points);
-   const {a,b,k,span,index}=sample;
-   const start=points[0][0],end=points.at(-1)[0];
-   const fromTime=Math.max(start,Math.min(end,time)-TANGENT_WINDOW);
-   const toTime=Math.min(end,Math.max(start,time)+TANGENT_WINDOW);
-   const before=trackSample(fromTime,points),after=trackSample(toTime,points);
+  const MAX_FIX_GAP=2.5, TANGENT_WINDOW=.5, MAX_TURN=85;
+  function restoreHeldFixes(points){
+   return points.map((fix,i)=>{
+    if(!held(points,i))return fix;
+    const a=points[i-1],b=points[i+1],span=b[0]-a[0];
+    if(span<=0||span>MAX_FIX_GAP)return fix;
+    const k=(fix[0]-a[0])/span,dLat=b[1]-a[1],dLon=shortArc(a[2],b[2]);
+    const chord=legBearing(a,b);
+    const incoming=legBearing(points[i-2],a)??chord,outgoing=legBearing(b,points[i+2])??chord;
+    // Reconstruct one repeated fix from its surrounding legs so the marker and line use the same bend.
+    const curve=Math.max(-36,Math.min(36,shortArc(incoming,outgoing)))/3;
+    const bend=Math.sin(curve*radians)*k*(1-k),cosLat=Math.max(.01,Math.cos(a[1]*radians));
+    return [fix[0],lerp(a[1],b[1],k)+dLon*cosLat*bend,a[2]+dLon*k-dLat/cosLat*bend,...fix.slice(3)];
+   });
+  }
+  function headingTrack(points){
+   return points.filter((b,i)=>{
+    const a=points[i-1],c=points[i+1];
+    if(!a||!c||same(a,b)||same(b,c)||b[0]-a[0]>MAX_FIX_GAP||c[0]-b[0]>MAX_FIX_GAP)return true;
+    if(![a,b,c].every(p=>Number.isFinite(p[3])))return true;
+    const before=b[0]-a[0],after=c[0]-b[0],k=before/(before+after);
+    const expected=(a[3]+b[3])*before/2+(b[3]+c[3])*after/2;
+    const fix=b.slice(1,3),start=a.slice(1,3),end=c.slice(1,3);
+    const chord=[lerp(a[1],c[1],k),a[2]+shortArc(a[2],c[2])*k];
+    // Ignore an isolated off-path fix for heading if both its offset and extra travel exceed GPS noise.
+    return fixDistance(fix,chord)<=16||
+     fixDistance(start,fix)+fixDistance(fix,end)<=Math.max(fixDistance(start,end),expected)+Math.max(6,expected*.15);
+   });
+  }
+  function pathMotion(time,points){
+   const {a,b,k,index}=trackSample(time,points,true);
+   const start=points[0][0],end=points.at(-1)[0],at=Math.max(start,Math.min(end,time));
+   const fromTime=Math.max(start,at-TANGENT_WINDOW),toTime=Math.min(end,at+TANGENT_WINDOW);
+   const before=trackSample(fromTime,points,true),after=trackSample(toTime,points,true);
    const left=before.latlng,right=after.latlng;
    let gap=after.k>0&&after.span>MAX_FIX_GAP;
    for(let i=before.index;i<after.index&&!gap;i++)gap=points[i+1][0]-points[i][0]>MAX_FIX_GAP;
-   const repeated=span>0&&same(a,b);
-   const tangent=gap||repeated?null:legBearing([fromTime,...left],[toTime,...right]);
-   const inferred=tangent===null?0:Math.hypot((right[0]-left[0]),shortArc(left[1],right[1])*Math.cos(left[0]*Math.PI/180))*111195/(toTime-fromTime);
+   const distance=fixDistance(left,right);
+   const duration=toTime-fromTime;
+   const inferred=duration>0&&!gap?distance/duration:0;
    const speed=lerp(Number.isFinite(a[3])?a[3]:inferred,Number.isFinite(b[3])?b[3]:inferred,k)*3.6;
-   let bearing=null;
-   if(!gap&&!repeated){
-    if(Number.isFinite(a[4])&&(k===0||Number.isFinite(b[4])))bearing=k===0?a[4]:a[4]+shortArc(a[4],b[4])*k;
-    else bearing=tangent;
-   }
+   // Receiver bearings may be a delayed difference between fixes. Use the centered path tangent.
+   const bearing=gap||distance<.4?null:legBearing([0,...left],[0,...right]);
    return {bearing,speed,index};
   }
   function headingAtRest(points,index){
    // A seek into a stop or a GPS gap uses the last usable direction at that location in the replay.
    for(let i=index;i>=0;i--){
-    const {bearing,speed}=miniMotion(points[i][0],points);
+    const {bearing,speed}=pathMotion(points[i][0],points);
     if(bearing!==null&&speed>=2)return bearing;
    }
    for(let i=index+1;i<points.length;i++){
-    const {bearing,speed}=miniMotion(points[i][0],points);
-    if(bearing!==null&&speed>=4)return bearing;
+    const a=points[i-1],b=points[i];
+    if(b[0]-a[0]>MAX_FIX_GAP||fixDistance(a.slice(1,3),b.slice(1,3))<.4)continue;
+    if(pathMotion(b[0],points).speed>=4)return legBearing(a,b);
    }
    return 0;
   }
@@ -1267,7 +1284,7 @@
    lines.current=L.polyline([],{noClip:true,smoothFactor:0,lineCap:'round',lineJoin:'round',color:shown,weight:6,opacity:.95,className:'map-current'}).addTo(group);
    lines.current.on('click',e=>seekTo(e.latlng));
    const initial=position(typeof t==='number'?t:0);
-   lines.car=L.marker(initial.latlng,{icon:carIcon(L,initial.bearing),interactive:false,keyboard:false}).addTo(group);
+   lines.car=L.marker(initial.latlng,{icon:carIcon(L,replayHeading?.marker??0),interactive:false,keyboard:false}).addTo(group);
    return lines;
   }
   const bindMap=(target,ev,fn)=>{target.map.on(ev,fn);target.handlers.push([ev,fn])};
@@ -1426,21 +1443,38 @@
    if(force||lines.points!==points){lines.points=points;lines.current.setLatLngs(latlngs(points))}
    // The marker sits on Leaflet's whole pixel; its body takes the remaining fraction and the heading.
    lines.car.setLatLng(now);const body=lines.car.getElement()?.querySelector('.map-car-body');
-   if(body){const p=map.project(now,map.getZoom()),transform=`translate(${(p.x-Math.round(p.x)).toFixed(3)}px,${(p.y-Math.round(p.y)).toFixed(3)}px) rotate(${pos.bearing.toFixed(2)}deg)`;if(lines.transform!==transform){lines.transform=transform;body.style.transform=transform}}
+   if(body){const p=map.project(now,map.getZoom()),transform=`translate(${(p.x-Math.round(p.x)).toFixed(3)}px,${(p.y-Math.round(p.y)).toFixed(3)}px) rotate(${replayHeading.marker.toFixed(2)}deg)`;if(lines.transform!==transform){lines.transform=transform;body.style.transform=transform}}
    if(!target.zooming&&following)followCar(target,now,.5);
+  }
+  let replayHeading=null;
+  function updateHeading(){
+   const dt=t-replayHeading?.time,snap=!Number.isFinite(dt)||dt<0||dt>.5;
+   if(!snap&&!dt)return 0;
+   const points=headingPoints,{bearing,speed,index}=pathMotion(t,points);
+   const driving=speed>=(replayHeading?.driving&&!snap?2:4);
+   const tangent=driving?bearing:null;
+   let marker=replayHeading?.marker,camera=replayHeading?.camera;
+   if(snap){
+    marker=tangent??headingAtRest(points,index);
+    camera=marker;
+   }else if(tangent!==null){
+    // Keep the marker aligned to the path while the camera smooths rotation in replay time.
+    const limit=MAX_TURN*dt,turn=delta=>Math.max(-limit,Math.min(limit,delta));
+    marker+=turn(shortArc(marker,tangent));
+    camera+=turn(shortArc(camera,marker)*(1-Math.exp(-dt/.18)));
+   }
+   replayHeading={time:t,marker,camera,driving,speed};
+   return snap?null:dt;
   }
   function update(force=false,now=performance.now()){
    if(!route||current<0||typeof t==='undefined')return;
-   const pos=position(t),key=pos.index+':'+pos.k.toFixed(4),moved=force||key!==lastKey;lastKey=key;
+   const pos=position(t),previous=replayHeading,dt=updateHeading();
+   const key=pos.index+':'+pos.k.toFixed(4),moved=force||key!==lastKey||previous?.marker!==replayHeading.marker;lastKey=key;
    if(big&&mode==='map'&&moved)draw(big,pos,force);
    if(!small||mini.hidden||small.map.rvContextLost)return;
-   const dtReplay=t-small.lastTime;
-   const snap=!Number.isFinite(dtReplay)||dtReplay<0||dtReplay>.5;
-   if(snap||dtReplay||small.dirty||cameraTween){
-    small.lastTime=t;followMini(pos,snap?0:dtReplay,snap,now);
-   }
+   if(previous!==replayHeading||small.dirty||cameraTween)followMini(pos,dt,now);
   }
-  window.addEventListener('rv:replayseek',()=>{if(small){small.lastTime=undefined;small.heading=null}});
+  window.addEventListener('rv:replayseek',()=>{replayHeading=null;lastKey='';if(small)small.zoom=undefined});
   const loop=now=>{
    if(route&&current>=0&&hasVideo()!==miniVideo)syncMini();
    if((big&&mode==='map')||(small&&!mini.hidden))update(false,now);
@@ -1644,10 +1678,10 @@
    const arrow=mapCar==='arrow';
    ctx.fillStyle=color;ctx.strokeStyle=BASE;ctx.lineWidth=1.5;ctx.lineJoin='round';
    ctx.beginPath();
-   if(arrow){ctx.moveTo(24,12);ctx.lineTo(34,34);ctx.lineTo(24,28);ctx.lineTo(14,34);ctx.closePath()}
-   else rect(16.5,4,15,27,4); // Rear axle at y=24, 20 px from the front.
+   if(arrow){ctx.moveTo(24,13);ctx.lineTo(34,35);ctx.lineTo(24,29);ctx.lineTo(14,35);ctx.closePath()}
+   else rect(16.5,10.5,15,27,4);
    ctx.fill();ctx.stroke();
-   if(!arrow){ctx.beginPath();ctx.fillStyle='#324157';rect(19,7.5,10,4,1);ctx.fill()}
+   if(!arrow){ctx.beginPath();ctx.fillStyle='#324157';rect(19,14,10,4,1);ctx.fill()}
    const image=ctx.getImageData(0,0,art.width,art.height);
    if(map.hasImage('rv-vehicle'))map.updateImage('rv-vehicle',image);
    else map.addImage('rv-vehicle',image,{pixelRatio:2});
@@ -1657,7 +1691,7 @@
   const zoomAt=speed=>Math.max(14.6,Math.min(17.1,17.35-speed*.022));
   const hasVideo=()=>typeof data!=='undefined'&&!!data?.video;
   const flatPadding={top:0,bottom:0,left:0,right:0};
-  const paddingEdges=['top','bottom','left','right'];
+  const radians=Math.PI/180;
   function smallPadding(width,height){
    // Keep the vehicle below the HUD and in the darker part of the corner fade.
    return {top:Math.min(height*.22,hud.offsetTop+hud.offsetHeight+12),bottom:0,left:width*.4,right:0};
@@ -1690,81 +1724,88 @@
   const lerp=(a,b,k)=>a+(b-a)*k;
   let cameraTween=null,layoutDirty=true;
   function miniView(){
-   const {map}=small,box=map.getContainer(),padding=map.getPadding();
-   // Padding shifts the camera anchor by half the inset. Store it as a share of the canvas.
-   const normalized=Object.fromEntries(paddingEdges.map(edge=>[edge,padding[edge]/
-    Math.max(1,edge==='top'||edge==='bottom'?box.clientHeight:box.clientWidth)]));
-   return {width:mini.clientWidth,height:mini.clientHeight,center:map.getCenter(),pitch:map.getPitch(),
-    bearing:map.getBearing(),zoom:map.getZoom(),normalized,mask:maskBlend};
+   const {map}=small,box=map.getContainer(),center=map.getCenter(),anchor=map.project(center);
+   const width=mini.clientWidth,height=mini.clientHeight;
+   return {width,height,center,pitch:map.getPitch(),bearing:map.getBearing(),zoom:map.getZoom(),mask:maskBlend,
+    // Stage coordinates relative to its top-right corner, including the collapsed 1px bleed.
+    x:anchor.x-box.clientWidth+surface.clientWidth-width,y:anchor.y+surface.offsetTop,
+    lensHeight:box.clientHeight*Math.tan(small.fov*radians/2)/Math.tan(map.getVerticalFieldOfView()*radians/2)};
+  }
+  function holdCanvas(){
+   if(small.held)return;
+   const box=small.map.getContainer();
+   small.held=[stage.clientWidth,stage.clientHeight];
+   const [width,height]=small.held;
+   mini.style.setProperty('--vmap-bleed','0px');
+   box.classList.add('is-held');box.style.width=width+'px';box.style.height=height+'px';
+   resizeMini();
+  }
+  function releaseCanvas(){
+   const box=small.map.getContainer();
+   small.held=null;box.classList.remove('is-held');box.style.width='';box.style.height='';
+   mini.style.width='';mini.style.height='';mini.style.removeProperty('--vmap-bleed');
+   small.map.setVerticalFieldOfView(small.fov);
+  }
+  function anchorPadding(x,y,width,height){
+   const dx=2*x-width,dy=2*y-height;
+   return {left:Math.max(0,dx),right:Math.max(0,-dx),top:Math.max(0,dy),bottom:Math.max(0,-dy)};
   }
   function stepMiniTween(pos,now){
-   const tween=cameraTween;
+   const tween=cameraTween,{map}=small;
    if(layoutDirty||!tween.size){
     measureSmall();layoutDirty=false;
     const size=miniSize();
     if(tween.size&&size.some((value,i)=>value!==tween.size[i])){
-     tween.from=miniView();tween.start=now;
+     tween.from=miniView();tween.start=now;tween.endToken=null;tween.ending=false;
     }
     tween.size=size;
    }
    tween.start??=now;
    const raw=tween.duration?Math.min(1,(now-tween.start)/tween.duration):1,k=easeStandard(raw);
-   const {from,size}=tween;
-   // The final frame measures the same responsive layout as the next tracking frame.
-   mini.style.width=raw===1?'':lerp(from.width,size[0],k)+'px';
-   mini.style.height=raw===1?'':lerp(from.height,size[1],k)+'px';
-   maskBlend=lerp(from.mask,Number(large),k);
-   if(raw===1)mini.style.removeProperty('--vmap-bleed');
-   else mini.style.setProperty('--vmap-bleed',(maskBlend-1)+'px');
-   resizeMini();
-   const box=small.map.getContainer(),width=box.clientWidth,height=box.clientHeight;
-   const target=large?flatPadding:smallPadding(width,height);
-   const padding=Object.fromEntries(paddingEdges.map(edge=>[edge,lerp(from.normalized[edge]*
-    (edge==='top'||edge==='bottom'?height:width),target[edge],k)]));
-   const [lng,lat]=lngLat(pos);
-   const center=raw===1?[lng,lat]:[from.center.lng+shortArc(from.center.lng,lng)*k,lerp(from.center.lat,lat,k)];
-   const bearing=large?0:small.bearing;
-   small.map.jumpTo({center,padding,pitch:lerp(from.pitch,large?0:56,k),
-    bearing:raw===1?bearing:from.bearing+shortArc(from.bearing,bearing)*k,zoom:lerp(from.zoom,large?FOLLOW_ZOOM:small.zoom,k)});
-   if(raw===1){
-    cameraTween=null;
+   const {from,size}=tween,center=lngLat(pos),pitch=large?0:56;
+   const bearing=large?0:replayHeading.camera,zoom=large?FOLLOW_ZOOM:small.zoom;
+   if(!tween.duration||tween.ending){
+    cameraTween=null;maskBlend=Number(large);releaseCanvas();resizeMini();
+    const {clientWidth,clientHeight}=map.getContainer();
+    map.jumpTo({center,pitch,bearing,zoom,padding:large?flatPadding:smallPadding(clientWidth,clientHeight)});
     if(large)setExpandedInput(true);
     watchConversion();
+    return;
    }
-  }
-  function updateMiniHeading(dt,snap){
-   const points=route[current].points,{bearing,speed,index}=miniMotion(t,points);
-   small.driving=speed>=(snap||!small.driving?4:2);
-   const heading=small.driving?bearing:null;
-   small.heading=heading??small.heading??headingAtRest(points,index);
-   small.bearing??=small.heading;
-   if(snap)small.bearing=small.heading;
-   else if(heading!==null&&dt>0){
-    const ahead=miniMotion(t+HEADING_LOOKAHEAD,points);
-    const lead=ahead.bearing!==null&&ahead.speed>=2?shortArc(heading,ahead.bearing):0;
-    // Use the faster filter when the track turns in the same direction on both sides of this frame.
-    const past=Math.abs(lead)>=1?miniMotion(t-HEADING_LOOKAHEAD,points):null;
-    const recent=past?.bearing!=null&&past.speed>=2?shortArc(past.bearing,heading):0;
-    const turning=lead*recent>0;
-    const tau=turning?.145:.22;
-    small.bearing+=shortArc(small.bearing,heading+(turning?lead:0))*(1-Math.exp(-dt/tau));
+   mini.style.width=lerp(from.width,size[0],k)+'px';
+   mini.style.height=lerp(from.height,size[1],k)+'px';
+   maskBlend=lerp(from.mask,Number(large),k);
+   const [width,height]=small.held,bleed=large?0:1,viewW=size[0]+bleed,viewH=size[1]+bleed;
+   const target=large?flatPadding:smallPadding(viewW,viewH);
+   const x=bleed+(target.left-viewW)/2,y=-bleed+(viewH+target.top)/2;
+   const padding=anchorPadding(width+lerp(from.x,x,k),lerp(from.y,y,k),width,height);
+   // Keep focal distance in CSS pixels continuous. Changing zoom would also change the ground scale at the anchor.
+   const lensHeight=lerp(from.lensHeight,viewH,k);
+   map.setVerticalFieldOfView(2*Math.atan(height/lensHeight*Math.tan(small.fov*radians/2))/radians);
+   map.jumpTo({center:[from.center.lng+shortArc(from.center.lng,center[0])*k,lerp(from.center.lat,center[1],k)],padding,
+    pitch:lerp(from.pitch,pitch,k),bearing:from.bearing+shortArc(from.bearing,bearing)*k,zoom:lerp(from.zoom,zoom,k)});
+   if(raw===1&&!tween.endToken){
+    // Let MapLibre paint the exact held view before releasing its drawing buffer outside the frame.
+    const token=tween.endToken={};
+    map.once('render',()=>setTimeout(()=>{
+     if(disposed||map.rvContextLost||tween!==cameraTween||token!==tween.endToken)return;
+     tween.ending=true;update();
+    },0));
    }
-   const zoom=zoomAt(speed);
-   small.zoom=snap||small.zoom===undefined?zoom:lerp(small.zoom,zoom,1-Math.exp(-dt/.6));
   }
   function miniCarAngle(pos){
-   const {map,heading}=small;
+   const {map}=small,{marker:heading}=replayHeading;
    const angle=shortArc(map.getBearing(),heading);
    if(!map.getPitch())return angle;
-   const [lon,lat]=lngLat(pos),radians=Math.PI/180,distance=4/111195,direction=heading*radians;
+   const [lon,lat]=lngLat(pos),distance=4/111195,direction=heading*radians;
    const here=map.project([lon,lat]);
    const ahead=map.project([lon+distance*Math.sin(direction)/Math.max(.01,Math.cos(lat*radians)),
     lat+distance*Math.cos(direction)]);
    return Math.atan2(ahead.x-here.x,here.y-ahead.y)/radians;
   }
-  function followMini(pos,dt=0,snap=false,now=performance.now()){
-   const {map}=small;
-   if(snap||dt)updateMiniHeading(dt,snap);
+  function followMini(pos,dt=0,now=performance.now()){
+   const {map}=small,zoom=zoomAt(replayHeading.speed);
+   small.zoom=dt===null||small.zoom===undefined?zoom:lerp(small.zoom,zoom,1-Math.exp(-dt/.6));
    if(cameraTween)stepMiniTween(pos,now);
    else{
     if(layoutDirty){measureSmall();layoutDirty=false}
@@ -1772,7 +1813,7 @@
     const center=lngLat(pos);
     if(!large){
      const {clientWidth,clientHeight}=map.getContainer();
-     map.jumpTo({center,pitch:56,bearing:small.bearing,zoom:small.zoom,padding:smallPadding(clientWidth,clientHeight)});
+     map.jumpTo({center,pitch:56,bearing:replayHeading.camera,zoom:small.zoom,padding:smallPadding(clientWidth,clientHeight)});
     }else if(miniFollowing&&!map.isMoving()){
      const at=map.getCenter();
      if(at.lng!==center[0]||at.lat!==center[1])map.jumpTo({center});
@@ -1804,18 +1845,18 @@
     let map;
     if(reused){slot.replaceWith(reused.container);map=reused.map}
     else map=new gl.Map({
-     container:slot,style:miniStyle(null,true),center:lngLat(initial),bearing:initial.bearing,pitch:56,
+     container:slot,style:miniStyle(null,true),center:lngLat(initial),pitch:56,
      zoom:zoomAt(initial.speed*3.6),attributionControl:false,trackResize:false,
      dragPan:false,dragRotate:false,boxZoom:false,touchZoomRotate:false,touchPitch:false,
      scrollZoom:false,doubleClickZoom:false,keyboard:false,renderWorldCopies:false,
     });
-    small={map,handlers:[],abort:new AbortController(),appliedStyle:reused?.styleKey};
+    small={map,fov:map.getVerticalFieldOfView(),dirty:true,handlers:[],abort:new AbortController(),appliedStyle:reused?.styleKey};
     smallRetry.reset();
     const ready=()=>{drawMiniCar();paintMiniRoute();small.dirty=true;if(selection)showPreview(selection)};
     if(!reused)watchMapContext(map,()=>map.fire('rv:contextrestored'));
     bindMap(small,'rv:contextrestored',()=>{
      small.dirty=true;
-     if(cameraTween){cameraTween.from=miniView();cameraTween.start=null;cameraTween.size=null}
+     if(cameraTween){cameraTween.from=miniView();cameraTween.start=null;cameraTween.size=null;cameraTween.endToken=null;cameraTween.ending=false}
      if(!map.getStyle())small.appliedStyle=null;
      miniRetry.reset();applyMiniStyle();
     });
@@ -1881,7 +1922,7 @@
   function syncMini(){
    miniVideo=hasVideo();
    const on=!!route&&current>=0&&miniToggle.checked&&miniVideo&&mode!=='map';
-   if(!on&&large)setLarge(false,true);
+   if(!on&&(large||cameraTween))setLarge(false,true);
    mini.hidden=!on;stage.classList.toggle('has-video-map',on);
    if(on&&!document.body.hidden){
     layoutDirty=true;
@@ -1917,12 +1958,12 @@
    canvas.tabIndex=enabled?0:-1;
   }
   function setLarge(next,instant=false){
-   if(!small||next===large)return;
+   if(!small||(next===large&&!(instant&&cameraTween)))return;
    const from=miniView(),wasFocused=mini.contains(document.activeElement);
    clearTimeout(returnTimer);cancelGesture();small.map.stop();
    // Freeze the visible geometry before switching controls and responsive CSS targets.
    mini.style.width=from.width+'px';mini.style.height=from.height+'px';
-   mini.style.setProperty('--vmap-bleed',(from.mask-1)+'px');
+
    large=next;
    mini.classList.toggle('is-large',large);stage.classList.toggle('video-map-large',large);
    openMap.hidden=large;openMap.setAttribute('aria-expanded',String(large));controls.hidden=!large;
@@ -1931,10 +1972,8 @@
    layoutDirty=true;
    const duration=instant||reduced()?0:MINI_TRANSITION_MS;
    cameraTween={from,duration,start:null,size:null};
-   if(!duration){
-    const snap=small.lastTime===undefined;
-    small.lastTime=t;followMini(position(t),0,snap);
-   }
+   if(duration)holdCanvas();
+   else{const dt=updateHeading();followMini(position(t),dt)}
    if(wasFocused)(large?closeMap:openMap).focus({preventScroll:true});
   }
   function setPinned(on){
