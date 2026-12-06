@@ -1,3 +1,9 @@
+## 2.6.4
+
+- 잘린 마지막 세그먼트 영상 복구 리먹스: `qcamera.ts`의 불완전한 끝단 패킷·PES와 `fcamera.hevc`/`ecamera.hevc`의 잘린 끝단 AU를 정리하고, 실차 `EncodeIdx.len` 정합 및 영상-로그 `min(K, M)` 프레임 동기화로 리먹스합니다. 기존 `pure_reverse` 무손실 계약을 분리 유지하며, 잘림 보정된 카메라의 원본 보존 및 다운로드 시 `409 original_unavailable` 보호를 적용했습니다.
+- 잘린 로그 파일 EOF 복구 안전망: `logs::decode`가 `rlog.zst`의 불완전한 zstd 프레임(`ZstdIncompleteFrame`)이나 Cap'n Proto 조기 EOF(`CapnpPrematureEof`) 직전까지 완료된 메시지를 복구하고 경고로 기록합니다(0건·손상·체크섬 오류는 기존대로 실패 처리).
+- 업로드 완료 프로브 오류 상세 응답: 업로드 `finish` 단계에서 `.hevc`/`.mp4` 프로브가 실패할 때 실패한 파일 인덱스·파일명·오류 종류를 응답 상세에 포함합니다.
+
 ## 2.6.3
 
 - HAOS 내부 nginx가 기기 업로드를 스트리밍하고 백엔드 연결을 재사용합니다. 길이가 명시된 기기 PUT은 수신한 데이터를 파일에 바로 기록합니다.

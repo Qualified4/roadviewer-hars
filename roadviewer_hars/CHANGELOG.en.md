@@ -1,3 +1,9 @@
+## 2.6.4
+
+- Truncated last-segment salvage remux: trims incomplete trailing packets/PES in `qcamera.ts` and truncated trailing access units in `fcamera.hevc`/`ecamera.hevc`, aligning against real-device `EncodeIdx.len` and synchronizing video/log frames to `min(K, M)`. Preserves the strict lossless `pure_reverse` contract separately, retains raw originals for trimmed cameras, and returns `409 original_unavailable` if an unavailable trimmed raw original is requested.
+- Truncated log EOF recovery safety net: `logs::decode` recovers complete messages decoded prior to `ZstdIncompleteFrame` or `CapnpPrematureEof` with structured warnings while preserving strict failures for empty, corrupt, or checksum-invalid logs.
+- Detailed upload finish probe errors: attaches the failing file index, filename, and failure kind to `.hevc`/`.mp4` probe error responses during upload `finish`.
+
 ## 2.6.3
 
 - The internal HAOS nginx streams device uploads and reuses backend connections. Device PUTs of known length write incoming data directly to disk.
