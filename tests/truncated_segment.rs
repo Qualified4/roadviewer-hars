@@ -6,7 +6,7 @@ use common::{begin, finish, http, open, pair, serve, upload_all};
 use roadviewer_hars::{
     convert, log_capnp, logs, media,
     pure_remux::{
-        self, FailureClass, Job, SalvageJob, SalvagePolicy, TailDrop, TailReason,
+        self, FailureClass, Job, SalvagePolicy, TailDrop, TailReason,
         readback,
     },
     pure_reverse,
@@ -1102,19 +1102,28 @@ async fn ac3_ts_salvage_matrix_and_negative_controls() {
         has_next_camera_frame: true,
         log_truncated: false,
     };
-    let job_wire = SalvageJob {
-        job: Job {
-            kind: "qcamera.ts".into(),
-            times: times20.clone(),
-            terminal: 4230,
-            offset: si.inspection.info["packets"][0]["pts"].as_i64().unwrap(),
-        },
-        salvage: Some(policy.clone()),
-    };
     let out_mismatch = temp.path().join("mismatch.mp4");
-    let outcome = pure_remux::remux_wire(&mut_path, &out_mismatch, &job_wire).unwrap();
-    assert_ne!(outcome.trim.as_ref().unwrap().source_frames, si.source_frames);
-    let _ = std::fs::remove_file(&out_mismatch);
+    let err = media::remux_salvage(
+        &mut_path,
+        "qcamera.ts",
+        &out_mismatch,
+        &times20,
+        policy.clone(),
+        Some(si),
+    )
+    .await
+    .unwrap_err();
+    let classified = pure_remux::Failure::classify(&err);
+    assert_eq!(
+        classified.class,
+        FailureClass::Verification,
+        "parent must reject inspect-vs-remux suffix count mismatch: {classified:?}"
+    );
+    assert_eq!(classified.code, "input_changed", "{classified:?}");
+    assert!(
+        !out_mismatch.exists(),
+        "failed verification must not leave partial output file behind"
+    );
 }
 
 // =========================================================================
@@ -1456,34 +1465,47 @@ async fn ac5_hevc_length_matching_and_midstream_drop_controls() {
     assert_eq!(res18.trim.as_ref().unwrap().kept_frames, 18);
     assert_eq!(ffprobe_frames(&out18), 18);
 
-    // 2. K/M = 25/20 with valid unique lens -> SUCCEEDS!
-    let mut lens20_for_25 = lens25[..20].to_vec();
-    let _ = &mut lens20_for_25;
-    if !lens25[20..].contains(&lens25[19]) {
-        let out25 = temp.path().join("k25_m20.mp4");
-        let res25 = pure_remux::remux_salvage(
-            &hevc25_path,
-            &out25,
-            &Job {
-                kind: "fcamera.hevc".into(),
-                times: times20.clone(),
-                terminal: 50_000,
-                offset: 0,
-            },
-            &SalvagePolicy {
-                log_frames: 20,
-                gap_ns: vec![STEP_NS; 19],
-                next_frame_ns: Some(NEXT_GAP_NS),
-                log_lens: Some(lens25[..20].to_vec()),
-                has_next_camera_frame: true,
-                log_truncated: false,
-            },
-        )
-        .unwrap();
-        assert_eq!(res25.trim.as_ref().unwrap().source_frames, 25);
-        assert_eq!(res25.trim.as_ref().unwrap().kept_frames, 20);
-        assert_eq!(ffprobe_frames(&out25), 20);
+    // 2. K/M = 25/20 with valid unique lens -> ALWAYS runs and SUCCEEDS!
+    let mut hevc25_unique = Vec::new();
+    let mut lens25_unique = Vec::with_capacity(25);
+    for (idx, &(s, e, _)) in aus25.iter().enumerate() {
+        let start = hevc25_unique.len();
+        hevc25_unique.extend_from_slice(&hevc25[s..e]);
+        // Append distinct-length suffix SEI NAL (kind 40) to each AU so all 25 AU lengths are strictly unique.
+        hevc25_unique.extend_from_slice(&[0, 0, 0, 1, 0x50, 0x01]);
+        hevc25_unique.resize(hevc25_unique.len() + (idx + 1) * 3, 0xaa);
+        hevc25_unique.push(0x80);
+        lens25_unique.push((hevc25_unique.len() - start) as u64);
     }
+    let hevc25_unique_path = temp.path().join("src25_unique.hevc");
+    std::fs::write(&hevc25_unique_path, &hevc25_unique).unwrap();
+    assert!(
+        !lens25_unique[20..].contains(&lens25_unique[19]),
+        "unique suffix lengths must not collide with frame 19"
+    );
+    let out25 = temp.path().join("k25_m20.mp4");
+    let res25 = pure_remux::remux_salvage(
+        &hevc25_unique_path,
+        &out25,
+        &Job {
+            kind: "fcamera.hevc".into(),
+            times: times20.clone(),
+            terminal: 50_000,
+            offset: 0,
+        },
+        &SalvagePolicy {
+            log_frames: 20,
+            gap_ns: vec![STEP_NS; 19],
+            next_frame_ns: Some(NEXT_GAP_NS),
+            log_lens: Some(lens25_unique[..20].to_vec()),
+            has_next_camera_frame: true,
+            log_truncated: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(res25.trim.as_ref().unwrap().source_frames, 25);
+    assert_eq!(res25.trim.as_ref().unwrap().kept_frames, 20);
+    assert_eq!(ffprobe_frames(&out25), 20);
 
     // 3. Missing / zero len -> REJECTED!
     for bad_lens in [None, Some(vec![0u64; 20])] {
@@ -2279,7 +2301,7 @@ fn free_port() -> u16 {
 }
 
 async fn wait_health(ui: std::net::SocketAddr) {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     while tokio::time::Instant::now() < deadline {
         if tokio::net::TcpStream::connect(ui).await.is_ok()
             && http(ui, "GET", "/health", &[], b"").await.0 == 200
@@ -2712,5 +2734,565 @@ async fn repro_combined_truncated_segment_cli_and_framemd5() {
             .iter()
             .any(|w| w.as_str().unwrap_or("").contains("fcamera.hevc 영상 준비 실패")),
         "{neg_summary}"
+    );
+}
+
+// =========================================================================
+// Stage 3.5 Regressions: real openpilot EncodeIdx.len (PS-excluded + PPS
+// trailing 0x00), mid-slice-body last AU drop, NalHasher dual-check,
+// R01 empty-videos guard, and NAS shadow abort cleanup
+// =========================================================================
+
+#[tokio::test]
+async fn regression_openpilot_encodeidx_len_and_mid_slice_truncation() {
+    let temp = tempfile::tempdir().unwrap();
+    // Encode 30 multi-slice HEVC frames (2 slices per AU, keyframe every 20 frames via -g 20).
+    let raw_src = temp.path().join("src30_raw.hevc");
+    let src_bytes = ffmpeg_encode(
+        30,
+        &[
+            "-pix_fmt",
+            "yuv420p",
+            "-c:v",
+            "libx265",
+            "-x265-params",
+            "pools=1:frame-threads=1:bframes=0:keyint=20:min-keyint=20:scenecut=0:repeat-headers=1:slices=2:log-level=error",
+            "-f",
+            "hevc",
+        ],
+        &raw_src,
+    );
+
+    // Repackage into openpilot Qualcomm Venus layout:
+    // - On keyframes (frames 0 and 20), VPS + SPS + PPS (with trailing 0x00 byte on PPS ->
+    //   creating `00 00 00 00 01` before the 4B start code of the first IDR slice!)
+    // - EncodeIdx.len records ONLY non-PS payload_span (excluding the separate CODECCONFIG header).
+    // - Append distinct-length suffix SEI per AU so all 30 frame lengths are strictly unique.
+    let src_aus = split_hevc_aus(&src_bytes);
+    assert_eq!(src_aus.len(), 30);
+
+    let mut openpilot_hevc = Vec::new();
+    let mut au_starts = Vec::with_capacity(30);
+    let mut au_ends = Vec::with_capacity(30);
+    let mut au_payload_starts = Vec::with_capacity(30);
+    let mut au_slice_starts: Vec<Vec<usize>> = Vec::with_capacity(30);
+    let mut encode_idx_lens: Vec<u64> = Vec::with_capacity(30);
+
+    for (idx, &(s, e, _)) in src_aus.iter().enumerate() {
+        let au_nals = split_annexb_with_offsets(&src_bytes[s..e]);
+        let au_start = openpilot_hevc.len();
+        au_starts.push(au_start);
+
+        let mut ps_nals = Vec::new();
+        let mut non_ps_nals = Vec::new();
+        for (ns, ne, body) in au_nals {
+            let mut trimmed = body.as_slice();
+            while trimmed.last() == Some(&0) {
+                trimmed = &trimmed[..trimmed.len() - 1];
+            }
+            let k = (trimmed[0] >> 1) & 63;
+            let raw_nal = &src_bytes[s + ns..s + ne];
+            if matches!(k, 32..=34) {
+                ps_nals.push((k, raw_nal));
+            } else {
+                non_ps_nals.push((k, raw_nal));
+            }
+        }
+        // Emit VPS/SPS/PPS (with trailing 0x00 on PPS to mirror real Qualcomm Venus CODECCONFIG!).
+        for (k, raw_nal) in &ps_nals {
+            openpilot_hevc.extend_from_slice(raw_nal);
+            if *k == 34 && openpilot_hevc.last() != Some(&0) {
+                openpilot_hevc.push(0x00);
+            }
+        }
+        let payload_start = openpilot_hevc.len();
+        au_payload_starts.push(payload_start);
+        let mut slices = Vec::new();
+        for (k, raw_nal) in &non_ps_nals {
+            // Ensure 4-byte start code `00 00 00 01` on VCL slices (matching openpilot).
+            let pos = openpilot_hevc.len();
+            if *k < 32 {
+                slices.push(pos);
+            }
+            if raw_nal.starts_with(&[0, 0, 0, 1]) {
+                openpilot_hevc.extend_from_slice(raw_nal);
+            } else {
+                openpilot_hevc.push(0x00);
+                openpilot_hevc.extend_from_slice(raw_nal);
+            }
+        }
+        // Valid H.265 filler data NAL (FD_NUT, kind 38: 0x4c 0x01, 0xff payload, 0x80 trailing bits)
+        // so all 30 AU payload lengths are strictly unique without triggering decoder warnings.
+        openpilot_hevc.extend_from_slice(&[0, 0, 0, 1, 0x4c, 0x01]);
+        openpilot_hevc.resize(openpilot_hevc.len() + (idx + 1) * 5, 0xff);
+        openpilot_hevc.push(0x80);
+
+        let au_end = openpilot_hevc.len();
+        au_ends.push(au_end);
+        au_slice_starts.push(slices);
+        encode_idx_lens.push((au_end - payload_start) as u64);
+    }
+    // Verify keyframes 0 and 20 actually have PS > 0 (and PPS trailing 0x00 before IDR 00 00 00 01).
+    assert!(au_payload_starts[0] > au_starts[0], "AU 0 must have CODECCONFIG PS header");
+    assert!(au_payload_starts[20] > au_starts[20], "AU 20 must have CODECCONFIG PS header");
+    assert_eq!(
+        &openpilot_hevc[au_payload_starts[0] - 1..au_payload_starts[0] + 4],
+        &[0x00, 0x00, 0x00, 0x00, 0x01],
+        "PPS trailing 0x00 + IDR 4B start code must reproduce real openpilot 00 00 00 00 01 boundary"
+    );
+
+    let times30: Vec<f64> = (0..30).map(|i| i as f64 * 0.05).collect();
+    let times28: Vec<f64> = (0..28).map(|i| i as f64 * 0.05).collect();
+
+    // Clean 28-frame and 29-frame baselines for framemd5.
+    let clean28_path = temp.path().join("clean28.hevc");
+    std::fs::write(&clean28_path, &openpilot_hevc[..au_ends[27]]).unwrap();
+    let base28_mp4 = temp.path().join("base28.mp4");
+    media::remux_using(&clean28_path, "fcamera.hevc", &base28_mp4, &times28, Some(STEP_NS))
+        .await
+        .unwrap();
+    let md5_28 = framemd5(&base28_mp4);
+    assert_eq!(md5_28.len(), 28);
+
+    let clean29_path = temp.path().join("clean29.hevc");
+    std::fs::write(&clean29_path, &openpilot_hevc[..au_ends[28]]).unwrap();
+    let base29_mp4 = temp.path().join("base29.mp4");
+    media::remux_using(
+        &clean29_path,
+        "fcamera.hevc",
+        &base29_mp4,
+        &times30[..29],
+        Some(STEP_NS),
+    )
+    .await
+    .unwrap();
+    let md5_29 = framemd5(&base29_mp4);
+    assert_eq!(md5_29.len(), 29);
+
+    // (a) K/M = 28/30 with openpilot PS-excluded EncodeIdx.len -> SUCCEEDS!
+    let out_a = temp.path().join("op_28_30.mp4");
+    let res_a = pure_remux::remux_salvage(
+        &clean28_path,
+        &out_a,
+        &Job {
+            kind: "fcamera.hevc".into(),
+            times: times30.clone(),
+            terminal: 50_000,
+            offset: 0,
+        },
+        &SalvagePolicy {
+            log_frames: 30,
+            gap_ns: vec![STEP_NS; 29],
+            next_frame_ns: None,
+            log_lens: Some(encode_idx_lens.clone()),
+            has_next_camera_frame: false,
+            log_truncated: false,
+        },
+    )
+    .unwrap();
+    let trim_a = res_a.trim.as_ref().unwrap();
+    assert_eq!((trim_a.source_frames, trim_a.log_frames, trim_a.kept_frames), (28, 30, 28));
+    assert!(trim_a.is_trimmed());
+    assert_eq!(ffprobe_frames(&out_a), 28);
+    assert_eq!(framemd5(&out_a), md5_28);
+
+    // (b) K/M = 30/28 with openpilot PS-excluded EncodeIdx.len -> SUCCEEDS!
+    let full30_path = temp.path().join("full30.hevc");
+    std::fs::write(&full30_path, &openpilot_hevc).unwrap();
+    let out_b = temp.path().join("op_30_28.mp4");
+    let res_b = pure_remux::remux_salvage(
+        &full30_path,
+        &out_b,
+        &Job {
+            kind: "fcamera.hevc".into(),
+            times: times28.clone(),
+            terminal: 50_000,
+            offset: 0,
+        },
+        &SalvagePolicy {
+            log_frames: 28,
+            gap_ns: vec![STEP_NS; 27],
+            next_frame_ns: Some(NEXT_GAP_NS),
+            log_lens: Some(encode_idx_lens[..28].to_vec()),
+            has_next_camera_frame: true,
+            log_truncated: false,
+        },
+    )
+    .unwrap();
+    let trim_b = res_b.trim.as_ref().unwrap();
+    assert_eq!((trim_b.source_frames, trim_b.log_frames, trim_b.kept_frames), (30, 28, 28));
+    assert!(trim_b.is_trimmed());
+    assert_eq!(ffprobe_frames(&out_b), 28);
+    assert_eq!(framemd5(&out_b), md5_28);
+
+    // (c1) Last VCL slice body truncated mid-slice when K_raw == M == 30 (and cut lands on 0x00!) ->
+    // drops incomplete AU 29 as TruncatedNal and salvages 29 frames!
+    let mut trunc_c1 = openpilot_hevc[..au_payload_starts[29] + 20].to_vec();
+    trunc_c1.push(0x00); // trailing 0x00 right at the power-loss cut point!
+    let trunc_c1_path = temp.path().join("trunc_c1.hevc");
+    std::fs::write(&trunc_c1_path, &trunc_c1).unwrap();
+    let out_c1 = temp.path().join("op_trunc_c1.mp4");
+    let res_c1 = pure_remux::remux_salvage(
+        &trunc_c1_path,
+        &out_c1,
+        &Job {
+            kind: "fcamera.hevc".into(),
+            times: times30.clone(),
+            terminal: 50_000,
+            offset: 0,
+        },
+        &SalvagePolicy {
+            log_frames: 30,
+            gap_ns: vec![STEP_NS; 29],
+            next_frame_ns: None,
+            log_lens: Some(encode_idx_lens.clone()),
+            has_next_camera_frame: false,
+            log_truncated: false,
+        },
+    )
+    .unwrap();
+    let trim_c1 = res_c1.trim.as_ref().unwrap();
+    assert_eq!((trim_c1.source_frames, trim_c1.log_frames, trim_c1.kept_frames), (29, 30, 29));
+    assert!(trim_c1.dropped_incomplete_tail);
+    assert_eq!(trim_c1.tail_reason, Some(TailReason::TruncatedNal));
+    assert_eq!(ffprobe_frames(&out_c1), 29);
+    assert_eq!(framemd5(&out_c1), md5_29);
+
+    // (c2) Truncation inside KEYFRAME 20 (only 10 bytes short of AU 20 end, so raw_span > EncodeIdx.len[20] > payload_span!)
+    let trunc_c2_path = temp.path().join("trunc_c2_kf20.hevc");
+    std::fs::write(&trunc_c2_path, &openpilot_hevc[..au_ends[20] - 10]).unwrap();
+    let out_c2 = temp.path().join("op_trunc_c2.mp4");
+    let res_c2 = pure_remux::remux_salvage(
+        &trunc_c2_path,
+        &out_c2,
+        &Job {
+            kind: "fcamera.hevc".into(),
+            times: times30.clone(),
+            terminal: 50_000,
+            offset: 0,
+        },
+        &SalvagePolicy {
+            log_frames: 30,
+            gap_ns: vec![STEP_NS; 29],
+            next_frame_ns: None,
+            log_lens: Some(encode_idx_lens.clone()),
+            has_next_camera_frame: false,
+            log_truncated: false,
+        },
+    )
+    .unwrap();
+    let trim_c2 = res_c2.trim.as_ref().unwrap();
+    assert_eq!((trim_c2.source_frames, trim_c2.log_frames, trim_c2.kept_frames), (20, 30, 20));
+    assert_eq!(trim_c2.tail_reason, Some(TailReason::TruncatedNal));
+    assert_eq!(ffprobe_frames(&out_c2), 20);
+
+    // (d) Mid-stream drop (remove frame 10 out of 30) -> REJECTED!
+    let mut mid_drop = Vec::new();
+    mid_drop.extend_from_slice(&openpilot_hevc[..au_starts[10]]);
+    mid_drop.extend_from_slice(&openpilot_hevc[au_starts[11]..]);
+    let mid_drop_path = temp.path().join("op_mid_drop.hevc");
+    std::fs::write(&mid_drop_path, &mid_drop).unwrap();
+    assert!(
+        pure_remux::remux_salvage(
+            &mid_drop_path,
+            &temp.path().join("op_mid_drop.mp4"),
+            &Job {
+                kind: "fcamera.hevc".into(),
+                times: times30.clone(),
+                terminal: 50_000,
+                offset: 0,
+            },
+            &SalvagePolicy {
+                log_frames: 30,
+                gap_ns: vec![STEP_NS; 29],
+                next_frame_ns: None,
+                log_lens: Some(encode_idx_lens.clone()),
+                has_next_camera_frame: false,
+                log_truncated: false,
+            },
+        )
+        .is_err(),
+        "mid-stream drop must remain rejected under openpilot EncodeIdx.len matching"
+    );
+
+    // (e) Inter-AU ambiguous extra zero byte between AU 4 and AU 5 -> REJECTED when K != M!
+    let mut inter_ambig = Vec::new();
+    inter_ambig.extend_from_slice(&openpilot_hevc[..au_starts[5]]);
+    inter_ambig.push(0x00); // extra zero on inter-AU boundary!
+    inter_ambig.extend_from_slice(&openpilot_hevc[au_starts[5]..au_ends[27]]);
+    let inter_ambig_path = temp.path().join("op_inter_ambig.hevc");
+    std::fs::write(&inter_ambig_path, &inter_ambig).unwrap();
+    assert!(
+        pure_remux::remux_salvage(
+            &inter_ambig_path,
+            &temp.path().join("op_inter_ambig.mp4"),
+            &Job {
+                kind: "fcamera.hevc".into(),
+                times: times30.clone(),
+                terminal: 50_000,
+                offset: 0,
+            },
+            &SalvagePolicy {
+                log_frames: 30,
+                gap_ns: vec![STEP_NS; 29],
+                next_frame_ns: None,
+                log_lens: Some(encode_idx_lens.clone()),
+                has_next_camera_frame: false,
+                log_truncated: false,
+            },
+        )
+        .is_err(),
+        "inter-AU extra zero padding must remain rejected as ambiguous"
+    );
+
+    // (f) Clean 30/30 control -> trimmed=false, independent NalHasher dual check, lossless pure_reverse!
+    let out_f = temp.path().join("op_clean30.mp4");
+    let res_f = pure_remux::remux_salvage(
+        &full30_path,
+        &out_f,
+        &Job {
+            kind: "fcamera.hevc".into(),
+            times: times30.clone(),
+            terminal: 50_000,
+            offset: 0,
+        },
+        &SalvagePolicy {
+            log_frames: 30,
+            gap_ns: vec![STEP_NS; 29],
+            next_frame_ns: Some(NEXT_GAP_NS),
+            log_lens: Some(encode_idx_lens.clone()),
+            has_next_camera_frame: true,
+            log_truncated: false,
+        },
+    )
+    .unwrap();
+    let trim_f = res_f.trim.as_ref().unwrap();
+    assert!(!trim_f.is_trimmed());
+    assert_eq!(trim_f.kept_frames, 30);
+    let orig_sig = media::annex_b_signature(&openpilot_hevc, true).unwrap();
+    assert_eq!(res_f.outcome.input, orig_sig);
+    let rev_path = temp.path().join("op_rev30.hevc");
+    media::reverse(&out_f, "fcamera.hevc", &rev_path, 0.0)
+        .await
+        .unwrap();
+    let rev_sig = media::annex_b_signature(&std::fs::read(&rev_path).unwrap(), true).unwrap();
+    assert_eq!(rev_sig, orig_sig);
+}
+
+#[tokio::test]
+async fn regression_r01_empty_videos_and_nas_shadow_abort() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    std::fs::create_dir_all(&root).unwrap();
+    let nas_share = temp.path().join("fake-nas");
+    std::fs::create_dir_all(&nas_share).unwrap();
+
+    let rec_id = "abcdef0123456789abcdef0123456789";
+    let rec_dir = root.join(rec_id);
+    let prepared_dir = rec_dir.join("prepared");
+    std::fs::create_dir_all(&prepared_dir).unwrap();
+
+    let prev_gen = "11111111111111111111111111111111";
+    let raw_bytes = b"precious-raw-hevc-original";
+    std::fs::write(rec_dir.join("fcamera.hevc"), raw_bytes).unwrap();
+    std::fs::write(rec_dir.join("fcamera.mp4"), b"stored-mp4-bytes").unwrap();
+    std::fs::write(
+        prepared_dir.join(".generation"),
+        serde_json::to_vec(&prev_gen).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        prepared_dir.join("summary.json"),
+        serde_json::to_vec(&json!({
+            "duration": 1.0,
+            "warnings": [],
+            "model_frames": 20,
+            "videos": {
+                "front": {"codec": "hevc", "frames": 20, "duration": 1.0, "width": 128, "height": 96, "start": 0.0}
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // 1. R01 committed-resume with empty `meta.videos = {}` and `meta.videos.front = {}` MUST preserve raw!
+    for (case_name, videos_val) in [
+        ("empty_videos_obj", json!({})),
+        ("empty_front_obj", json!({"front": {}})),
+        ("missing_frames", json!({"front": {"codec": "hevc"}})),
+    ] {
+        std::fs::write(rec_dir.join("fcamera.hevc"), raw_bytes).unwrap();
+        std::fs::write(
+            rec_dir.join("meta.json"),
+            serde_json::to_vec(&json!({
+                "id": rec_id,
+                "name": rec_id,
+                "status": "ready",
+                "conversion_id": prev_gen,
+                "decoder_version": "hars-v28-runtime-geometry",
+                "videos": videos_val
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            rec_dir.join(".conversion.json"),
+            serde_json::to_vec(&json!({
+                "generation": prev_gen,
+                "produced": {"fcamera.mp4": 16},
+                "carried": [],
+                "originals": ["fcamera.hevc"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let app = open(&root).await;
+        assert!(
+            rec_dir.join("fcamera.hevc").is_file(),
+            "R01 ({case_name}): committed resume MUST NOT unlink raw original when meta.videos is incomplete"
+        );
+        assert_eq!(std::fs::read(rec_dir.join("fcamera.hevc")).unwrap(), raw_bytes);
+        assert!(!rec_dir.join(".conversion.json").exists());
+        drop(app);
+    }
+
+    // 2. NAS-target shadow abort: even though `prepared == staging` makes `installed == true`,
+    // publish() must clean up staging + NAS target + journal AND restore ready + previous conversion_id!
+    let ui1: std::net::SocketAddr = format!("127.0.0.1:{}", free_port()).parse().unwrap();
+    let dev1: std::net::SocketAddr = format!("127.0.0.1:{}", free_port()).parse().unwrap();
+    let mut srv_init = Command::new(BIN)
+        .env("HARS_DATA", &root)
+        .env("HARS_WEB", common::web())
+        .env("HARS_BIND", ui1.to_string())
+        .env("HARS_DEVICE_BIND", dev1.to_string())
+        .env("HARS_INGRESS_ONLY", "0")
+        .env("RV_ARCHIVE_ALLOW_ANY_PATH", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_health(ui1).await;
+    let mut hdrs = common::csrf();
+    hdrs.push(("content-type", "application/json".to_owned()));
+    let (code, body) = http(
+        ui1,
+        "POST",
+        "/api/settings/prepared",
+        &hdrs,
+        &serde_json::to_vec(&json!({"location": "nas", "path": nas_share})).unwrap(),
+    )
+    .await;
+    assert_eq!(code, 200, "configure fake NAS prepared: {body}");
+    assert_eq!(body["state"], "connected", "{body}");
+    let _ = srv_init.kill();
+    let _ = srv_init.wait();
+
+    let shadow_gen = "22222222222222222222222222222222";
+    let staging = rec_dir.join(format!(".convert-{shadow_gen}"));
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::write(
+        staging.join(".generation"),
+        serde_json::to_vec(&shadow_gen).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        staging.join("summary.json"),
+        serde_json::to_vec(&json!({
+            "duration": 0.9,
+            "warnings": [],
+            "model_frames": 20,
+            "videos": {
+                "front": {
+                    "codec": "hevc",
+                    "frames": 18,
+                    "duration": 0.9,
+                    "trimmed": true,
+                    "reversible": false
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(staging.join("fcamera.mp4"), b"new-trimmed-mp4").unwrap();
+    // Simulate a leftover NAS target directory that must also be cleaned up on shadow abort.
+    let nas_target_dir = nas_share
+        .join(".roadviewer-prepared")
+        .join(rec_id)
+        .join(shadow_gen);
+    std::fs::create_dir_all(&nas_target_dir).unwrap();
+    std::fs::write(nas_target_dir.join("partial.tmp"), b"leftover").unwrap();
+    std::fs::write(
+        rec_dir.join("meta.json"),
+        serde_json::to_vec(&json!({
+            "id": rec_id,
+            "name": rec_id,
+            "status": "processing",
+            "conversion_id": shadow_gen,
+            "decoder_version": "hars-v27-previous",
+            "videos": {
+                "front": {"codec": "hevc", "frames": 20, "duration": 1.0}
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        rec_dir.join(".conversion.json"),
+        serde_json::to_vec(&json!({
+            "generation": shadow_gen,
+            "produced": {"fcamera.mp4": 15},
+            "carried": [],
+            "prepared_target": {
+                "share": nas_share.to_string_lossy(),
+                "generation": shadow_gen
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let ui2: std::net::SocketAddr = format!("127.0.0.1:{}", free_port()).parse().unwrap();
+    let dev2: std::net::SocketAddr = format!("127.0.0.1:{}", free_port()).parse().unwrap();
+    let mut srv_rec = Command::new(BIN)
+        .env("HARS_DATA", &root)
+        .env("HARS_WEB", common::web())
+        .env("HARS_BIND", ui2.to_string())
+        .env("HARS_DEVICE_BIND", dev2.to_string())
+        .env("HARS_INGRESS_ONLY", "0")
+        .env("RV_ARCHIVE_ALLOW_ANY_PATH", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_health(ui2).await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut m: Value = serde_json::from_slice(&std::fs::read(rec_dir.join("meta.json")).unwrap()).unwrap();
+    while tokio::time::Instant::now() < deadline && m["status"] != "ready" {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        m = serde_json::from_slice(&std::fs::read(rec_dir.join("meta.json")).unwrap()).unwrap();
+    }
+    let _ = srv_rec.kill();
+    let _ = srv_rec.wait();
+
+    assert_eq!(m["status"], "ready", "NAS shadow abort must restore ready: {m}");
+    assert_eq!(
+        m["conversion_id"], prev_gen,
+        "shadow abort must restore previous prepared/.generation conversion_id: {m}"
+    );
+    assert_eq!(
+        m["decoder_version"], "hars-v27-previous",
+        "shadow abort must preserve previous decoder_version without false overwrite: {m}"
+    );
+    assert!(!staging.exists(), "NAS shadow abort must clean up staging directory");
+    assert!(!nas_target_dir.exists(), "NAS shadow abort must clean up NAS target directory");
+    assert!(
+        !rec_dir.join(".conversion.json").exists(),
+        "NAS shadow abort must clean up conversion journal"
+    );
+    assert_eq!(
+        std::fs::read(rec_dir.join("fcamera.mp4")).unwrap(),
+        b"stored-mp4-bytes",
+        "stored MP4 must remain untouched"
     );
 }

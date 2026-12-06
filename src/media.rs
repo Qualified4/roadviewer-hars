@@ -800,7 +800,7 @@ async fn remux_inner(
 }
 
 /// Conversion-only salvage remux for raw TS/HEVC originals.
-pub(crate) async fn remux_salvage(
+pub async fn remux_salvage(
     source: &Path,
     kind: &str,
     output: &Path,

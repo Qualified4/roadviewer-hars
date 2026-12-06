@@ -1238,10 +1238,16 @@ impl Jobs {
                 .then_some((*camera, *mp4))
             });
             if let Some((camera, mp4)) = shadowed {
-                if !installed {
+                // For NAS targets `prepared == staging`, so `installed` is already true before
+                // NAS installation; only a local `prepared/` already overwritten in place cannot
+                // be rolled back cleanly here.
+                let local_replaced = nas_target.is_none() && installed;
+                if !local_replaced {
                     let _ = tokio::fs::remove_dir_all(&staging).await;
-                    if let Some(target) = &nas_target {
-                        let _ = self.store.prepared.remove_nas(record, target).await;
+                    if let Some(target) = &nas_target
+                        && self.store.prepared.remove_nas(record, target).await.is_ok()
+                    {
+                        self.pending_nas.lock().await.remove(record);
                     }
                     let _ = tokio::fs::remove_file(&journal_path).await;
                     if meta["prepared_stale"] != true
@@ -1250,6 +1256,19 @@ impl Jobs {
                             read_json::<Value>(&prev_dir.join("summary.json")).await
                     {
                         apply_summary(&mut meta, &prev_summary);
+                        if let Ok(prev_gen) = read_json::<String>(&prev_dir.join(".generation")).await
+                        {
+                            meta["conversion_id"] = json!(prev_gen);
+                        } else if let Some(prev_nas) = &nas_previous {
+                            meta["conversion_id"] = json!(prev_nas.generation);
+                        }
+                        if let Some(ver) = prev_summary
+                            .get("decoder_version")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            meta["decoder_version"] = json!(ver);
+                        }
                         let mut warnings = prev_summary["warnings"]
                             .as_array()
                             .cloned()
@@ -1467,8 +1486,6 @@ impl Jobs {
         generation: &str,
         backup: &std::path::Path,
     ) -> anyhow::Result<()> {
-        let same_generation = meta["conversion_id"].as_str() == Some(generation)
-            && journal["generation"].as_str() == Some(generation);
         for (camera, raw, mp4) in CAMERA_FILES {
             let listed = journal["originals"]
                 .as_array()
@@ -1476,11 +1493,7 @@ impl Jobs {
             if !listed || !folder.join(mp4).is_file() {
                 continue;
             }
-            let camera_entry = &meta["videos"][camera];
-            if !same_generation
-                || !camera_entry.is_object()
-                || crate::listing::is_camera_trimmed(&meta["videos"], camera)
-            {
+            if !can_delete_original(meta, journal, generation, camera) {
                 continue;
             }
             match tokio::fs::remove_file(folder.join(raw)).await {
@@ -1498,6 +1511,53 @@ impl Jobs {
         }
         Ok(())
     }
+}
+
+/// Authorizes deleting a camera's raw original during publication finish ONLY when the current
+/// generation's durable metadata contains a valid, non-empty camera entry with verified normal
+/// video fields (`codec` and positive `frames`) and no trimmed/irreversible marker.
+fn can_delete_original(meta: &Value, journal: &Value, generation: &str, camera: &str) -> bool {
+    let same_generation = meta["conversion_id"].as_str() == Some(generation)
+        && journal["generation"].as_str() == Some(generation);
+    if !same_generation {
+        return false;
+    }
+    let Some(videos) = meta["videos"].as_object() else {
+        return false;
+    };
+    if videos.is_empty() {
+        return false;
+    }
+    let Some(entry) = videos.get(camera).and_then(Value::as_object) else {
+        return false;
+    };
+    if entry.is_empty() {
+        return false;
+    }
+    if crate::listing::is_camera_trimmed(&meta["videos"], camera) {
+        return false;
+    }
+    if entry
+        .get("trimmed")
+        .is_some_and(|v| v != &Value::Bool(false))
+    {
+        return false;
+    }
+    if entry
+        .get("reversible")
+        .is_some_and(|v| v != &Value::Bool(true))
+    {
+        return false;
+    }
+    let has_codec = entry
+        .get("codec")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty());
+    let has_frames = entry
+        .get("frames")
+        .and_then(Value::as_u64)
+        .is_some_and(|n| n > 0);
+    has_codec && has_frames
 }
 
 fn is_listed(list: &Value, name: &str) -> bool {
@@ -1962,5 +2022,57 @@ mod tests {
         }
         assert_eq!(peaks.len(), PEAK_HISTORY);
         assert_eq!(next_reservation(&peaks), 256 * MIB);
+    }
+
+    #[test]
+    fn r01_can_delete_original_rejects_empty_and_malformed_videos() {
+        let generation = "gen-1";
+        let journal = json!({"generation": generation, "originals": ["fcamera.hevc"]});
+        // Empty videos object or empty camera object MUST NOT authorize deletion.
+        for bad_videos in [
+            json!({}),
+            json!({"front": {}}),
+            json!({"front": {"codec": "hevc"}}),
+            json!({"front": {"frames": 20}}),
+            json!({"front": {"codec": "", "frames": 20}}),
+            json!({"front": {"codec": "hevc", "frames": 0}}),
+            json!({"front": {"codec": "hevc", "frames": 20, "trimmed": true}}),
+            json!({"front": {"codec": "hevc", "frames": 20, "trimmed": "yes"}}),
+            json!({"front": {"codec": "hevc", "frames": 20, "reversible": false}}),
+            json!({"front": {"codec": "hevc", "frames": 20, "reversible": "no"}}),
+        ] {
+            let meta = json!({"conversion_id": generation, "videos": bad_videos});
+            assert!(
+                !can_delete_original(&meta, &journal, generation, "front"),
+                "must refuse deletion for meta={meta}"
+            );
+        }
+        // Generation mismatch MUST refuse.
+        let valid_videos = json!({"front": {"codec": "hevc", "frames": 20}});
+        assert!(!can_delete_original(
+            &json!({"conversion_id": "other-gen", "videos": valid_videos}),
+            &journal,
+            generation,
+            "front"
+        ));
+        assert!(!can_delete_original(
+            &json!({"conversion_id": generation, "videos": valid_videos}),
+            &json!({"generation": "other-gen", "originals": ["fcamera.hevc"]}),
+            generation,
+            "front"
+        ));
+        // Valid legacy normal entry (no trimmed key) and explicit trimmed=false both succeed.
+        assert!(can_delete_original(
+            &json!({"conversion_id": generation, "videos": {"front": {"codec": "hevc", "frames": 20}}}),
+            &journal,
+            generation,
+            "front"
+        ));
+        assert!(can_delete_original(
+            &json!({"conversion_id": generation, "videos": {"front": {"codec": "hevc", "frames": 20, "trimmed": false, "reversible": true}}}),
+            &journal,
+            generation,
+            "front"
+        ));
     }
 }
