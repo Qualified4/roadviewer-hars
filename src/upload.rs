@@ -943,11 +943,9 @@ impl Uploads {
                     .zip(hashes)
                     .any(|(f, h)| f.sha256.as_deref().is_some_and(|v| Some(v) != h.as_str()))
                 {
-                    return Err(ApiError(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "checksum_mismatch",
-                    )
-                    .into());
+                    return Err(
+                        ApiError(StatusCode::UNPROCESSABLE_ENTITY, "checksum_mismatch").into(),
+                    );
                 }
                 Some(hashes)
             } else {

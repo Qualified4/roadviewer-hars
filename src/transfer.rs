@@ -1509,25 +1509,31 @@ async fn download_selected(
                 };
                 // Materialize the inode-pinned file (or stage the immutable remote file) before export.
                 let (input, staged) = match (pinned_file, found) {
-                    (Some(file), _) => match crate::http::materialize_pinned(&exports, file).await {
-                        Ok(temp) => (temp.path().to_owned(), Some(temp)),
-                        Err(_) => {
-                            remove_temporaries(&members).await;
-                            return Err(ApiError(
-                                StatusCode::BAD_REQUEST,
-                                "media_export_failed",
-                            )
-                            .into());
+                    (Some(file), _) => {
+                        match crate::http::materialize_pinned(&exports, file).await {
+                            Ok(temp) => (temp.path().to_owned(), Some(temp)),
+                            Err(_) => {
+                                remove_temporaries(&members).await;
+                                return Err(ApiError(
+                                    StatusCode::BAD_REQUEST,
+                                    "media_export_failed",
+                                )
+                                .into());
+                            }
                         }
-                    },
-                    (None, Source::Remote(r)) => match media_read::stage(&app.archive, &folder, &r).await {
-                        Ok(copy) => (copy.path().to_owned(), Some(copy)),
-                        Err(e) => {
-                            remove_temporaries(&members).await;
-                            return Ok(e.into_response());
+                    }
+                    (None, Source::Remote(r)) => {
+                        match media_read::stage(&app.archive, &folder, &r).await {
+                            Ok(copy) => (copy.path().to_owned(), Some(copy)),
+                            Err(e) => {
+                                remove_temporaries(&members).await;
+                                return Ok(e.into_response());
+                            }
                         }
-                    },
-                    (None, Source::Path(_)) => unreachable!("Source::Path is always pinned under lock"),
+                    }
+                    (None, Source::Path(_)) => {
+                        unreachable!("Source::Path is always pinned under lock")
+                    }
                 };
                 let output = exports.join(format!("{}.{ext}", crate::store::id()));
                 let exported = match tokio::fs::create_dir_all(&exports).await {

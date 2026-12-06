@@ -2037,9 +2037,8 @@ pub(crate) async fn materialize_pinned(
         use std::os::unix::fs::PermissionsExt;
         tokio::fs::set_permissions(exports, std::fs::Permissions::from_mode(0o700)).await?;
     }
-    let temp = crate::media_read::Temporary::file(
-        exports.join(format!("{}.src.mp4", crate::store::id())),
-    );
+    let temp =
+        crate::media_read::Temporary::file(exports.join(format!("{}.src.mp4", crate::store::id())));
     let dest_path = temp.path().to_owned();
     tokio::task::spawn_blocking(move || -> std::io::Result<()> {
         let mut out = std::fs::File::create(&dest_path)?;

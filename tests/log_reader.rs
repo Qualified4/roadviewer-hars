@@ -470,10 +470,7 @@ fn ac2_log_eof_classification_and_negative_controls() {
             }
         }
     }
-    for kind in [
-        std::io::ErrorKind::UnexpectedEof,
-        std::io::ErrorKind::Other,
-    ] {
+    for kind in [std::io::ErrorKind::UnexpectedEof, std::io::ErrorKind::Other] {
         let reader = FailingSource {
             data: z_no_footer.to_vec(),
             pos: 0,
@@ -562,8 +559,11 @@ fn ac2_log_eof_classification_and_negative_controls() {
     // 9. unknownEvent only + filtered sendcan only completed before truncation -> eligible!
     let mut unk_plus_partial = capnp_unknown_event(1_000_000_000);
     unk_plus_partial.extend_from_slice(&msg1[..5]);
-    let d_unk =
-        logs::decode_reader(&zstd_compress(&unk_plus_partial, false)[..], logs::LOG_LIMIT).unwrap();
+    let d_unk = logs::decode_reader(
+        &zstd_compress(&unk_plus_partial, false)[..],
+        logs::LOG_LIMIT,
+    )
+    .unwrap();
     assert_eq!(d_unk.counts.get("unknownEvent"), Some(&1));
     assert_eq!(
         d_unk.truncated,
@@ -619,14 +619,10 @@ async fn ac2_prepare_separates_clean_zstd_eof_capnp_eof_and_no_model_v2() {
     let clean_path = temp.path().join("clean.zst");
     std::fs::write(&clean_path, zstd_compress(&clean_raw, true)).unwrap();
     let clean_out = temp.path().join("out_clean");
-    let clean_summary = roadviewer_hars::convert::prepare(
-        clean_path,
-        clean_out.clone(),
-        "clean".into(),
-        |_, _| {},
-    )
-    .await
-    .unwrap();
+    let clean_summary =
+        roadviewer_hars::convert::prepare(clean_path, clean_out.clone(), "clean".into(), |_, _| {})
+            .await
+            .unwrap();
     assert_eq!(clean_summary["model_frames"], 2);
     assert!(
         !clean_summary["warnings"]
