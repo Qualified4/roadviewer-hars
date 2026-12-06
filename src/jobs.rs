@@ -1216,12 +1216,66 @@ impl Jobs {
                     &folder,
                     &journal_path,
                     &journal,
+                    &meta,
+                    generation,
                     &backup,
                     &staging,
                     nas_target.as_ref(),
                     nas_previous.as_ref(),
                 )
                 .await;
+        }
+        let stage_dir = if installed { prepared } else { &staging };
+        if let Ok(stage_summary) = read_json::<Value>(&stage_dir.join("summary.json")).await {
+            let shadowed = CAMERA_FILES.iter().find_map(|(camera, _, mp4)| {
+                let trimmed = crate::listing::is_camera_trimmed(&stage_summary["videos"], camera);
+                let carried = is_listed(&journal["carried"], mp4);
+                let produced_new = journal["produced"].get(*mp4).is_some();
+                (trimmed
+                    && !carried
+                    && produced_new
+                    && crate::listing::stored(&folder, &meta, mp4))
+                .then_some((*camera, *mp4))
+            });
+            if let Some((camera, mp4)) = shadowed {
+                if !installed {
+                    let _ = tokio::fs::remove_dir_all(&staging).await;
+                    if let Some(target) = &nas_target {
+                        let _ = self.store.prepared.remove_nas(record, target).await;
+                    }
+                    let _ = tokio::fs::remove_file(&journal_path).await;
+                    if meta["prepared_stale"] != true
+                        && let Ok(prev_dir) = self.store.prepared.read_dir(&folder, &meta).await
+                        && let Ok(prev_summary) =
+                            read_json::<Value>(&prev_dir.join("summary.json")).await
+                    {
+                        apply_summary(&mut meta, &prev_summary);
+                        let mut warnings = prev_summary["warnings"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default();
+                        warnings.push(json!(format!(
+                            "{camera} 영상이 끝단 정리되었으나 기존 저장된 {mp4}가 있어 이전 변환 결과를 유지합니다."
+                        )));
+                        meta["warnings"] = json!(warnings);
+                        if crate::prepared::location(&meta)?.is_none() {
+                            meta["video_downloads"] = download_entries(&folder).await?;
+                        }
+                        meta["status"] = json!("ready");
+                        meta.as_object_mut().unwrap().remove("deferred");
+                        meta["error"] = Value::Null;
+                        meta["manual_conversion"] = json!(false);
+                        self.store
+                            .save_meta(meta)
+                            .await
+                            .map_err(|_| anyhow::anyhow!("save kept conversion result failed"))?;
+                        return Ok(());
+                    }
+                }
+                anyhow::bail!(
+                    "stored {mp4} would shadow trimmed prepared {camera}; publication aborted to preserve previous result"
+                );
+            }
         }
         if !installed {
             anyhow::ensure!(
@@ -1255,10 +1309,13 @@ impl Jobs {
             // An archived original stays the stored copy; its MP4 remains converted output in prepared/.
             let archived = index::location(&meta, raw) != "local"
                 || index::is_archived_location(&index::location(&meta, mp4));
+            let trimmed = crate::listing::is_camera_trimmed(&summary["videos"], camera);
             // A restart resuming this generation's publication finds an MP4 it already moved next to
             // the original it was made from: the one this generation wrote (the journal's size), not a
             // stored MP4 the conversion read while its original was elsewhere.
-            let moved = installed
+            // Trimmed cameras never replace or delete their original.
+            let moved = !trimmed
+                && installed
                 && !prepared.join(mp4).exists()
                 && folder.join(raw).is_file()
                 && std::fs::metadata(folder.join(mp4))
@@ -1266,7 +1323,8 @@ impl Jobs {
             // A camera taken over from the previous result was not converted by this generation:
             // its MP4 and its original stay as that result left them.
             let carried = is_listed(&journal["carried"], mp4);
-            if !keep && !archived && !carried && (moved || prepared.join(mp4).is_file()) {
+            if !keep && !archived && !carried && !trimmed && (moved || prepared.join(mp4).is_file())
+            {
                 // An MP4 removed by archive cleanup exists again, locally: the index must not hide it.
                 if index::location(&meta, mp4) == "removed"
                     && let Some(storage) = meta["storage"].as_object_mut()
@@ -1332,7 +1390,7 @@ impl Jobs {
         journal["originals"] = json!(originals);
         atomic_json(&journal_path, &journal).await?;
         self.store
-            .save_meta(meta)
+            .save_meta(meta.clone())
             .await
             .map_err(|_| anyhow::anyhow!("conversion metadata publication failed"))?;
         crate::fault::point("publish_meta_saved");
@@ -1340,6 +1398,8 @@ impl Jobs {
             &folder,
             &journal_path,
             &journal,
+            &meta,
+            generation,
             &backup,
             &staging,
             nas_target.as_ref(),
@@ -1354,6 +1414,8 @@ impl Jobs {
         folder: &std::path::Path,
         journal_path: &std::path::Path,
         journal: &Value,
+        meta: &Value,
+        generation: &str,
         backup: &std::path::Path,
         staging: &std::path::Path,
         target: Option<&crate::prepared::NasLocation>,
@@ -1389,24 +1451,36 @@ impl Jobs {
             crate::prepared::remove_local(folder.join("prepared")).await?;
             crate::prepared::remove_local(staging.to_owned()).await?;
         }
-        self.finish_publication(folder, journal_path, journal, backup)
+        self.finish_publication(folder, journal_path, journal, meta, generation, backup)
             .await
     }
 
     /// The rest of a publication whose metadata is durable: the originals its journal names, then
-    /// the journal and the previous output. Each original goes only with its MP4 next to it.
+    /// the journal and the previous output. Each original goes only with its MP4 next to it and
+    /// only when the current generation's durable metadata confirms the camera is not trimmed.
     async fn finish_publication(
         &self,
         folder: &std::path::Path,
         journal_path: &std::path::Path,
         journal: &Value,
+        meta: &Value,
+        generation: &str,
         backup: &std::path::Path,
     ) -> anyhow::Result<()> {
-        for (_, raw, mp4) in CAMERA_FILES {
+        let same_generation = meta["conversion_id"].as_str() == Some(generation)
+            && journal["generation"].as_str() == Some(generation);
+        for (camera, raw, mp4) in CAMERA_FILES {
             let listed = journal["originals"]
                 .as_array()
                 .is_some_and(|l| l.iter().any(|k| k == raw));
             if !listed || !folder.join(mp4).is_file() {
+                continue;
+            }
+            let camera_entry = &meta["videos"][camera];
+            if !same_generation
+                || !camera_entry.is_object()
+                || crate::listing::is_camera_trimmed(&meta["videos"], camera)
+            {
                 continue;
             }
             match tokio::fs::remove_file(folder.join(raw)).await {

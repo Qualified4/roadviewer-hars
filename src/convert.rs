@@ -182,6 +182,7 @@ fn next_camera_frame(decoded: &logs::Decoded, camera: &str, last: Option<&Value>
     found.all(|other| other == Some(eof)).then_some(eof)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn camera(
     source: &Path,
     kind: &str,
@@ -190,8 +191,11 @@ async fn camera(
     origin: f64,
     source_pts: f64,
     next_eof: Option<u64>,
-) -> anyhow::Result<Value> {
+    log_truncated: bool,
+    previous_entry: Option<&Value>,
+) -> anyhow::Result<(Value, Option<String>)> {
     let qcamera = matches!(kind, "qcamera.ts" | "camera.mp4");
+    let raw_input = matches!(kind, "qcamera.ts" | "fcamera.hevc" | "ecamera.hevc");
     anyhow::ensure!(
         !rows.is_empty()
             && rows
@@ -216,25 +220,66 @@ async fn camera(
     let mut source_pts = source_pts;
     let mut spread = None;
     let mut pts0 = 0.;
-    let mut scanned = None;
-    if qcamera {
-        let inspection = media::inspect(source, kind).await?;
-        let info = &inspection.info;
-        let mut pts = info["packets"]
+
+    let (info, terminal, trim, kept_count) = if !raw_input {
+        let mut scanned = None;
+        if qcamera {
+            let inspection = media::inspect(source, kind).await?;
+            let info = &inspection.info;
+            let mut pts = info["packets"]
+                .as_array()
+                .context("missing packets")?
+                .iter()
+                .filter(|p| p["codec_type"] == "video")
+                .map(|p| {
+                    timestamp(&p["pts"], &info["streams"][0]["time_base"]).context("missing PTS")
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            pts.sort_by(f64::total_cmp);
+            anyhow::ensure!(
+                pts.len() == rows.len(),
+                "영상과 로그의 프레임 수가 일치하지 않아 영상 동기화를 중단했습니다."
+            );
+            let offsets = pts
+                .iter()
+                .zip(&stamps)
+                .map(|(p, s)| *s as f64 / 1e9 - p)
+                .collect::<Vec<_>>();
+            let delta = offsets.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+                - offsets.iter().copied().fold(f64::INFINITY, f64::min);
+            anyhow::ensure!(
+                delta < 0.005,
+                "영상과 로그의 프레임 시간이 일치하지 않아 영상 동기화를 중단했습니다."
+            );
+            spread = Some(delta * 1000.);
+            pts0 = pts[0];
+            times = pts;
+            scanned = Some(inspection);
+        }
+        let next_frame_ns = next_eof
+            .and_then(|next| next.checked_sub(stamps[stamps.len() - 1]))
+            .filter(|gap| *gap > 0);
+        let info = media::remux_probed(source, kind, out, &times, next_frame_ns, scanned).await?;
+        (info, None, None, times.len())
+    } else if qcamera {
+        let salvage_insp = media::inspect_ts_salvage(source, rows.len()).await?;
+        let info = &salvage_insp.inspection.info;
+        // Decode order: never sort away ordering errors in TS salvage mode.
+        let pts = info["packets"]
             .as_array()
             .context("missing packets")?
             .iter()
             .filter(|p| p["codec_type"] == "video")
             .map(|p| timestamp(&p["pts"], &info["streams"][0]["time_base"]).context("missing PTS"))
             .collect::<anyhow::Result<Vec<_>>>()?;
-        pts.sort_by(f64::total_cmp);
+        let kept = salvage_insp.kept_frames;
         anyhow::ensure!(
-            pts.len() == rows.len(),
+            kept > 0 && pts.len() == kept && kept <= stamps.len(),
             "영상과 로그의 프레임 수가 일치하지 않아 영상 동기화를 중단했습니다."
         );
         let offsets = pts
             .iter()
-            .zip(&stamps)
+            .zip(&stamps[..kept])
             .map(|(p, s)| *s as f64 / 1e9 - p)
             .collect::<Vec<_>>();
         let delta = offsets.iter().copied().fold(f64::NEG_INFINITY, f64::max)
@@ -245,28 +290,96 @@ async fn camera(
         );
         spread = Some(delta * 1000.);
         pts0 = pts[0];
-        times = if kind.ends_with(".ts") {
-            source_pts = pts0;
-            pts.iter().map(|p| p - pts0).collect()
+        source_pts = pts0;
+        times = pts.iter().map(|p| p - pts0).collect();
+        let next_frame_ns = if kept < stamps.len() {
+            stamps[kept].checked_sub(stamps[kept - 1]).filter(|g| *g > 0)
         } else {
-            pts
+            next_eof
+                .and_then(|next| next.checked_sub(stamps[kept - 1]))
+                .filter(|g| *g > 0)
         };
-        scanned = Some(inspection);
-    }
-    let next_frame_ns = next_eof
-        .and_then(|next| next.checked_sub(stamps[stamps.len() - 1]))
-        .filter(|gap| *gap > 0);
-    let info = media::remux_probed(source, kind, out, &times, next_frame_ns, scanned).await?;
+        let policy = crate::pure_remux::SalvagePolicy {
+            log_frames: rows.len(),
+            gap_ns: Vec::new(),
+            next_frame_ns,
+            log_lens: None,
+            has_next_camera_frame: next_eof.is_some(),
+            log_truncated,
+        };
+        let remuxed =
+            media::remux_salvage(source, kind, out, &times, policy, Some(salvage_insp)).await?;
+        (remuxed.info, remuxed.terminal, remuxed.trim, kept)
+    } else {
+        let gap_ns = stamps.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>();
+        let next_frame_ns = next_eof
+            .and_then(|next| next.checked_sub(stamps[stamps.len() - 1]))
+            .filter(|g| *g > 0);
+        let log_lens = rows
+            .iter()
+            .map(|r| r["len"].as_u64().filter(|&l| l > 0))
+            .collect::<Option<Vec<_>>>();
+        let policy = crate::pure_remux::SalvagePolicy {
+            log_frames: rows.len(),
+            gap_ns,
+            next_frame_ns,
+            log_lens,
+            has_next_camera_frame: next_eof.is_some(),
+            log_truncated,
+        };
+        let remuxed = media::remux_salvage(source, kind, out, &times, policy, None).await?;
+        let kept = remuxed
+            .trim
+            .as_ref()
+            .map_or(times.len(), |t| t.kept_frames);
+        (remuxed.info, remuxed.terminal, remuxed.trim, kept)
+    };
+
+    let kept_times = &times[..kept_count];
     let stream = &info["streams"][0];
     let duration = timestamp(&stream["duration_ts"], &stream["time_base"])
         .or_else(|| seconds(&stream["duration"]))
-        .unwrap_or(times[times.len() - 1] + 0.05);
-    let mut result = json!({"duration":duration,"frames":times.len(),"width":stream["width"],"height":stream["height"],"codec":stream["codec_name"],"start":first as f64/1e9-origin-if qcamera && kind.ends_with(".mp4") {pts0}else{0.}});
+        .or_else(|| {
+            let t = terminal?;
+            let scale = if qcamera { 90_000.0 } else { 1_000_000.0 };
+            let last = *kept_times.last()?;
+            let first_t = *kept_times.first()?;
+            Some(last - first_t + t.ticks as f64 / scale)
+        })
+        .unwrap_or(kept_times[kept_times.len() - 1] + 0.05);
+    let mut result = json!({"duration":duration,"frames":kept_count,"width":stream["width"],"height":stream["height"],"codec":stream["codec_name"],"start":first as f64/1e9-origin-if qcamera && kind.ends_with(".mp4") {pts0}else{0.}});
     if qcamera {
         result["timestampSpreadMs"] = json!(spread);
         result["sourcePts"] = json!(source_pts);
     }
-    Ok(result)
+    let mut warning = None;
+    if let Some(trim) = trim {
+        result["trimmed"] = json!(true);
+        result["reversible"] = json!(false);
+        result["trim"] = json!({
+            "sourceFrames": trim.source_frames,
+            "logFrames": trim.log_frames,
+            "keptFrames": trim.kept_frames,
+            "droppedVideoFrames": trim.dropped_video_frames,
+            "droppedLogFrames": trim.dropped_log_frames,
+            "droppedIncompleteTail": trim.dropped_incomplete_tail,
+            "droppedTailBytes": trim.dropped_tail_bytes,
+        });
+        let label = if kind == "qcamera.ts" { "qcamera" } else { kind };
+        warning = Some(format!(
+            "{label} 영상 끝단 정리 적용: 영상 {}프레임 / 로그 {}프레임 중 {}프레임만 유지 (원본 파일 보존)",
+            trim.source_frames, trim.log_frames, trim.kept_frames
+        ));
+    } else if !raw_input
+        && previous_entry.is_some_and(|e| e["trimmed"] == true || e["reversible"] == false)
+    {
+        result["trimmed"] = json!(true);
+        result["reversible"] = json!(false);
+        if let Some(prev_trim) = previous_entry.and_then(|e| e.get("trim")).filter(|v| v.is_object()) {
+            result["trim"] = prev_trim.clone();
+        }
+    }
+    Ok((result, warning))
 }
 
 pub async fn prepare(
@@ -308,6 +421,20 @@ pub async fn prepare(
         meta.get("video_origins")
     );
     let mut warnings = vec![];
+    if let Some(trunc) = &decoded.truncated {
+        let message = match trunc.kind {
+            logs::TruncatedKind::ZstdIncompleteFrame => format!(
+                "로그 파일 끝이 압축 완료 전에 끊겨 완전한 메시지 {}건까지만 복구했습니다.",
+                trunc.messages
+            ),
+            logs::TruncatedKind::CapnpPrematureEof => format!(
+                "로그 파일 끝의 미완성 메시지를 제외하고 완전한 메시지 {}건까지만 복구했습니다.",
+                trunc.messages
+            ),
+        };
+        warnings.push(message);
+    }
+    let log_truncated = decoded.truncated.is_some();
     let mut playable = BTreeMap::new();
     let mut carried = Vec::new();
     for (index, (name, raw, mp4, topic)) in CAMERAS.iter().enumerate() {
@@ -333,6 +460,7 @@ pub async fn prepare(
         rows.sort_by_key(|r| r["segmentId"].as_u64().unwrap_or(u64::MAX));
         let next_eof = next_camera_frame(&decoded, name, rows.last().copied());
         progress("video_read", index as f64 * 100. / 3.);
+        let previous_entry = meta["videos"].get(*name);
         match camera(
             &path,
             kind,
@@ -341,10 +469,15 @@ pub async fn prepare(
             origin,
             meta["video_origins"][name].as_f64().unwrap_or(0.),
             next_eof,
+            log_truncated,
+            previous_entry,
         )
         .await
         {
-            Ok(info) => {
+            Ok((info, trim_warning)) => {
+                if let Some(w) = trim_warning {
+                    warnings.push(w);
+                }
                 playable.insert(
                     *name,
                     (

@@ -661,6 +661,20 @@ async fn a_dead_upload_check_worker_refuses_the_file_and_the_server_goes_on() {
     assert_eq!(unsafe { libc::kill(workers[0], libc::SIGKILL) }, 0);
     let (code, body) = pending.await.unwrap();
     assert_eq!((code, body["error"].as_str()), (400, Some("invalid_file")));
+    assert_eq!(body["index"].as_u64(), Some(1), "{body}");
+    assert_eq!(
+        body["file"].as_str(),
+        Some("2026-11-15--12-00-00--27--fcamera.hevc"),
+        "{body}"
+    );
+    assert_eq!(body["kind"].as_str(), Some("fcamera.hevc"), "{body}");
+    assert_eq!(
+        body["message"].as_str(),
+        Some(
+            "영상 파일 검사에 실패했습니다: 2026-11-15--12-00-00--27--fcamera.hevc (fcamera.hevc, index 1)"
+        ),
+        "{body}"
+    );
     assert!(server.child.try_wait().unwrap().is_none(), "server alive");
     assert_eq!(http(server.ui, "GET", "/health", &[], b"").await.0, 200);
     assert!(probe_workers(server.child.id()).is_empty());

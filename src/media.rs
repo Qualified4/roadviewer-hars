@@ -214,6 +214,99 @@ pub struct Inspection {
     pub signature: Signature,
 }
 
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum SalvageInspectReply {
+    Done(Box<crate::pure_remux::ts::SalvageInspection>),
+    Failed(crate::pure_remux::Failure),
+}
+impl From<anyhow::Result<crate::pure_remux::ts::SalvageInspection>> for SalvageInspectReply {
+    fn from(result: anyhow::Result<crate::pure_remux::ts::SalvageInspection>) -> Self {
+        match result {
+            Ok(value) => Self::Done(Box::new(value)),
+            Err(error) => Self::Failed(crate::pure_remux::Failure::classify(&error)),
+        }
+    }
+}
+
+pub fn inspect_ts_salvage_file(
+    source: &Path,
+    log_frames: usize,
+) -> anyhow::Result<crate::pure_remux::ts::SalvageInspection> {
+    let _profile = crate::profile::Scope::new("native_inspection");
+    crate::fault::point("native_inspect");
+    anyhow::ensure!(
+        (1..=crate::pure_remux::ts::PACKET_LIMIT).contains(&log_frames),
+        "invalid salvage frame count"
+    );
+    crate::pure_remux::ts::inspect_salvage(source, log_frames)
+        .and_then(|res| {
+            validate_info(&res.inspection.info, "qcamera.ts")?;
+            Ok(res)
+        })
+        .context(crate::pure_remux::Stage::Read)
+}
+
+pub async fn inspect_ts_salvage(
+    path: &Path,
+    log_frames: usize,
+) -> anyhow::Result<crate::pure_remux::ts::SalvageInspection> {
+    use crate::pure_remux::{Failure, FailureClass as C};
+    let _profile = crate::profile::Scope::new("video_inspect");
+    anyhow::ensure!(
+        (1..=crate::pure_remux::ts::PACKET_LIMIT).contains(&log_frames),
+        "invalid salvage frame count"
+    );
+    let result: Result<crate::pure_remux::ts::SalvageInspection, Failure> = async {
+        let reply = if let Some(worker) = WORKER_EXECUTABLE.get() {
+            let mut command = Command::new(worker);
+            command
+                .arg("__inspect")
+                .arg(path)
+                .arg("qcamera.ts")
+                .arg("--salvage")
+                .arg(log_frames.to_string());
+            let bytes = run(&mut command).await.map_err(|e| failure(&e))?;
+            serde_json::from_slice::<SalvageInspectReply>(&bytes)
+                .map_err(|e| Failure::new(C::Internal, "worker_reply", e))?
+        } else {
+            let permit = WORKERS
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|e| Failure::new(C::Internal, "worker_start", e))?;
+            let source = path.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    SalvageInspectReply::from(inspect_ts_salvage_file(&source, log_frames))
+                }))
+                .unwrap_or_else(|_| {
+                    SalvageInspectReply::Failed(Failure::new(C::Internal, "panic", "panic"))
+                })
+            })
+            .await
+            .map_err(|e| Failure::new(C::Internal, "worker_start", e))?
+        };
+        match reply {
+            SalvageInspectReply::Done(value) => {
+                validate_info(&value.inspection.info, "qcamera.ts")
+                    .map_err(|e| Failure::classify(&e.context(crate::pure_remux::Stage::Read)))?;
+                Ok(*value)
+            }
+            SalvageInspectReply::Failed(f) => Err(f),
+        }
+    }
+    .await;
+    match result {
+        Ok(value) => Ok(value),
+        Err(f) => {
+            log_failure("remux_failure", "qcamera.ts", &f);
+            Err(f.into())
+        }
+    }
+}
+
 pub async fn inspect(path: &Path, kind: &str) -> anyhow::Result<Inspection> {
     let _profile = crate::profile::Scope::new("video_inspect");
     if let Some(worker) = WORKER_EXECUTABLE.get() {
@@ -587,6 +680,7 @@ pub fn leading_bytes(source: &Path) -> std::io::Result<u64> {
 pub struct Remuxed {
     pub info: Value,
     pub terminal: Option<crate::terminal_duration::Terminal>,
+    pub trim: Option<crate::pure_remux::TrimStats>,
 }
 
 pub async fn remux(
@@ -667,6 +761,7 @@ async fn remux_inner(
         return Ok(Remuxed {
             info: input.info,
             terminal: None,
+            trim: None,
         });
     }
     let clocks = clocks(kind, times, inspection.as_ref(), next_frame_ns)?;
@@ -694,6 +789,7 @@ async fn remux_inner(
             Ok(Remuxed {
                 info,
                 terminal: Some(clocks.terminal),
+                trim: None,
             })
         }
         Err(failure) => {
@@ -701,6 +797,229 @@ async fn remux_inner(
             Err(failure.into())
         }
     }
+}
+
+/// Conversion-only salvage remux for raw TS/HEVC originals.
+pub(crate) async fn remux_salvage(
+    source: &Path,
+    kind: &str,
+    output: &Path,
+    times: &[f64],
+    policy: crate::pure_remux::SalvagePolicy,
+    ts_inspection: Option<crate::pure_remux::ts::SalvageInspection>,
+) -> anyhow::Result<Remuxed> {
+    anyhow::ensure!(source != output, "source and output must differ");
+    anyhow::ensure!(
+        !times.is_empty()
+            && times.iter().all(|v| v.is_finite())
+            && times.windows(2).all(|v| v[1] > v[0]),
+        "invalid camera clock"
+    );
+    anyhow::ensure!(
+        matches!(kind, "qcamera.ts" | "fcamera.hevc" | "ecamera.hevc"),
+        "unsupported camera original format"
+    );
+    let ts_insp = if kind == "qcamera.ts" {
+        let insp = match ts_inspection {
+            Some(v) => v,
+            None => inspect_ts_salvage(source, policy.log_frames).await?,
+        };
+        validate_info(&insp.inspection.info, kind).context(crate::pure_remux::Stage::Read)?;
+        Some(insp)
+    } else {
+        let path = source.to_path_buf();
+        if let Ok(Ok(bytes @ 1..)) = tokio::task::spawn_blocking(move || leading_bytes(&path)).await
+        {
+            tracing::warn!(event = "remux_input_prefix", kind, bytes);
+        }
+        None
+    };
+    let result = match short_of_space(source, output) {
+        Some(short) => Err(short),
+        None => pure_salvage(source, kind, output, times, policy, ts_insp.as_ref()).await,
+    };
+    match result {
+        Ok(remuxed) => {
+            if let Some(terminal) = remuxed.terminal {
+                tracing::info!(
+                    event = "remux_engine",
+                    engine = "pure",
+                    kind,
+                    terminal_ticks = terminal.ticks,
+                    terminal_basis = ?terminal.basis,
+                );
+            }
+            Ok(remuxed)
+        }
+        Err(failure) => {
+            log_failure("remux_failure", kind, &failure);
+            Err(failure.into())
+        }
+    }
+}
+
+async fn pure_salvage(
+    source: &Path,
+    kind: &str,
+    output: &Path,
+    times: &[f64],
+    policy: crate::pure_remux::SalvagePolicy,
+    ts_insp: Option<&crate::pure_remux::ts::SalvageInspection>,
+) -> Result<Remuxed, crate::pure_remux::Failure> {
+    use crate::pure_remux::{Failure, FailureClass as C, Job, SalvageJob, SalvageReply, Stage};
+    let temp = temp_for(output);
+    let job_path = temp.with_extension("job.json");
+    let _scratch = Scratch(vec![temp.clone(), job_path.clone()]);
+    let initial_clocks = clocks(
+        kind,
+        times,
+        ts_insp.map(|i| &i.inspection),
+        policy.next_frame_ns,
+    )
+    .map_err(|e| Failure::classify(&e.context(Stage::Read)))?;
+    let wire = SalvageJob {
+        job: Job {
+            kind: kind.to_owned(),
+            times: times.to_vec(),
+            terminal: initial_clocks.terminal.ticks,
+            offset: initial_clocks.offset,
+        },
+        salvage: Some(policy.clone()),
+    };
+    let reply = if let Some(worker) = WORKER_EXECUTABLE.get() {
+        crate::store::atomic_json(&job_path, &wire)
+            .await
+            .map_err(|e| Failure::classify(&anyhow::Error::from(e)))?;
+        let mut command = Command::new(worker);
+        command
+            .arg("__pure-remux")
+            .arg(source)
+            .arg(&job_path)
+            .arg(&temp);
+        let bytes = run(&mut command).await.map_err(|e| failure(&e))?;
+        serde_json::from_slice::<SalvageReply>(&bytes)
+            .map_err(|e| Failure::new(C::Internal, "worker_reply", e))?
+    } else {
+        let permit = WORKERS
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|e| Failure::new(C::Internal, "worker_start", e))?;
+        let input = source.to_path_buf();
+        let target = temp.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                SalvageReply::from(crate::pure_remux::remux_wire(&input, &target, &wire))
+            }))
+            .unwrap_or_else(|_| SalvageReply::Failed(Failure::new(C::Internal, "panic", "panic")))
+        })
+        .await
+        .map_err(|e| Failure::new(C::Internal, "worker_start", e))?
+    };
+    let outcome = match reply {
+        SalvageReply::Done(outcome) => outcome,
+        SalvageReply::Failed(failure) => return Err(failure),
+    };
+    let Some(trim) = outcome.trim else {
+        return Err(Failure::new(
+            C::Verification,
+            "missing_trim",
+            "salvage worker omitted trim stats",
+        ));
+    };
+    let Some(tail) = outcome.tail else {
+        return Err(Failure::new(
+            C::Verification,
+            "missing_tail",
+            "salvage worker omitted tail state",
+        ));
+    };
+    let Some(worker_terminal) = outcome.terminal else {
+        return Err(Failure::new(
+            C::Verification,
+            "missing_terminal",
+            "salvage worker omitted terminal duration",
+        ));
+    };
+    let (verify_times, verify_clocks) = if let Some(insp) = ts_insp {
+        if insp.inspection.signature != outcome.outcome.input {
+            return Err(Failure::new(
+                C::Verification,
+                "input_signature",
+                "input signatures disagree",
+            ));
+        }
+        if insp.source_frames != trim.source_frames
+            || insp.kept_frames != trim.kept_frames
+            || insp.tail != tail
+        {
+            return Err(Failure::new(
+                C::Verification,
+                "input_changed",
+                "input frame count or tail classification changed between inspect and remux",
+            ));
+        }
+        if worker_terminal != initial_clocks.terminal {
+            return Err(Failure::new(
+                C::Verification,
+                "terminal_mismatch",
+                "worker terminal duration disagrees with parent calculation",
+            ));
+        }
+        (times, initial_clocks)
+    } else {
+        if trim.log_frames != policy.log_frames
+            || crate::pure_remux::check_salvage_counts(trim.source_frames, policy.log_frames).ok()
+                != Some(trim.kept_frames)
+            || trim.kept_frames > times.len()
+        {
+            return Err(Failure::new(
+                C::Verification,
+                "trim_mismatch",
+                "salvage frame counts disagree with policy",
+            ));
+        }
+        let prefix_times = &times[..trim.kept_frames];
+        let effective_next_ns = if trim.kept_frames < policy.log_frames {
+            policy
+                .gap_ns
+                .get(trim.kept_frames - 1)
+                .copied()
+                .filter(|&g| g > 0)
+        } else {
+            policy.next_frame_ns.filter(|&g| g > 0)
+        };
+        let parent_clocks = clocks(kind, prefix_times, None, effective_next_ns)
+            .map_err(|e| Failure::new(C::Verification, "terminal_mismatch", format!("{e:#}")))?;
+        if parent_clocks.terminal != worker_terminal {
+            return Err(Failure::new(
+                C::Verification,
+                "terminal_mismatch",
+                "worker terminal duration disagrees with parent calculation",
+            ));
+        }
+        (prefix_times, parent_clocks)
+    };
+    let info = verify_and_place(
+        &temp,
+        output,
+        kind,
+        verify_times,
+        &verify_clocks,
+        &outcome.outcome.input,
+        outcome.outcome.output,
+    )
+    .await
+    .map_err(|e| match Failure::classify(&e) {
+        f if f.class == C::Resource => f,
+        _ => Failure::new(C::Verification, "verification", format!("{e:#}")),
+    })?;
+    Ok(Remuxed {
+        info,
+        terminal: Some(verify_clocks.terminal),
+        trim: trim.is_trimmed().then_some(trim),
+    })
 }
 
 /// Room kept free beyond what the engine writes, as the conversion's own floor (`convert`).

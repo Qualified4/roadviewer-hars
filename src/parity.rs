@@ -38,6 +38,7 @@ pub struct Fail {
     pub status: StatusCode,
     pub code: &'static str,
     pub message: Option<String>,
+    pub detail: Option<Box<crate::upload::InvalidFileDetail>>,
 }
 pub type Answer<T> = std::result::Result<T, Fail>;
 impl Fail {
@@ -46,6 +47,7 @@ impl Fail {
             status,
             code,
             message: Some(message.into()),
+            detail: None,
         }
     }
     pub fn bad(code: &'static str, message: impl Into<String>) -> Self {
@@ -71,6 +73,20 @@ impl From<ApiError> for Fail {
             status: e.0,
             code: e.1,
             message: None,
+            detail: None,
+        }
+    }
+}
+impl From<crate::upload::FinishError> for Fail {
+    fn from(e: crate::upload::FinishError) -> Self {
+        match e.2 {
+            Some(detail) => Self {
+                status: e.0,
+                code: e.1,
+                message: Some(detail.message.clone()),
+                detail: Some(Box::new(detail)),
+            },
+            None => Self::from(ApiError(e.0, e.1)),
         }
     }
 }
@@ -81,6 +97,9 @@ impl From<std::io::Error> for Fail {
 }
 impl IntoResponse for Fail {
     fn into_response(self) -> Response {
+        if let Some(detail) = self.detail {
+            return (self.status, Json(detail.body(self.code))).into_response();
+        }
         let body = match self.message {
             Some(message) => json!({"error":self.code,"message":message}),
             None => json!({"error":self.code}),

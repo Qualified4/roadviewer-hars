@@ -110,6 +110,7 @@ fn request() -> Fail {
         status: StatusCode::BAD_REQUEST,
         code: "invalid_request",
         message: None,
+        detail: None,
     }
 }
 fn dumps(value: &Value) -> Vec<u8> {
@@ -1322,23 +1323,40 @@ async fn download_selected(
     if format != "mp4" && format != "original" {
         return Err(request());
     }
-    type Planned = (Source, String, Option<(&'static str, f64)>, Value, PathBuf);
-    let mut plans: Vec<Planned> = vec![];
+    struct PlannedExport {
+        source: &'static str,
+        original: &'static str,
+        offset: f64,
+        generation: Value,
+    }
+    struct PlannedItem {
+        found: Source,
+        kind: String,
+        export: Option<PlannedExport>,
+        meta: Value,
+        folder: PathBuf,
+        _lease: Option<std::sync::Arc<()>>,
+    }
+    let mut plans: Vec<PlannedItem> = vec![];
     for id in ids {
+        let lock = app.store.record_lock(id).await;
+        let _guard = lock.lock().await;
         let folder = app.store.folder(id).await?;
         let meta = app.store.meta(id).await?;
+        let generation = meta["conversion_id"].clone();
         // Resolve only the file actually sent: an unreachable MP4 must not block its reachable original.
         let file = |kind: &'static str| media_read::media_file(&app.archive, id, &meta, kind);
         if parts.contains("rlog") {
             match file("rlog.zst").await {
                 Err(e) => return Ok(e.into_response()),
-                Ok(Some(source)) => plans.push((
-                    source,
-                    "rlog.zst".into(),
-                    None,
-                    meta.clone(),
-                    folder.clone(),
-                )),
+                Ok(Some(source)) => plans.push(PlannedItem {
+                    found: source,
+                    kind: "rlog.zst".into(),
+                    export: None,
+                    meta: meta.clone(),
+                    folder: folder.clone(),
+                    _lease: None,
+                }),
                 Ok(None) => {}
             }
         }
@@ -1348,29 +1366,37 @@ async fn download_selected(
             }
             let (_, original, mp4) = *SOURCES.iter().find(|s| s.0 == source).unwrap();
             let kept = || async {
-                Ok::<_, media_read::MediaError>(match file(mp4).await? {
-                    Some(found) => Some(found),
-                    None => crate::http::prepared_download_path(app, &folder, &meta, mp4)
-                        .await
-                        .map_err(|e| {
-                            media_read::MediaError::new(
-                                if e.0 == StatusCode::SERVICE_UNAVAILABLE {
-                                    "storage_unavailable"
-                                } else {
-                                    "not_found"
-                                },
-                                false,
-                            )
-                        })?
-                        .map(Source::Path),
-                })
+                match file(mp4).await? {
+                    Some(found) => Ok::<_, media_read::MediaError>(Some((found, None))),
+                    None => {
+                        let lease = app.store.prepared.touch_playback(id).await;
+                        let path = crate::http::prepared_download_path(app, &folder, &meta, mp4)
+                            .await
+                            .map_err(|e| {
+                                media_read::MediaError::new(
+                                    if e.0 == StatusCode::SERVICE_UNAVAILABLE {
+                                        "storage_unavailable"
+                                    } else {
+                                        "not_found"
+                                    },
+                                    false,
+                                )
+                            })?;
+                        Ok(path.map(|p| (Source::Path(p), Some(lease))))
+                    }
+                }
             };
             if format == "mp4" {
                 match kept().await {
                     Err(e) => return Ok(e.into_response()),
-                    Ok(Some(found)) => {
-                        plans.push((found, mp4.into(), None, meta.clone(), folder.clone()))
-                    }
+                    Ok(Some((found, lease))) => plans.push(PlannedItem {
+                        found,
+                        kind: mp4.into(),
+                        export: None,
+                        meta: meta.clone(),
+                        folder: folder.clone(),
+                        _lease: lease,
+                    }),
                     Ok(None) => {}
                 }
                 continue;
@@ -1378,12 +1404,27 @@ async fn download_selected(
             match file(original).await {
                 Err(e) => return Ok(e.into_response()),
                 Ok(Some(found)) => {
-                    plans.push((found, original.into(), None, meta.clone(), folder.clone()));
+                    plans.push(PlannedItem {
+                        found,
+                        kind: original.into(),
+                        export: None,
+                        meta: meta.clone(),
+                        folder: folder.clone(),
+                        _lease: None,
+                    });
                     continue;
                 }
                 Ok(None) => {}
             }
-            let found = match kept().await {
+            // Raw original is absent: refuse trimmed cameras before prepared lookup, staging, or silent skip.
+            if listing::camera_trimmed_for_download(&folder, &meta, source) {
+                return Err(Fail::new(
+                    StatusCode::CONFLICT,
+                    "original_unavailable",
+                    "요청한 원본 형식 파일을 만들 수 없습니다.",
+                ));
+            }
+            let (found, lease) = match kept().await {
                 Err(e) => return Ok(e.into_response()),
                 Ok(Some(found)) => found,
                 Ok(None) => continue,
@@ -1399,13 +1440,19 @@ async fn download_selected(
                 ));
             }
             let offset = meta["video_origins"][source].as_f64().unwrap_or(0.);
-            plans.push((
+            plans.push(PlannedItem {
                 found,
-                original.into(),
-                Some((original, offset)),
-                meta.clone(),
-                folder.clone(),
-            ));
+                kind: original.into(),
+                export: Some(PlannedExport {
+                    source,
+                    original,
+                    offset,
+                    generation: generation.clone(),
+                }),
+                meta: meta.clone(),
+                folder: folder.clone(),
+                _lease: lease,
+            });
         }
     }
     if plans.is_empty() {
@@ -1416,10 +1463,35 @@ async fn download_selected(
     let exports = app.store.root.join(EXPORTS);
     // The exports made so far go with this request if it is dropped before the ZIP stream takes them over.
     let mut made = vec![];
-    for (found, kind, export, meta, folder) in plans {
+    for item in plans {
+        let PlannedItem {
+            found,
+            kind,
+            export,
+            meta,
+            folder,
+            _lease,
+        } = item;
+        let id = meta["id"].as_str().unwrap_or("");
         let (path, remote, temporary) = match (export, found) {
-            (Some((original, offset)), found) => {
-                let ext = if original == "qcamera.ts" {
+            (Some(export), found) => {
+                // Verify generation did not change before running reverse export.
+                {
+                    let lock = app.store.record_lock(id).await;
+                    let _guard = lock.lock().await;
+                    let current = app.store.meta(id).await?;
+                    if current["conversion_id"] != export.generation
+                        || listing::camera_trimmed_for_download(&folder, &current, export.source)
+                    {
+                        remove_temporaries(&members).await;
+                        return Err(Fail::new(
+                            StatusCode::CONFLICT,
+                            "original_unavailable",
+                            "요청한 원본 형식 파일을 만들 수 없습니다.",
+                        ));
+                    }
+                }
+                let ext = if export.original == "qcamera.ts" {
                     "ts"
                 } else {
                     "hevc"
@@ -1440,9 +1512,9 @@ async fn download_selected(
                     Ok(()) => media_read::export_original(
                         input,
                         staged,
-                        original.to_owned(),
+                        export.original.to_owned(),
                         output,
-                        offset,
+                        export.offset,
                     )
                     .await
                     .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "media_export_failed")),
@@ -1462,7 +1534,7 @@ async fn download_selected(
             (None, Source::Path(p)) => (p, None, false),
             (None, Source::Remote(r)) => (PathBuf::new(), Some(r), false),
         };
-        let id = meta["id"].as_str().unwrap_or("");
+        drop(_lease);
         let mut name = download_name(&meta, &kind);
         if names.contains(&name) {
             name = format!("{}-{name}", &id[..8.min(id.len())]);
@@ -1503,6 +1575,7 @@ pub async fn legacy_upload(
             status: StatusCode::LENGTH_REQUIRED,
             code: "content_length_required",
             message: None,
+            detail: None,
         });
     };
     let mut multipart = multipart.map_err(|_| request())?;
