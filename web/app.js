@@ -345,10 +345,21 @@ function expandFlat(frame,g,grid){
  }
 }
 const DRIVE_HUD_FIELDS=['drivingMode','gearShifter','gearStep','evModeActive','evModeValid'];
+// Informational notices that never block playback on the player overlay:
+// legacy skipped-event warnings, truncated last-segment trim notices, and log EOF recovery notices.
+const HIDDEN_PLAYER_WARNINGS=[
+ /^지원하지 않는 새 로그 이벤트/,
+ /^\S+\s+영상 끝단 정리 적용: 영상 \d+프레임 \/ 로그 \d+프레임 중 \d+프레임만 유지 \(원본 파일 보존\)$/,
+ /^로그 파일 끝이 압축 완료 전에 끊겨 완전한 메시지 \d+건까지만 복구했습니다\.$/,
+ /^로그 파일 끝의 미완성 메시지를 제외하고 완전한 메시지 \d+건까지만 복구했습니다\.$/,
+];
+function filterPlayerWarnings(warnings){
+ if(!Array.isArray(warnings))return [];
+ return warnings.filter(w=>{const s=String(w??'').trim();return Boolean(s)&&!HIDDEN_PLAYER_WARNINGS.some(re=>re.test(s))});
+}
 function expandReplayData(replay){
  overlayGeometryCache.clear();
- // Older conversions warned about skipped new event types; those never affect the replay.
- if(Array.isArray(replay.warnings))replay.warnings=replay.warnings.filter(w=>!String(w).startsWith('지원하지 않는 새 로그 이벤트'));
+ if(Array.isArray(replay.warnings))replay.warnings=filterPlayerWarnings(replay.warnings);
  const infos=replay.cameraInfos,v2=replay.replayV===2,grid=replay.laneX||[],driveHud={};let odometer=0,previous=null;
  for(const frame of replay.frames){
   // The replay stores these values on change. Zero, 'unknown' and false clear a held value.
@@ -512,7 +523,7 @@ async function loadData(){const id=location.pathname.split('/').filter(Boolean).
   throw Error(issue?.message||'로그를 불러오지 못했습니다. 목록을 확인하세요.');
  }
  playbackLeaseSupported=res.headers.get('X-RoadViewer-Playback')==='1';
- data=expandReplayData(await readReplayJson(res));showError('');document.body.classList.remove('replay-loading');renderRecordingName($('routeName'),data.route,recordingNameFiles).id='route';placeholderTitle();$('details').textContent=`${data.frames.length.toLocaleString()} 모델 프레임 · ${data.video?'영상 있음':'영상 없음'}`;$('seek').max=data.duration;$('end').textContent=clock(data.duration);$('warnings').textContent=data.warnings.join('\n');$('warnings').hidden=!data.warnings.length;$('noVideo').hidden=!!data.video;v.hidden=!data.video;renderFcwTimeline();t=0;const source=setupVideoSources();if(source){selectVideo(source)}else{videoSource=null;setPlaybackState(true,'재생 준비 완료')}updateVideoBuffer();setTime(0)}
+ data=expandReplayData(await readReplayJson(res));showError('');document.body.classList.remove('replay-loading');renderRecordingName($('routeName'),data.route,recordingNameFiles).id='route';placeholderTitle();$('details').textContent=`${data.frames.length.toLocaleString()} 모델 프레임 · ${data.video?'영상 있음':'영상 없음'}`;$('seek').max=data.duration;$('end').textContent=clock(data.duration);const visibleWarnings=filterPlayerWarnings(data.warnings);$('warnings').textContent=visibleWarnings.join('\n');$('warnings').hidden=!visibleWarnings.length;$('noVideo').hidden=!!data.video;v.hidden=!data.video;renderFcwTimeline();t=0;const source=setupVideoSources();if(source){selectVideo(source)}else{videoSource=null;setPlaybackState(true,'재생 준비 완료')}updateVideoBuffer();setTime(0)}
 // Transport presses glow and fade instead of rippling ([data-glow], ripple.js); the keys light their buttons too.
 const flash=button=>window.rvGlow?.(button);
 $('play').onclick=toggle;$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);$('seek').oninput=()=>{setTime(Number($('seek').value));last=performance.now()};$('speed').onchange=()=>v.playbackRate=Number($('speed').value);
