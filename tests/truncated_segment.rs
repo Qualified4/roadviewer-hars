@@ -5,10 +5,7 @@ use capnp::{message::Builder, serialize};
 use common::{begin, finish, http, open, pair, serve, upload_all};
 use roadviewer_hars::{
     convert, log_capnp, logs, media,
-    pure_remux::{
-        self, FailureClass, Job, SalvagePolicy, TailDrop, TailReason,
-        readback,
-    },
+    pure_remux::{self, FailureClass, Job, SalvagePolicy, TailDrop, TailReason, readback},
     pure_reverse,
     store::sha,
     terminal_duration::{self, Basis},
@@ -35,7 +32,11 @@ fn ffmpeg_encode(frames: usize, args: &[&str], out: &Path) -> Vec<u8> {
         .stderr(Stdio::null())
         .status()
         .unwrap();
-    assert!(status.success(), "ffmpeg encode failed for {}", out.display());
+    assert!(
+        status.success(),
+        "ffmpeg encode failed for {}",
+        out.display()
+    );
     std::fs::read(out).unwrap()
 }
 
@@ -61,7 +62,8 @@ fn encode_ts(frames: usize, out: &Path) -> Vec<u8> {
 }
 
 fn encode_hevc(frames: usize, slices: usize, out: &Path) -> Vec<u8> {
-    let x265 = format!("pools=1:frame-threads=1:bframes=0:keyint=20:slices={slices}:log-level=error");
+    let x265 =
+        format!("pools=1:frame-threads=1:bframes=0:keyint=20:slices={slices}:log-level=error");
     ffmpeg_encode(
         frames,
         &[
@@ -303,9 +305,7 @@ fn build_rlog(spec: &RlogSpec<'_>) -> Vec<u8> {
 }
 
 fn uniform_stamps(count: usize) -> Vec<u64> {
-    (0..count)
-        .map(|i| BASE_NS + i as u64 * STEP_NS)
-        .collect()
+    (0..count).map(|i| BASE_NS + i as u64 * STEP_NS).collect()
 }
 
 /// Parses MPEG-TS packets and returns `(video_pid, vec_of_(packet_index, is_pusi, pts))`.
@@ -330,7 +330,11 @@ fn scan_ts_packets(ts: &[u8]) -> (u16, Vec<(usize, bool, Option<u64>)>) {
             video_pid = Some(pid);
         }
         if Some(pid) == video_pid {
-            let pts = if pusi && payload.len() >= 14 && payload.starts_with(&[0, 0, 1, 0xe0]) && (payload[7] & 0x80 != 0) {
+            let pts = if pusi
+                && payload.len() >= 14
+                && payload.starts_with(&[0, 0, 1, 0xe0])
+                && (payload[7] & 0x80 != 0)
+            {
                 let b = &payload[9..14];
                 let val = ((u64::from(b[0] & 0x0e)) << 29)
                     | (u64::from(b[1]) << 22)
@@ -371,7 +375,8 @@ fn rewrite_ts_pts(ts: &[u8], mut f: impl FnMut(usize, u64) -> (u64, Option<u64>)
         }
         let pay_start = if afc == 3 { 5 + usize::from(pkt[4]) } else { 4 };
         let payload = &mut pkt[pay_start..];
-        if payload.len() >= 14 && payload.starts_with(&[0, 0, 1, 0xe0]) && (payload[7] & 0x80 != 0) {
+        if payload.len() >= 14 && payload.starts_with(&[0, 0, 1, 0xe0]) && (payload[7] & 0x80 != 0)
+        {
             let b = &payload[9..14];
             let orig = ((u64::from(b[0] & 0x0e)) << 29)
                 | (u64::from(b[1]) << 22)
@@ -456,9 +461,8 @@ fn build_synthetic_ts(frames: &[SyntheticPes]) -> Vec<u8> {
         pes.extend_from_slice(&[0x00, 0x00, 0x01, 0xe0]);
         let has_dts = dts_opt.is_some();
         let hdr_len = if has_dts { 10u8 } else { 5u8 };
-        let pes_len = len_override.unwrap_or_else(|| {
-            u16::try_from(3 + usize::from(hdr_len) + data.len()).unwrap_or(0)
-        });
+        let pes_len = len_override
+            .unwrap_or_else(|| u16::try_from(3 + usize::from(hdr_len) + data.len()).unwrap_or(0));
         pes.extend_from_slice(&pes_len.to_be_bytes());
         pes.push(0x80);
         pes.push(if has_dts { 0xc0 } else { 0x80 });
@@ -563,7 +567,11 @@ async fn ac1_legacy_job_json_and_clean_summary_preserve_strict_contract() {
         .arg(&out_mp4)
         .output()
         .unwrap();
-    assert!(res.status.success(), "{}", String::from_utf8_lossy(&res.stderr));
+    assert!(
+        res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
     let reply: Value = serde_json::from_slice(&res.stdout).unwrap();
     assert_eq!(reply["result"], "done");
     assert!(reply.get("trim").is_none());
@@ -586,7 +594,10 @@ async fn ac1_legacy_job_json_and_clean_summary_preserve_strict_contract() {
     for cam in ["qcamera", "front"] {
         let v = &summary["videos"][cam];
         assert!(v.is_object(), "{cam}");
-        assert!(v.get("trimmed").is_none(), "clean {cam} must not set trimmed");
+        assert!(
+            v.get("trimmed").is_none(),
+            "clean {cam} must not set trimmed"
+        );
         assert!(
             v.get("reversible").is_none(),
             "clean {cam} must not set reversible"
@@ -620,9 +631,15 @@ async fn ac3_ts_salvage_matrix_and_negative_controls() {
     let base18_mp4 = temp.path().join("base18.mp4");
     let insp18 = media::inspect(&ts18_path, "qcamera.ts").await.unwrap();
     let times18: Vec<f64> = (0..18).map(|i| i as f64 * 0.05).collect();
-    media::remux_using(&ts18_path, "qcamera.ts", &base18_mp4, &times18, Some(STEP_NS))
-        .await
-        .unwrap();
+    media::remux_using(
+        &ts18_path,
+        "qcamera.ts",
+        &base18_mp4,
+        &times18,
+        Some(STEP_NS),
+    )
+    .await
+    .unwrap();
     let md5_18 = framemd5(&base18_mp4);
     assert_eq!(md5_18.len(), 18);
 
@@ -660,9 +677,14 @@ async fn ac3_ts_salvage_matrix_and_negative_controls() {
         )
         .unwrap();
         let out = dir.join("out");
-        let summary = convert::prepare(dir.join("rlog.zst"), out.clone(), "k25m20".into(), |_, _| {})
-            .await
-            .unwrap();
+        let summary = convert::prepare(
+            dir.join("rlog.zst"),
+            out.clone(),
+            "k25m20".into(),
+            |_, _| {},
+        )
+        .await
+        .unwrap();
         let v = &summary["videos"]["qcamera"];
         assert_eq!(v["frames"], 20);
         assert_eq!(v["trimmed"], true);
@@ -702,9 +724,14 @@ async fn ac3_ts_salvage_matrix_and_negative_controls() {
         )
         .unwrap();
         let out = dir.join("out");
-        let summary = convert::prepare(dir.join("rlog.zst"), out.clone(), "k18m20".into(), |_, _| {})
-            .await
-            .unwrap();
+        let summary = convert::prepare(
+            dir.join("rlog.zst"),
+            out.clone(),
+            "k18m20".into(),
+            |_, _| {},
+        )
+        .await
+        .unwrap();
         let v = &summary["videos"]["qcamera"];
         assert_eq!(v["frames"], 18);
         assert_eq!(v["trimmed"], true);
@@ -764,9 +791,14 @@ async fn ac3_ts_salvage_matrix_and_negative_controls() {
         )
         .unwrap();
         let out = dir.join("out");
-        let summary = convert::prepare(dir.join("rlog.zst"), out.clone(), "k20tail".into(), |_, _| {})
-            .await
-            .unwrap();
+        let summary = convert::prepare(
+            dir.join("rlog.zst"),
+            out.clone(),
+            "k20tail".into(),
+            |_, _| {},
+        )
+        .await
+        .unwrap();
         let v = &summary["videos"]["qcamera"];
         assert_eq!(v["frames"], 20);
         assert_eq!(v["trimmed"], true);
@@ -786,13 +818,21 @@ async fn ac3_ts_salvage_matrix_and_negative_controls() {
         p
     };
     // 1B and 3B with 0x47 -> Clean (no drop)
-    for (n, sfx) in [("1b_sync", &[0x47u8][..]), ("3b_sync", &[0x47, 0x41, 0x00][..])] {
-        let si = media::inspect_ts_salvage(&make_partial(n, sfx), 20).await.unwrap();
+    for (n, sfx) in [
+        ("1b_sync", &[0x47u8][..]),
+        ("3b_sync", &[0x47, 0x41, 0x00][..]),
+    ] {
+        let si = media::inspect_ts_salvage(&make_partial(n, sfx), 20)
+            .await
+            .unwrap();
         assert_eq!(si.source_frames, 20);
         assert!(!si.tail.is_dropped(), "{n}");
     }
     // 1B and 3B with BadSync -> Invalid
-    for (n, sfx) in [("1b_bad", &[0x00u8][..]), ("3b_bad", &[0x48, 0x41, 0x00][..])] {
+    for (n, sfx) in [
+        ("1b_bad", &[0x00u8][..]),
+        ("3b_bad", &[0x48, 0x41, 0x00][..]),
+    ] {
         let err = media::inspect_ts_salvage(&make_partial(n, sfx), 20)
             .await
             .unwrap_err();
@@ -838,7 +878,13 @@ async fn ac3_ts_salvage_matrix_and_negative_controls() {
     assert!(!si.tail.is_dropped());
 
     // TEI set in partial packet -> Invalid!
-    let tei_pkt = [0x47, 0x80 | ((vpid >> 8) as u8), (vpid & 0xff) as u8, 0x10, 0x00];
+    let tei_pkt = [
+        0x47,
+        0x80 | ((vpid >> 8) as u8),
+        (vpid & 0xff) as u8,
+        0x10,
+        0x00,
+    ];
     let err = media::inspect_ts_salvage(&make_partial("tei", &tei_pkt), 20)
         .await
         .unwrap_err();
@@ -891,7 +937,12 @@ async fn ac3_ts_salvage_matrix_and_negative_controls() {
     let eof_short = build_synthetic_ts(&[
         (90_000, None, None, au0.clone()),
         (94_500, None, None, au1.clone()),
-        (99_000, None, Some((3 + 5 + au1.len() + 20) as u16), au1.clone()),
+        (
+            99_000,
+            None,
+            Some((3 + 5 + au1.len() + 20) as u16),
+            au1.clone(),
+        ),
     ]);
     let p = temp.path().join("eof_short.ts");
     std::fs::write(&p, &eof_short).unwrap();
@@ -902,7 +953,12 @@ async fn ac3_ts_salvage_matrix_and_negative_controls() {
     // 3b. EOF long PES (data > expected) -> REJECTED!
     let eof_long = build_synthetic_ts(&[
         (90_000, None, None, au0.clone()),
-        (94_500, None, Some((3 + 5 + au1.len() - 5) as u16), au1.clone()),
+        (
+            94_500,
+            None,
+            Some((3 + 5 + au1.len() - 5) as u16),
+            au1.clone(),
+        ),
     ]);
     let p = temp.path().join("eof_long.ts");
     std::fs::write(&p, &eof_long).unwrap();
@@ -911,7 +967,12 @@ async fn ac3_ts_salvage_matrix_and_negative_controls() {
     // 3c. Mid-stream short PES -> REJECTED!
     let mid_short = build_synthetic_ts(&[
         (90_000, None, None, au0.clone()),
-        (94_500, None, Some((3 + 5 + au1.len() + 20) as u16), au1.clone()),
+        (
+            94_500,
+            None,
+            Some((3 + 5 + au1.len() + 20) as u16),
+            au1.clone(),
+        ),
         (99_000, None, None, au1.clone()),
     ]);
     let p = temp.path().join("mid_short.ts");
@@ -950,7 +1011,11 @@ async fn ac3_ts_salvage_matrix_and_negative_controls() {
         let p = temp.path().join(format!("{name}.ts"));
         std::fs::write(&p, build_synthetic_ts(&frames)).unwrap();
         let err = media::inspect_ts_salvage(&p, m).await.unwrap_err();
-        assert_eq!(media::failure(&err).class, FailureClass::Unsupported, "{name}");
+        assert_eq!(
+            media::failure(&err).class,
+            FailureClass::Unsupported,
+            "{name}"
+        );
     }
 
     // 3e. Two picture starts in one PES (mid and EOF) -> Unsupported!
@@ -976,7 +1041,11 @@ async fn ac3_ts_salvage_matrix_and_negative_controls() {
     assert!(media::inspect_ts_salvage(&p, 20).await.is_err());
 
     let bad_clock_suffix = rewrite_ts_pts(&ts25, |i, pts| {
-        if i == 22 { (pts - 9_000, None) } else { (pts, None) }
+        if i == 22 {
+            (pts - 9_000, None)
+        } else {
+            (pts, None)
+        }
     });
     let p = temp.path().join("bad_clock_suffix.ts");
     std::fs::write(&p, &bad_clock_suffix).unwrap();
@@ -995,9 +1064,24 @@ async fn ac3_ts_salvage_matrix_and_negative_controls() {
     let wrap_base = (1u64 << 33) - 9_000;
     let wrapped_ts = build_synthetic_ts(&[
         (wrap_base, None, None, au0.clone()),
-        ((wrap_base + 4_500) & ((1u64 << 33) - 1), None, None, au1.clone()),
-        ((wrap_base + 9_000) & ((1u64 << 33) - 1), None, None, au1.clone()),
-        ((wrap_base + 13_500) & ((1u64 << 33) - 1), None, None, au1.clone()),
+        (
+            (wrap_base + 4_500) & ((1u64 << 33) - 1),
+            None,
+            None,
+            au1.clone(),
+        ),
+        (
+            (wrap_base + 9_000) & ((1u64 << 33) - 1),
+            None,
+            None,
+            au1.clone(),
+        ),
+        (
+            (wrap_base + 13_500) & ((1u64 << 33) - 1),
+            None,
+            None,
+            au1.clone(),
+        ),
     ]);
     let wrap_dir = temp.path().join("ts_wrap");
     std::fs::create_dir(&wrap_dir).unwrap();
@@ -1014,17 +1098,24 @@ async fn ac3_ts_salvage_matrix_and_negative_controls() {
         }),
     )
     .unwrap();
-    let wrap_summary =
-        convert::prepare(wrap_dir.join("rlog.zst"), wrap_dir.join("out"), "wrap".into(), |_, _| {})
-            .await
-            .unwrap();
+    let wrap_summary = convert::prepare(
+        wrap_dir.join("rlog.zst"),
+        wrap_dir.join("out"),
+        "wrap".into(),
+        |_, _| {},
+    )
+    .await
+    .unwrap();
     assert_eq!(wrap_summary["videos"]["qcamera"]["frames"], 4);
 
     // Constant shift (10s) absorbed by sourcePts -> accepted; spread 4.9ms -> accepted; 5.0ms & 5.1ms & mid-drop -> rejected!
     for (name, q_stamps, expect_ok) in [
         (
             "const_shift",
-            uniform_stamps(20).into_iter().map(|s| s + 10_000_000_000).collect::<Vec<_>>(),
+            uniform_stamps(20)
+                .into_iter()
+                .map(|s| s + 10_000_000_000)
+                .collect::<Vec<_>>(),
             true,
         ),
         (
@@ -1064,10 +1155,14 @@ async fn ac3_ts_salvage_matrix_and_negative_controls() {
             }),
         )
         .unwrap();
-        let summary =
-            convert::prepare(dir.join("rlog.zst"), dir.join("out"), name.into(), |_, _| {})
-                .await
-                .unwrap();
+        let summary = convert::prepare(
+            dir.join("rlog.zst"),
+            dir.join("out"),
+            name.into(),
+            |_, _| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(
             summary["videos"].get("qcamera").is_some(),
             expect_ok,
@@ -1149,9 +1244,15 @@ async fn ac4_hevc_multislice_transaction_ps_and_bounds() {
     std::fs::write(&prefix19_path, &prefix19).unwrap();
     let times19: Vec<f64> = (0..19).map(|i| i as f64 * 0.05).collect();
     let base19_mp4 = temp.path().join("base19.mp4");
-    media::remux_using(&prefix19_path, "fcamera.hevc", &base19_mp4, &times19, Some(STEP_NS))
-        .await
-        .unwrap();
+    media::remux_using(
+        &prefix19_path,
+        "fcamera.hevc",
+        &base19_mp4,
+        &times19,
+        Some(STEP_NS),
+    )
+    .await
+    .unwrap();
     let md5_19 = framemd5(&base19_mp4);
     assert_eq!(md5_19.len(), 19);
     let sig19 = media::annex_b_signature(&prefix19, true).unwrap();
@@ -1235,8 +1336,15 @@ async fn ac4_hevc_multislice_transaction_ps_and_bounds() {
         assert_eq!(trim.kept_frames, 19, "keep_bytes={keep_bytes}");
         assert!(trim.dropped_incomplete_tail);
         assert_eq!(res.tail.unwrap().reason, Some(TailReason::TruncatedNal));
-        assert_eq!(res.outcome.input, sig19, "no trace of AU 19 slice 1 may remain");
-        assert_eq!(framemd5(&out_mp4), md5_19, "decoded frames must match clean 19-frame prefix");
+        assert_eq!(
+            res.outcome.input, sig19,
+            "no trace of AU 19 slice 1 may remain"
+        );
+        assert_eq!(
+            framemd5(&out_mp4),
+            md5_19,
+            "decoded frames must match clean 19-frame prefix"
+        );
     }
 
     // Cut right after AUD (clear AU boundary after AU 18): AU 18 preserved, AUD tail dropped!
@@ -1342,7 +1450,10 @@ async fn ac4_hevc_multislice_transaction_ps_and_bounds() {
         &policy20,
     )
     .unwrap_err();
-    assert_eq!(pure_remux::Failure::classify(&err).class, FailureClass::Unsupported);
+    assert_eq!(
+        pure_remux::Failure::classify(&err).class,
+        FailureClass::Unsupported
+    );
 
     // Forbidden PS at EOF -> Invalid!
     let mut forb_ps = multi.clone();
@@ -1364,7 +1475,10 @@ async fn ac4_hevc_multislice_transaction_ps_and_bounds() {
         &policy20,
     )
     .unwrap_err();
-    assert_eq!(pure_remux::Failure::classify(&err).class, FailureClass::Invalid);
+    assert_eq!(
+        pure_remux::Failure::classify(&err).class,
+        FailureClass::Invalid
+    );
 
     // Missing first slice (AUD + continuation slice with first_slice_segment_in_pic_flag=0) -> Invalid!
     let mut no_first_slice = prefix19.clone();
@@ -1384,7 +1498,10 @@ async fn ac4_hevc_multislice_transaction_ps_and_bounds() {
         &policy20,
     )
     .unwrap_err();
-    assert_eq!(pure_remux::Failure::classify(&err).class, FailureClass::Invalid);
+    assert_eq!(
+        pure_remux::Failure::classify(&err).class,
+        FailureClass::Invalid
+    );
 
     // Many tiny NALs exceeding AU NAL count limit (>4096) -> Invalid!
     let mut many_nals = prefix19.clone();
@@ -1413,7 +1530,10 @@ async fn ac4_hevc_multislice_transaction_ps_and_bounds() {
         },
     )
     .unwrap_err();
-    assert_eq!(pure_remux::Failure::classify(&err).class, FailureClass::Invalid);
+    assert_eq!(
+        pure_remux::Failure::classify(&err).class,
+        FailureClass::Invalid
+    );
 }
 
 // =========================================================================
@@ -1718,8 +1838,18 @@ async fn ac6_worker_process_terminal_duration_and_cli_diagnostics() {
     std::fs::write(&hevc4_path, &hevc4).unwrap();
 
     for (name, gap3_ns, expected_ticks, expected_basis) in [
-        ("exact_2x_median", 100_000_000u64, 100_000u64, Basis::NextFrame),
-        ("over_2x_median", 100_001_000u64, 50_000u64, Basis::MedianInterval),
+        (
+            "exact_2x_median",
+            100_000_000u64,
+            100_000u64,
+            Basis::NextFrame,
+        ),
+        (
+            "over_2x_median",
+            100_001_000u64,
+            50_000u64,
+            Basis::MedianInterval,
+        ),
         ("half_tick_gap", 49_999_500u64, 50_000u64, Basis::NextFrame),
     ] {
         let stamps = [
@@ -1730,7 +1860,10 @@ async fn ac6_worker_process_terminal_duration_and_cli_diagnostics() {
             BASE_NS + 140_000_500 + gap3_ns,
             BASE_NS + 140_000_500 + gap3_ns + 50_000_000,
         ];
-        let times: Vec<f64> = stamps.iter().map(|s| (s - stamps[0]) as f64 / 1e9).collect();
+        let times: Vec<f64> = stamps
+            .iter()
+            .map(|s| (s - stamps[0]) as f64 / 1e9)
+            .collect();
         let gap_ns: Vec<u64> = stamps.windows(2).map(|w| w[1] - w[0]).collect();
         let mut lens_u64: Vec<u64> = lens6.iter().map(|&v| u64::from(v)).collect();
         if lens_u64[4] == lens_u64[3] {
@@ -1762,7 +1895,11 @@ async fn ac6_worker_process_terminal_duration_and_cli_diagnostics() {
         let term = res.terminal.unwrap();
         assert_eq!(term.ticks, expected_ticks, "{name}");
         assert_eq!(term.basis, expected_basis, "{name}");
-        assert_eq!(res.outcome.layout.durations.last(), Some(&expected_ticks), "{name}");
+        assert_eq!(
+            res.outcome.layout.durations.last(),
+            Some(&expected_ticks),
+            "{name}"
+        );
     }
 
     // Test 2: Single-frame clip without next frame -> Nominal (50_000 us).
@@ -1883,7 +2020,10 @@ async fn ac6_worker_process_terminal_duration_and_cli_diagnostics() {
     assert!(!bad_summary["warnings"].as_array().unwrap().is_empty());
     for entry in std::fs::read_dir(&bad_out).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
-        assert!(!name.ends_with(".mp4") && !name.contains(".tmp"), "leftover {name}");
+        assert!(
+            !name.ends_with(".mp4") && !name.contains(".tmp"),
+            "leftover {name}"
+        );
     }
 }
 
@@ -1919,7 +2059,10 @@ async fn ac7_mixed_publication_crash_recovery_shadowing_and_downloads() {
         truncate_zstd: false,
     });
     let hevc18_sha = sha(&hevc18);
-    let ts20_sig = media::inspect(&ts20_path, "qcamera.ts").await.unwrap().signature;
+    let ts20_sig = media::inspect(&ts20_path, "qcamera.ts")
+        .await
+        .unwrap()
+        .signature;
 
     // 1. Mixed recording (normal qcamera.ts + trimmed fcamera.hevc) with keep_original_video=false!
     // Spawn the real `roadviewer-hars` binary so `jobs` executes real `convert-log` & media workers.
@@ -1987,30 +2130,59 @@ async fn ac7_mixed_publication_crash_recovery_shadowing_and_downloads() {
             break;
         }
         assert!(meta["status"] != "error", "conversion failed: {meta}");
-        assert!(tokio::time::Instant::now() < deadline, "timeout waiting for conversion: {meta}");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timeout waiting for conversion: {meta}"
+        );
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 
     // Verify mixed publication invariants:
     // - Normal qcamera.ts was DELETED and camera.mp4 was MOVED next to recording!
-    assert!(!rec_dir.join("qcamera.ts").exists(), "normal qcamera.ts should be deleted");
-    assert!(rec_dir.join("camera.mp4").is_file(), "normal camera.mp4 should be moved");
+    assert!(
+        !rec_dir.join("qcamera.ts").exists(),
+        "normal qcamera.ts should be deleted"
+    );
+    assert!(
+        rec_dir.join("camera.mp4").is_file(),
+        "normal camera.mp4 should be moved"
+    );
     // - Trimmed fcamera.hevc was PRESERVED with exact SHA-256 and fcamera.mp4 stayed in prepared/!
-    assert!(rec_dir.join("fcamera.hevc").is_file(), "trimmed fcamera.hevc MUST be preserved");
-    assert_eq!(sha(std::fs::read(rec_dir.join("fcamera.hevc")).unwrap()), hevc18_sha);
-    assert!(!rec_dir.join("fcamera.mp4").exists(), "trimmed fcamera.mp4 must stay in prepared/");
+    assert!(
+        rec_dir.join("fcamera.hevc").is_file(),
+        "trimmed fcamera.hevc MUST be preserved"
+    );
+    assert_eq!(
+        sha(std::fs::read(rec_dir.join("fcamera.hevc")).unwrap()),
+        hevc18_sha
+    );
+    assert!(
+        !rec_dir.join("fcamera.mp4").exists(),
+        "trimmed fcamera.mp4 must stay in prepared/"
+    );
     assert!(rec_dir.join("prepared/fcamera.mp4").is_file());
 
     // Normal sibling qcamera.ts still reverses cleanly!
     let rev_ts = temp.path().join("reversed_qcam.ts");
     let disk_meta: Value =
         serde_json::from_slice(&std::fs::read(rec_dir.join("meta.json")).unwrap()).unwrap();
-    let pts0 = disk_meta["video_origins"]["qcamera"].as_f64().unwrap_or(0.0);
+    let pts0 = disk_meta["video_origins"]["qcamera"]
+        .as_f64()
+        .unwrap_or(0.0);
     media::reverse(&rec_dir.join("camera.mp4"), "qcamera.ts", &rev_ts, pts0)
         .await
         .unwrap();
-    assert_eq!(media::inspect(&rev_ts, "qcamera.ts").await.unwrap().signature, ts20_sig);
-    let _ = pure_reverse::Job { kind: "qcamera.ts".into(), offset: 0 };
+    assert_eq!(
+        media::inspect(&rev_ts, "qcamera.ts")
+            .await
+            .unwrap()
+            .signature,
+        ts20_sig
+    );
+    let _ = pure_reverse::Job {
+        kind: "qcamera.ts".into(),
+        offset: 0,
+    };
 
     // Listing download_options: both qcamera (reversible) and front (raw present) have original: true!
     let (code, detail) = http(ui_addr, "GET", &format!("/api/logs/{rec_id}"), &[], b"").await;
@@ -2029,7 +2201,9 @@ async fn ac7_mixed_publication_crash_recovery_shadowing_and_downloads() {
             &[],
             b"",
         );
-        tokio::io::AsyncWriteExt::write_all(&mut s, &req).await.unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut s, &req)
+            .await
+            .unwrap();
         common::read_all(&mut s).await
     };
     let split_pos = raw_resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
@@ -2094,11 +2268,12 @@ async fn ac7_mixed_publication_crash_recovery_shadowing_and_downloads() {
     // 2. R01 committed-resume guard: tampered `.conversion.json` naming a trimmed camera in `originals`
     // MUST NOT unlink the trimmed raw original on restart!
     std::fs::write(rec_dir.join("fcamera.hevc"), &hevc18).unwrap();
-    std::fs::copy(rec_dir.join("prepared/fcamera.mp4"), rec_dir.join("fcamera.mp4")).unwrap();
-    let generation = disk_meta["conversion_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    std::fs::copy(
+        rec_dir.join("prepared/fcamera.mp4"),
+        rec_dir.join("fcamera.mp4"),
+    )
+    .unwrap();
+    let generation = disk_meta["conversion_id"].as_str().unwrap().to_owned();
     std::fs::write(
         rec_dir.join(".conversion.json"),
         serde_json::to_vec(&json!({
@@ -2121,7 +2296,10 @@ async fn ac7_mixed_publication_crash_recovery_shadowing_and_downloads() {
         sha(std::fs::read(rec_dir.join("fcamera.hevc")).unwrap()),
         hevc18_sha
     );
-    assert!(!rec_dir.join(".conversion.json").exists(), "journal cleaned after safe finish");
+    assert!(
+        !rec_dir.join(".conversion.json").exists(),
+        "journal cleaned after safe finish"
+    );
 
     // 3. Stored MP4 shadowing a new trimmed prepared MP4: publication aborts & preserves stored MP4!
     let stored_mp4_sha = sha(std::fs::read(rec_dir.join("fcamera.mp4")).unwrap());
@@ -2138,8 +2316,11 @@ async fn ac7_mixed_publication_crash_recovery_shadowing_and_downloads() {
         )
         .unwrap();
         std::fs::write(staging.join("fcamera.mp4"), b"new_trimmed_mp4_bytes").unwrap();
-        std::fs::write(staging.join(".generation"), serde_json::to_vec(&shadow_gen).unwrap())
-            .unwrap();
+        std::fs::write(
+            staging.join(".generation"),
+            serde_json::to_vec(&shadow_gen).unwrap(),
+        )
+        .unwrap();
         std::fs::write(
             rec_dir.join(".conversion.json"),
             serde_json::to_vec(&json!({
@@ -2158,7 +2339,10 @@ async fn ac7_mixed_publication_crash_recovery_shadowing_and_downloads() {
         // Reopen -> recover() runs publish(), detects shadowing, aborts without overwriting/deleting stored MP4, restores ready!
         let app3 = open(&root).await;
         let m3 = app3.store.meta(&rec_id).await.unwrap();
-        assert_eq!(m3["status"], "ready", "shadowing must preserve previous ready result: {m3}");
+        assert_eq!(
+            m3["status"], "ready",
+            "shadowing must preserve previous ready result: {m3}"
+        );
         assert_eq!(
             sha(std::fs::read(rec_dir.join("fcamera.mp4")).unwrap()),
             stored_mp4_sha,
@@ -2176,7 +2360,8 @@ async fn ac7_mixed_publication_crash_recovery_shadowing_and_downloads() {
         // Also test fake NAS prepared_nas with unreachable share + trimmed front + raw absent -> 409 BEFORE touching NAS!
         std::fs::remove_file(rec_dir.join("fcamera.hevc")).unwrap();
         let mut m_nas = app3.store.meta(&rec_id).await.unwrap();
-        m_nas["prepared_nas"] = json!({"share": "/nonexistent/fake-nas-share", "generation": "fakegen"});
+        m_nas["prepared_nas"] =
+            json!({"share": "/nonexistent/fake-nas-share", "generation": "fakegen"});
         m_nas["prepared_files"] = json!({"fcamera.mp4": 1234});
         m_nas["prepared_stale"] = json!(false);
         app3.store.save_meta(m_nas).await.unwrap();
@@ -2265,7 +2450,10 @@ async fn ac7_mixed_publication_crash_recovery_shadowing_and_downloads() {
         // Wait for crash marker
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
         while !marker.exists() {
-            assert!(tokio::time::Instant::now() < deadline, "did not reach {point}");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "did not reach {point}"
+            );
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         let _ = child.kill();
@@ -2361,12 +2549,7 @@ async fn ac8_upload_finish_probe_details_and_non_probe_parity() {
         64 * 1024,
     )
     .await;
-    let (code, body) = finish(
-        server.device,
-        &session,
-        &[&rlog, &valid_ts, &bad_hevc],
-    )
-    .await;
+    let (code, body) = finish(server.device, &session, &[&rlog, &valid_ts, &bad_hevc]).await;
     assert_eq!(code, 400, "{body}");
     assert_eq!(body.as_object().unwrap().len(), 5, "exactly 5 keys: {body}");
     assert_eq!(body["error"], "invalid_file");
@@ -2399,20 +2582,11 @@ async fn ac8_upload_finish_probe_details_and_non_probe_parity() {
         64 * 1024,
     )
     .await;
-    let (code, ok_body) = finish(
-        server.device,
-        &session_ok,
-        &[&rlog, &valid_ts, &valid_hevc],
-    )
-    .await;
+    let (code, ok_body) =
+        finish(server.device, &session_ok, &[&rlog, &valid_ts, &valid_hevc]).await;
     assert_eq!(code, 201, "{ok_body}");
     // Re-finish of already completed session -> 200!
-    let (code, again) = finish(
-        server.device,
-        &session_ok,
-        &[&rlog, &valid_ts, &valid_hevc],
-    )
-    .await;
+    let (code, again) = finish(server.device, &session_ok, &[&rlog, &valid_ts, &valid_hevc]).await;
     assert_eq!(code, 200, "{again}");
 
     // 2. Non-probe device errors keep exact prior contract (no index/file/kind)!
@@ -2595,9 +2769,15 @@ async fn repro_combined_truncated_segment_cli_and_framemd5() {
     let times22: Vec<f64> = (0..22).map(|i| i as f64 * 0.05).collect();
     let ref_ts_mp4 = temp.path().join("ref_ts22.mp4");
     let ref_hevc_mp4 = temp.path().join("ref_hevc22.mp4");
-    media::remux_using(&ts22_clean, "qcamera.ts", &ref_ts_mp4, &times22, Some(STEP_NS))
-        .await
-        .unwrap();
+    media::remux_using(
+        &ts22_clean,
+        "qcamera.ts",
+        &ref_ts_mp4,
+        &times22,
+        Some(STEP_NS),
+    )
+    .await
+    .unwrap();
     media::remux_using(
         &hevc22_clean,
         "fcamera.hevc",
@@ -2674,7 +2854,11 @@ async fn repro_combined_truncated_segment_cli_and_framemd5() {
         serde_json::from_slice(&std::fs::read(out_dir.join("summary.json")).unwrap()).unwrap();
     let data = logs::read_gzip(&out_dir.join("data.json.gz")).unwrap();
     let warns = summary["warnings"].as_array().unwrap();
-    assert_eq!(warns.len(), 3, "expected log + qcamera + front warnings: {warns:?}");
+    assert_eq!(
+        warns.len(),
+        3,
+        "expected log + qcamera + front warnings: {warns:?}"
+    );
     assert_eq!(data["warnings"], summary["warnings"]);
 
     assert_eq!(summary["videos"]["qcamera"]["frames"], 22);
@@ -2690,8 +2874,14 @@ async fn repro_combined_truncated_segment_cli_and_framemd5() {
     assert_eq!(framemd5(&out_dir.join("fcamera.mp4")), ref_hevc_md5);
 
     // Originals untouched.
-    assert_eq!(sha(std::fs::read(comb_dir.join("qcamera.ts")).unwrap()), ts_sha);
-    assert_eq!(sha(std::fs::read(comb_dir.join("fcamera.hevc")).unwrap()), hevc_sha);
+    assert_eq!(
+        sha(std::fs::read(comb_dir.join("qcamera.ts")).unwrap()),
+        ts_sha
+    );
+    assert_eq!(
+        sha(std::fs::read(comb_dir.join("fcamera.hevc")).unwrap()),
+        hevc_sha
+    );
 
     // Mid-stream drop negative control via real `convert-log`: AU 12 removed from fcamera.hevc -> front omitted with warning!
     let neg_dir = temp.path().join("mid_drop_cli");
@@ -2728,11 +2918,10 @@ async fn repro_combined_truncated_segment_cli_and_framemd5() {
         "mid-stream drop must NOT publish front video: {neg_summary}"
     );
     assert!(
-        neg_summary["warnings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|w| w.as_str().unwrap_or("").contains("fcamera.hevc 영상 준비 실패")),
+        neg_summary["warnings"].as_array().unwrap().iter().any(|w| w
+            .as_str()
+            .unwrap_or("")
+            .contains("fcamera.hevc 영상 준비 실패")),
         "{neg_summary}"
     );
 }
@@ -2833,8 +3022,14 @@ async fn regression_openpilot_encodeidx_len_and_mid_slice_truncation() {
         encode_idx_lens.push((au_end - payload_start) as u64);
     }
     // Verify keyframes 0 and 20 actually have PS > 0 (and PPS trailing 0x00 before IDR 00 00 00 01).
-    assert!(au_payload_starts[0] > au_starts[0], "AU 0 must have CODECCONFIG PS header");
-    assert!(au_payload_starts[20] > au_starts[20], "AU 20 must have CODECCONFIG PS header");
+    assert!(
+        au_payload_starts[0] > au_starts[0],
+        "AU 0 must have CODECCONFIG PS header"
+    );
+    assert!(
+        au_payload_starts[20] > au_starts[20],
+        "AU 20 must have CODECCONFIG PS header"
+    );
     assert_eq!(
         &openpilot_hevc[au_payload_starts[0] - 1..au_payload_starts[0] + 4],
         &[0x00, 0x00, 0x00, 0x00, 0x01],
@@ -2848,9 +3043,15 @@ async fn regression_openpilot_encodeidx_len_and_mid_slice_truncation() {
     let clean28_path = temp.path().join("clean28.hevc");
     std::fs::write(&clean28_path, &openpilot_hevc[..au_ends[27]]).unwrap();
     let base28_mp4 = temp.path().join("base28.mp4");
-    media::remux_using(&clean28_path, "fcamera.hevc", &base28_mp4, &times28, Some(STEP_NS))
-        .await
-        .unwrap();
+    media::remux_using(
+        &clean28_path,
+        "fcamera.hevc",
+        &base28_mp4,
+        &times28,
+        Some(STEP_NS),
+    )
+    .await
+    .unwrap();
     let md5_28 = framemd5(&base28_mp4);
     assert_eq!(md5_28.len(), 28);
 
@@ -2891,7 +3092,10 @@ async fn regression_openpilot_encodeidx_len_and_mid_slice_truncation() {
     )
     .unwrap();
     let trim_a = res_a.trim.as_ref().unwrap();
-    assert_eq!((trim_a.source_frames, trim_a.log_frames, trim_a.kept_frames), (28, 30, 28));
+    assert_eq!(
+        (trim_a.source_frames, trim_a.log_frames, trim_a.kept_frames),
+        (28, 30, 28)
+    );
     assert!(trim_a.is_trimmed());
     assert_eq!(ffprobe_frames(&out_a), 28);
     assert_eq!(framemd5(&out_a), md5_28);
@@ -2920,7 +3124,10 @@ async fn regression_openpilot_encodeidx_len_and_mid_slice_truncation() {
     )
     .unwrap();
     let trim_b = res_b.trim.as_ref().unwrap();
-    assert_eq!((trim_b.source_frames, trim_b.log_frames, trim_b.kept_frames), (30, 28, 28));
+    assert_eq!(
+        (trim_b.source_frames, trim_b.log_frames, trim_b.kept_frames),
+        (30, 28, 28)
+    );
     assert!(trim_b.is_trimmed());
     assert_eq!(ffprobe_frames(&out_b), 28);
     assert_eq!(framemd5(&out_b), md5_28);
@@ -2952,7 +3159,14 @@ async fn regression_openpilot_encodeidx_len_and_mid_slice_truncation() {
     )
     .unwrap();
     let trim_c1 = res_c1.trim.as_ref().unwrap();
-    assert_eq!((trim_c1.source_frames, trim_c1.log_frames, trim_c1.kept_frames), (29, 30, 29));
+    assert_eq!(
+        (
+            trim_c1.source_frames,
+            trim_c1.log_frames,
+            trim_c1.kept_frames
+        ),
+        (29, 30, 29)
+    );
     assert!(trim_c1.dropped_incomplete_tail);
     assert_eq!(trim_c1.tail_reason, Some(TailReason::TruncatedNal));
     assert_eq!(ffprobe_frames(&out_c1), 29);
@@ -2982,7 +3196,14 @@ async fn regression_openpilot_encodeidx_len_and_mid_slice_truncation() {
     )
     .unwrap();
     let trim_c2 = res_c2.trim.as_ref().unwrap();
-    assert_eq!((trim_c2.source_frames, trim_c2.log_frames, trim_c2.kept_frames), (20, 30, 20));
+    assert_eq!(
+        (
+            trim_c2.source_frames,
+            trim_c2.log_frames,
+            trim_c2.kept_frames
+        ),
+        (20, 30, 20)
+    );
     assert_eq!(trim_c2.tail_reason, Some(TailReason::TruncatedNal));
     assert_eq!(ffprobe_frames(&out_c2), 20);
 
@@ -3190,7 +3411,11 @@ async fn regression_penultimate_drop_with_smaller_final_au_rejected() {
         "test invariant: raw_len[29] < raw_len[28] and raw_len[27]"
     );
     let unique_payload: std::collections::HashSet<u64> = payload_lens.iter().copied().collect();
-    assert_eq!(unique_payload.len(), 30, "all 30 payload lengths must be unique");
+    assert_eq!(
+        unique_payload.len(),
+        30,
+        "all 30 payload lengths must be unique"
+    );
 
     let times30: Vec<f64> = (0..30).map(|i| i as f64 * 0.05).collect();
     let run_salvage = |input: &Path, out: &Path, lens: Vec<u64>| {
@@ -3382,7 +3607,10 @@ async fn regression_r01_empty_videos_and_nas_shadow_abort() {
             rec_dir.join("fcamera.hevc").is_file(),
             "R01 ({case_name}): committed resume MUST NOT unlink raw original when meta.videos is incomplete"
         );
-        assert_eq!(std::fs::read(rec_dir.join("fcamera.hevc")).unwrap(), raw_bytes);
+        assert_eq!(
+            std::fs::read(rec_dir.join("fcamera.hevc")).unwrap(),
+            raw_bytes
+        );
         assert!(!rec_dir.join(".conversion.json").exists());
         drop(app);
     }
@@ -3498,7 +3726,8 @@ async fn regression_r01_empty_videos_and_nas_shadow_abort() {
         .unwrap();
     wait_health(ui2).await;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-    let mut m: Value = serde_json::from_slice(&std::fs::read(rec_dir.join("meta.json")).unwrap()).unwrap();
+    let mut m: Value =
+        serde_json::from_slice(&std::fs::read(rec_dir.join("meta.json")).unwrap()).unwrap();
     while tokio::time::Instant::now() < deadline && m["status"] != "ready" {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         m = serde_json::from_slice(&std::fs::read(rec_dir.join("meta.json")).unwrap()).unwrap();
@@ -3506,7 +3735,10 @@ async fn regression_r01_empty_videos_and_nas_shadow_abort() {
     let _ = srv_rec.kill();
     let _ = srv_rec.wait();
 
-    assert_eq!(m["status"], "ready", "NAS shadow abort must restore ready: {m}");
+    assert_eq!(
+        m["status"], "ready",
+        "NAS shadow abort must restore ready: {m}"
+    );
     assert_eq!(
         m["conversion_id"], prev_gen,
         "shadow abort must restore previous prepared/.generation conversion_id: {m}"
@@ -3515,8 +3747,14 @@ async fn regression_r01_empty_videos_and_nas_shadow_abort() {
         m["decoder_version"], "hars-v27-previous",
         "shadow abort must preserve previous decoder_version without false overwrite: {m}"
     );
-    assert!(!staging.exists(), "NAS shadow abort must clean up staging directory");
-    assert!(!nas_target_dir.exists(), "NAS shadow abort must clean up NAS target directory");
+    assert!(
+        !staging.exists(),
+        "NAS shadow abort must clean up staging directory"
+    );
+    assert!(
+        !nas_target_dir.exists(),
+        "NAS shadow abort must clean up NAS target directory"
+    );
     assert!(
         !rec_dir.join(".conversion.json").exists(),
         "NAS shadow abort must clean up conversion journal"

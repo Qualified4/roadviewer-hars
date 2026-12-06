@@ -293,7 +293,9 @@ async fn camera(
         source_pts = pts0;
         times = pts.iter().map(|p| p - pts0).collect();
         let next_frame_ns = if kept < stamps.len() {
-            stamps[kept].checked_sub(stamps[kept - 1]).filter(|g| *g > 0)
+            stamps[kept]
+                .checked_sub(stamps[kept - 1])
+                .filter(|g| *g > 0)
         } else {
             next_eof
                 .and_then(|next| next.checked_sub(stamps[kept - 1]))
@@ -328,10 +330,7 @@ async fn camera(
             log_truncated,
         };
         let remuxed = media::remux_salvage(source, kind, out, &times, policy, None).await?;
-        let kept = remuxed
-            .trim
-            .as_ref()
-            .map_or(times.len(), |t| t.kept_frames);
+        let kept = remuxed.trim.as_ref().map_or(times.len(), |t| t.kept_frames);
         (remuxed.info, remuxed.terminal, remuxed.trim, kept)
     };
 
@@ -365,7 +364,11 @@ async fn camera(
             "droppedIncompleteTail": trim.dropped_incomplete_tail,
             "droppedTailBytes": trim.dropped_tail_bytes,
         });
-        let label = if kind == "qcamera.ts" { "qcamera" } else { kind };
+        let label = if kind == "qcamera.ts" {
+            "qcamera"
+        } else {
+            kind
+        };
         warning = Some(format!(
             "{label} 영상 끝단 정리 적용: 영상 {}프레임 / 로그 {}프레임 중 {}프레임만 유지 (원본 파일 보존)",
             trim.source_frames, trim.log_frames, trim.kept_frames
@@ -375,7 +378,10 @@ async fn camera(
     {
         result["trimmed"] = json!(true);
         result["reversible"] = json!(false);
-        if let Some(prev_trim) = previous_entry.and_then(|e| e.get("trim")).filter(|v| v.is_object()) {
+        if let Some(prev_trim) = previous_entry
+            .and_then(|e| e.get("trim"))
+            .filter(|v| v.is_object())
+        {
             result["trim"] = prev_trim.clone();
         }
     }

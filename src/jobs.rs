@@ -1231,11 +1231,8 @@ impl Jobs {
                 let trimmed = crate::listing::is_camera_trimmed(&stage_summary["videos"], camera);
                 let carried = is_listed(&journal["carried"], mp4);
                 let produced_new = journal["produced"].get(*mp4).is_some();
-                (trimmed
-                    && !carried
-                    && produced_new
-                    && crate::listing::stored(&folder, &meta, mp4))
-                .then_some((*camera, *mp4))
+                (trimmed && !carried && produced_new && crate::listing::stored(&folder, &meta, mp4))
+                    .then_some((*camera, *mp4))
             });
             if let Some((camera, mp4)) = shadowed {
                 // For NAS targets `prepared == staging`, so `installed` is already true before
@@ -1256,7 +1253,8 @@ impl Jobs {
                             read_json::<Value>(&prev_dir.join("summary.json")).await
                     {
                         apply_summary(&mut meta, &prev_summary);
-                        if let Ok(prev_gen) = read_json::<String>(&prev_dir.join(".generation")).await
+                        if let Ok(prev_gen) =
+                            read_json::<String>(&prev_dir.join(".generation")).await
                         {
                             meta["conversion_id"] = json!(prev_gen);
                         } else if let Some(prev_nas) = &nas_previous {

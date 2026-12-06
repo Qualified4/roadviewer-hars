@@ -251,8 +251,7 @@ async fn run() -> anyhow::Result<()> {
         );
         let result = tokio::task::spawn_blocking(move || logs::decode(&path)).await??;
         // No raw payload, GPS, device IDs, or arbitrary event fields are printed.
-        let mut out =
-            serde_json::json!({"counts":result.counts,"decompressed_bytes":result.bytes});
+        let mut out = serde_json::json!({"counts":result.counts,"decompressed_bytes":result.bytes});
         if let Some(truncated) = &result.truncated {
             out["truncated"] = serde_json::json!(truncated);
         }

@@ -249,7 +249,12 @@ pub struct TrimStats {
     pub tail_reason: Option<TailReason>,
 }
 impl TrimStats {
-    pub fn from_counts(source_frames: usize, log_frames: usize, kept_frames: usize, tail: &TailDrop) -> Self {
+    pub fn from_counts(
+        source_frames: usize,
+        log_frames: usize,
+        kept_frames: usize,
+        tail: &TailDrop,
+    ) -> Self {
         Self {
             source_frames,
             log_frames,

@@ -1,6 +1,9 @@
 use super::{
     SalvagePolicy, Stage, TailDrop, TailReason, TrimStats, Unsupported,
-    annexb::{Bits, NAL_LIMIT, SETS_BYTES, SETS_LIMIT, Scanner, Sets, Unit, find_start, framed, is_parameter_set, kind, trim},
+    annexb::{
+        Bits, NAL_LIMIT, SETS_BYTES, SETS_LIMIT, Scanner, Sets, Unit, find_start, framed,
+        is_parameter_set, kind, trim,
+    },
     mp4::{Payload, Plan, SAMPLE_LIMIT},
 };
 use crate::media::{NalHasher, Signature};
@@ -378,8 +381,8 @@ impl SpanScanner {
         if let Some(begin) = self.begin {
             let raw = &self.buffer[begin..];
             let abs_end = self.file_pos + self.buffer.len() as u64;
-            let span = usize::try_from(abs_end.saturating_sub(self.nal_owned_start))
-                .unwrap_or(usize::MAX);
+            let span =
+                usize::try_from(abs_end.saturating_sub(self.nal_owned_start)).unwrap_or(usize::MAX);
             each(SpanUnit {
                 raw,
                 last: true,
@@ -495,24 +498,21 @@ pub fn remux_salvage(
         let mut inter_au_ambiguous = false;
 
         let commit_pending = |pending: &mut PendingAu,
-                                  sets: &mut Sets,
-                                  hash: &mut NalHasher,
-                                  payload: &mut Payload,
-                                  sizes: &mut Vec<(u64, bool)>,
-                                  au_raw_bytes: &mut Vec<u64>,
-                                  au_payload_bytes: &mut Vec<u64>,
-                                  cached_entry: &mut Option<SampleEntry>,
-                                  eof_trailing_zero_in_prefix: &mut bool|
+                              sets: &mut Sets,
+                              hash: &mut NalHasher,
+                              payload: &mut Payload,
+                              sizes: &mut Vec<(u64, bool)>,
+                              au_raw_bytes: &mut Vec<u64>,
+                              au_payload_bytes: &mut Vec<u64>,
+                              cached_entry: &mut Option<SampleEntry>,
+                              eof_trailing_zero_in_prefix: &mut bool|
          -> anyhow::Result<()> {
             ensure!(
                 pending.vcl > 0 && pending.first_starts && pending.starts == 1,
                 "MP4 sample is not one picture"
             );
             let idx = au_raw_bytes.len();
-            ensure!(
-                idx < max_aus,
-                "invalid HEVC packet count or corrupt packet"
-            );
+            ensure!(idx < max_aus, "invalid HEVC packet count or corrupt packet");
             if idx == 0 {
                 ensure!(pending.key, "first HEVC picture is not a keyframe");
             }
@@ -552,9 +552,7 @@ pub fn remux_salvage(
             let body = trim(u.raw);
             if body.len() < 2 {
                 if u.last {
-                    let dropped = pending
-                        .raw_span
-                        .saturating_add(u.span as u64);
+                    let dropped = pending.raw_span.saturating_add(u.span as u64);
                     pending.clear();
                     eof_tail_dropped = true;
                     tail = TailDrop {
@@ -572,9 +570,7 @@ pub fn remux_salvage(
             );
             if nal_kind < 32 && body.len() <= 2 {
                 if u.last {
-                    let dropped = pending
-                        .raw_span
-                        .saturating_add(u.span as u64);
+                    let dropped = pending.raw_span.saturating_add(u.span as u64);
                     pending.clear();
                     eof_tail_dropped = true;
                     tail = TailDrop {
@@ -862,13 +858,15 @@ pub fn remux_salvage(
         } else {
             policy.next_frame_ns.filter(|&g| g > 0)
         };
-        let terminal =
-            crate::terminal_duration::decide(&stamps_i64, TIMESCALE, effective_next_ns)?;
+        let terminal = crate::terminal_duration::decide(&stamps_i64, TIMESCALE, effective_next_ns)?;
         let terminal_u32 = u32::try_from(terminal.ticks)
             .ok()
             .filter(|t| *t > 0)
             .ok_or(Unsupported("last sample duration"))?;
-        ensure!(sizes.len() == kept, "HEVC frame count differs from logged clock");
+        ensure!(
+            sizes.len() == kept,
+            "HEVC frame count differs from logged clock"
+        );
         let samples = sizes
             .iter()
             .enumerate()
