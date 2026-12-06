@@ -14,13 +14,72 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
    if(p.endsWith('/video'))return route.fulfill({body:fs.readFileSync(process.env.RV_TEST_VIDEO||'/tmp/roadviewer-test.mp4'),contentType:'video/mp4'});
    // The replay loads vehicle data in the background for the event track; none here.
    if(p.endsWith('/telemetry'))return route.fulfill({status:404,json:{error:'차량 정보 없음'}});
-   if(p.endsWith('/data'))return route.fulfill({json:{route:'lane',key:'lane',duration:2,warnings:['지원하지 않는 새 로그 이벤트 3개를 건너뛰었습니다.','다른 경고'],video:{start:0,duration:2},
+   if(p.endsWith('/data'))return route.fulfill({json:{route:'lane',key:'lane',duration:2,warnings:[
+    '지원하지 않는 새 로그 이벤트 3개를 건너뛰었습니다.',
+    '로그 파일 끝이 압축 완료 전에 끊겨 완전한 메시지 1200건까지만 복구했습니다.',
+    '로그 파일 끝의 미완성 메시지를 제외하고 완전한 메시지 1200건까지만 복구했습니다.',
+    'qcamera 영상 끝단 정리 적용: 영상 1199프레임 / 로그 1198프레임 중 1198프레임만 유지 (원본 파일 보존)',
+    'fcamera.hevc 영상 끝단 정리 적용: 영상 1200프레임 / 로그 1198프레임 중 1198프레임만 유지 (원본 파일 보존)',
+    'ecamera.hevc 영상 끝단 정리 적용: 영상 1200프레임 / 로그 1198프레임 중 1198프레임만 유지 (원본 파일 보존)',
+    '다른 경고',
+   ],video:{start:0,duration:2},
     frames:[{t:0,id:0,valid:true,lanes:[],edges:[],lp:[],es:[],leads:[],liveTracksValid:false,overlay:{lanes:[],edges:[],path:[],markers:[]}}]}});
    const name=p.startsWith('/view/')?'index.html':p.replace('/assets/','');
    return route.fulfill({body:fs.readFileSync('roadviewer/app/web/'+name),contentType:name.endsWith('.html')?'text/html':name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':name.endsWith('.woff2')?'font/woff2':name.endsWith('.png')?'image/png':'image/svg+xml'});
   });
   await page.goto('https://rv.test/view/one/');await page.waitForFunction(()=>!document.getElementById('play').disabled);
-  assert.deepEqual(await page.evaluate(()=>data.warnings),['다른 경고'],'old skipped-event warnings are not shown');
+  assert.deepEqual(await page.evaluate(()=>data.warnings),['다른 경고'],'old skipped-event and truncated-segment salvage warnings are not shown');
+  assert.deepEqual(await page.evaluate(()=>{const el=document.getElementById('warnings');return {hidden:el.hidden,text:el.textContent,display:getComputedStyle(el).display}}),{hidden:false,text:'다른 경고',display:'block'},'non-salvage warning still renders on the player');
+  // Salvage/EOF recovery warnings alone hide the yellow banner completely; mixed with real playback failures, only failures show.
+  {
+   const checkBanner=async(id,warnings)=>{
+    const p2=await browser.newPage({viewport:{width:1280,height:900},reducedMotion:'reduce'});
+    try{
+     p2.on('pageerror',e=>errors.push(e.message));
+     await p2.route('**/*',route=>{
+      const {hostname,pathname:p}=new URL(route.request().url());
+      if(hostname!=='rv.test')return route.abort();
+      if(p.endsWith('/bookmarks'))return route.fulfill({json:{bookmarks:[]}});
+      if(p==='/api/logs')return route.fulfill({json:{logs:[]}});
+      if(p.endsWith('/video'))return route.fulfill({body:fs.readFileSync(process.env.RV_TEST_VIDEO||'/tmp/roadviewer-test.mp4'),contentType:'video/mp4'});
+      if(p.endsWith('/telemetry'))return route.fulfill({status:404,json:{error:'차량 정보 없음'}});
+      if(p.endsWith('/data'))return route.fulfill({json:{route:id,key:id,duration:2,warnings,video:{start:0,duration:2},
+       frames:[{t:0,id:0,valid:true,lanes:[],edges:[],lp:[],es:[],leads:[],liveTracksValid:false,overlay:{lanes:[],edges:[],path:[],markers:[]}}]}});
+      const name=p.startsWith('/view/')?'index.html':p.replace('/assets/','');
+      return route.fulfill({body:fs.readFileSync('roadviewer/app/web/'+name),contentType:name.endsWith('.html')?'text/html':name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':name.endsWith('.woff2')?'font/woff2':name.endsWith('.png')?'image/png':'image/svg+xml'});
+     });
+     await p2.goto(`https://rv.test/view/${id}/`);await p2.waitForFunction(()=>!document.getElementById('play').disabled);
+     return await p2.evaluate(()=>{const el=document.getElementById('warnings');return {warnings:data.warnings,hidden:el.hidden,text:el.textContent,display:getComputedStyle(el).display}});
+    }finally{await p2.close()}
+   };
+   const salvageOnly=await checkBanner('salvage-only',[
+    '로그 파일 끝이 압축 완료 전에 끊겨 완전한 메시지 1200건까지만 복구했습니다.',
+    'qcamera 영상 끝단 정리 적용: 영상 1199프레임 / 로그 1198프레임 중 1198프레임만 유지 (원본 파일 보존)',
+    'fcamera.hevc 영상 끝단 정리 적용: 영상 1200프레임 / 로그 1198프레임 중 1198프레임만 유지 (원본 파일 보존)',
+   ]);
+   assert.deepEqual(salvageOnly,{warnings:[],hidden:true,text:'',display:'none'},'salvage-only warnings hide the yellow banner completely');
+   const mixed=await checkBanner('salvage-mixed',[
+    '로그 파일 끝의 미완성 메시지를 제외하고 완전한 메시지 850건까지만 복구했습니다.',
+    'ecamera.hevc 영상 끝단 정리 적용: 영상 900프레임 / 로그 850프레임 중 850프레임만 유지 (원본 파일 보존)',
+    'fcamera.hevc 영상 준비 실패: invalid stream',
+    '재생 가능한 영상이 없어 도로 형태만 표시합니다.',
+   ]);
+   assert.deepEqual(mixed.warnings,['fcamera.hevc 영상 준비 실패: invalid stream','재생 가능한 영상이 없어 도로 형태만 표시합니다.'],'real playback failures remain when mixed with salvage notices');
+   assert.equal(mixed.hidden,false,'mixed banner stays visible');
+   assert.equal(mixed.text,'fcamera.hevc 영상 준비 실패: invalid stream\n재생 가능한 영상이 없어 도로 형태만 표시합니다.','mixed banner displays only real playback failures');
+   assert.notEqual(mixed.display,'none','mixed banner is rendered');
+   assert.deepEqual(await page.evaluate(()=>filterPlayerWarnings([
+    '',
+    '   ',
+    null,
+    'qcamera 영상 준비 실패: resource (disk_full): 공간 부족 (이전 변환 결과 유지)',
+    'front 영상이 끝단 정리되었으나 기존 저장된 fcamera.mp4가 있어 이전 변환 결과를 유지합니다.',
+    'qcamera 영상 끝단 정리 적용: 영상 10프레임 / 로그 9프레임 중 9프레임만 유지 (원본 파일 보존)',
+   ])),[
+    'qcamera 영상 준비 실패: resource (disk_full): 공간 부족 (이전 변환 결과 유지)',
+    'front 영상이 끝단 정리되었으나 기존 저장된 fcamera.mp4가 있어 이전 변환 결과를 유지합니다.',
+   ],'blank entries are dropped while kept-previous and failure warnings are preserved');
+  }
   const fixture=require('./fixtures/overlay-geometry.json')[0].frame;
   const geometry=await page.evaluate(frame=>{
    const at=(road,odometer)=>buildReplayOverlay({...frame,ccncRoad:road,odometer},frame.overlay.geometry).laneDashBands;
