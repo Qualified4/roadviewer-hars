@@ -1,3 +1,7 @@
+## 2.6.5
+
+- Hide informational salvage notices on player: excludes truncated-segment trailing video trim notices and log EOF recovery notices from the yellow warning banner on the replay player while preserving actual video failure or missing-video warnings.
+
 ## 2.6.4
 
 - Truncated last-segment salvage remux: trims incomplete trailing packets/PES in `qcamera.ts` and truncated trailing access units in `fcamera.hevc`/`ecamera.hevc`, aligning against real-device `EncodeIdx.len` and synchronizing video/log frames to `min(K, M)`. Preserves the strict lossless `pure_reverse` contract separately, retains raw originals for trimmed cameras, and returns `409 original_unavailable` if an unavailable trimmed raw original is requested.
