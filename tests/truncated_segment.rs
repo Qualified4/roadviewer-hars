@@ -3080,6 +3080,237 @@ async fn regression_openpilot_encodeidx_len_and_mid_slice_truncation() {
 }
 
 #[tokio::test]
+async fn regression_penultimate_drop_with_smaller_final_au_rejected() {
+    let temp = tempfile::tempdir().unwrap();
+    let raw_src = temp.path().join("src30_penult.hevc");
+    let src_bytes = ffmpeg_encode(
+        30,
+        &[
+            "-pix_fmt",
+            "yuv420p",
+            "-c:v",
+            "libx265",
+            "-x265-params",
+            "pools=1:frame-threads=1:bframes=0:keyint=20:min-keyint=20:scenecut=0:repeat-headers=1:slices=2:log-level=error",
+            "-f",
+            "hevc",
+        ],
+        &raw_src,
+    );
+    let src_aus = split_hevc_aus(&src_bytes);
+    assert_eq!(src_aus.len(), 30);
+
+    // Build 30 AUs with unique lengths where AU 27 & AU 28 are strictly larger than AU 29
+    // (len[M-1] < len[M-2], len[M-1] < len[M-3]) so an intact AU 29 after dropping AU 28
+    // would previously look smaller than expected_lens[28].
+    let mut hevc = Vec::new();
+    let mut au_starts = Vec::with_capacity(30);
+    let mut au_ends = Vec::with_capacity(30);
+    let mut au_payload_starts = Vec::with_capacity(30);
+    let mut payload_lens = Vec::with_capacity(30);
+    let mut raw_lens = Vec::with_capacity(30);
+
+    let mut seen_payload_lens = std::collections::HashSet::new();
+    let mut seen_raw_lens = std::collections::HashSet::new();
+
+    for (idx, &(s, e, _)) in src_aus.iter().enumerate() {
+        let au_nals = split_annexb_with_offsets(&src_bytes[s..e]);
+        let au_start = hevc.len();
+        au_starts.push(au_start);
+
+        let mut ps_nals = Vec::new();
+        let mut non_ps_nals = Vec::new();
+        for (ns, ne, body) in au_nals {
+            let mut trimmed = body.as_slice();
+            while trimmed.last() == Some(&0) {
+                trimmed = &trimmed[..trimmed.len() - 1];
+            }
+            let k = (trimmed[0] >> 1) & 63;
+            let raw_nal = &src_bytes[s + ns..s + ne];
+            if matches!(k, 32..=34) {
+                ps_nals.push((k, raw_nal));
+            } else {
+                non_ps_nals.push((k, raw_nal));
+            }
+        }
+        for (k, raw_nal) in &ps_nals {
+            hevc.extend_from_slice(raw_nal);
+            if *k == 34 && hevc.last() != Some(&0) {
+                hevc.push(0x00);
+            }
+        }
+        let payload_start = hevc.len();
+        au_payload_starts.push(payload_start);
+        for (_, raw_nal) in &non_ps_nals {
+            if raw_nal.starts_with(&[0, 0, 0, 1]) {
+                hevc.extend_from_slice(raw_nal);
+            } else {
+                hevc.push(0x00);
+                hevc.extend_from_slice(raw_nal);
+            }
+        }
+        // Pad AU 27 and AU 28 generously and AU 29 minimally so len[29] < len[28] and len[29] < len[27],
+        // bumping filler length if needed to guarantee strictly unique payload and raw lengths.
+        let mut filler_len = match idx {
+            27 => 1200,
+            28 => 1800,
+            29 => 4,
+            _ => 20 + idx * 7,
+        };
+        let base_payload_len = (hevc.len() - payload_start) as u64 + 7;
+        let base_raw_len = (hevc.len() - au_start) as u64 + 7;
+        while seen_payload_lens.contains(&(base_payload_len + filler_len as u64))
+            || seen_raw_lens.contains(&(base_raw_len + filler_len as u64))
+        {
+            filler_len += 1;
+        }
+        hevc.extend_from_slice(&[0, 0, 0, 1, 0x4c, 0x01]);
+        hevc.resize(hevc.len() + filler_len, 0xff);
+        hevc.push(0x80);
+
+        let au_end = hevc.len();
+        au_ends.push(au_end);
+        let p_len = (au_end - payload_start) as u64;
+        let r_len = (au_end - au_start) as u64;
+        seen_payload_lens.insert(p_len);
+        seen_raw_lens.insert(r_len);
+        payload_lens.push(p_len);
+        raw_lens.push(r_len);
+    }
+
+    assert!(
+        payload_lens[29] < payload_lens[28] && payload_lens[29] < payload_lens[27],
+        "test invariant: len[29] ({}) must be strictly smaller than len[28] ({}) and len[27] ({})",
+        payload_lens[29],
+        payload_lens[28],
+        payload_lens[27],
+    );
+    assert!(
+        raw_lens[29] < raw_lens[28] && raw_lens[29] < raw_lens[27],
+        "test invariant: raw_len[29] < raw_len[28] and raw_len[27]"
+    );
+    let unique_payload: std::collections::HashSet<u64> = payload_lens.iter().copied().collect();
+    assert_eq!(unique_payload.len(), 30, "all 30 payload lengths must be unique");
+
+    let times30: Vec<f64> = (0..30).map(|i| i as f64 * 0.05).collect();
+    let run_salvage = |input: &Path, out: &Path, lens: Vec<u64>| {
+        pure_remux::remux_salvage(
+            input,
+            out,
+            &Job {
+                kind: "fcamera.hevc".into(),
+                times: times30.clone(),
+                terminal: 50_000,
+                offset: 0,
+            },
+            &SalvagePolicy {
+                log_frames: 30,
+                gap_ns: vec![STEP_NS; 29],
+                next_frame_ns: None,
+                log_lens: Some(lens),
+                has_next_camera_frame: false,
+                log_truncated: false,
+            },
+        )
+    };
+
+    // 1. Drop ONLY penultimate AU 28 (M-2) while keeping intact smaller AU 29 (M-1) -> MUST REJECT!
+    let mut drop_au28 = Vec::new();
+    drop_au28.extend_from_slice(&hevc[..au_starts[28]]);
+    drop_au28.extend_from_slice(&hevc[au_starts[29]..]);
+    let drop_au28_path = temp.path().join("drop_au28.hevc");
+    std::fs::write(&drop_au28_path, &drop_au28).unwrap();
+
+    // 1a. Payload-span (openpilot EncodeIdx.len) mode -> REJECTED!
+    let err_payload = run_salvage(
+        &drop_au28_path,
+        &temp.path().join("drop_au28_payload.mp4"),
+        payload_lens.clone(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        media::failure(&err_payload).class,
+        FailureClass::Invalid,
+        "penultimate AU28 drop with intact smaller AU29 must be rejected in payload mode: {err_payload:#}"
+    );
+
+    // 1b. Raw-span mode -> REJECTED!
+    let err_raw = run_salvage(
+        &drop_au28_path,
+        &temp.path().join("drop_au28_raw.mp4"),
+        raw_lens.clone(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        media::failure(&err_raw).class,
+        FailureClass::Invalid,
+        "penultimate AU28 drop with intact smaller AU29 must be rejected in raw mode: {err_raw:#}"
+    );
+
+    // 2. Drop AU 27 and AU 28 while keeping intact smaller AU 29 -> MUST REJECT!
+    let mut drop_au27_28 = Vec::new();
+    drop_au27_28.extend_from_slice(&hevc[..au_starts[27]]);
+    drop_au27_28.extend_from_slice(&hevc[au_starts[29]..]);
+    let drop_au27_28_path = temp.path().join("drop_au27_28.hevc");
+    std::fs::write(&drop_au27_28_path, &drop_au27_28).unwrap();
+    let err_multi = run_salvage(
+        &drop_au27_28_path,
+        &temp.path().join("drop_au27_28.mp4"),
+        payload_lens.clone(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        media::failure(&err_multi).class,
+        FailureClass::Invalid,
+        "multi-frame gap before intact smaller AU29 must be rejected: {err_multi:#}"
+    );
+
+    // 3. Positive control: keep AU 28 intact and genuinely truncate AU 29 mid-slice -> 29-frame salvage SUCCEEDS!
+    let trunc_au29_path = temp.path().join("trunc_au29.hevc");
+    std::fs::write(&trunc_au29_path, &hevc[..au_payload_starts[29] + 24]).unwrap();
+    let out_trunc = temp.path().join("trunc_au29.mp4");
+    let res_trunc = run_salvage(&trunc_au29_path, &out_trunc, payload_lens.clone()).unwrap();
+    let trim = res_trunc.trim.as_ref().unwrap();
+    assert_eq!(
+        (trim.source_frames, trim.log_frames, trim.kept_frames),
+        (29, 30, 29)
+    );
+    assert!(trim.dropped_incomplete_tail);
+    assert_eq!(trim.tail_reason, Some(TailReason::TruncatedNal));
+    assert_eq!(ffprobe_frames(&out_trunc), 29);
+
+    let clean29_path = temp.path().join("clean29_penult.hevc");
+    std::fs::write(&clean29_path, &hevc[..au_ends[28]]).unwrap();
+    let base29_mp4 = temp.path().join("base29_penult.mp4");
+    media::remux_using(
+        &clean29_path,
+        "fcamera.hevc",
+        &base29_mp4,
+        &times30[..29],
+        Some(STEP_NS),
+    )
+    .await
+    .unwrap();
+    assert_eq!(framemd5(&out_trunc), framemd5(&base29_mp4));
+
+    // 4. Reverse-greedy invariant: if log_lens[29] == log_lens[28], truncating AU 29 must REJECT
+    // rather than either dropping with a non-unique prefix or committing the truncated AU.
+    let mut dup_tail_lens = payload_lens.clone();
+    dup_tail_lens[29] = dup_tail_lens[28];
+    let err_dup = run_salvage(
+        &trunc_au29_path,
+        &temp.path().join("trunc_au29_dup.mp4"),
+        dup_tail_lens,
+    )
+    .unwrap_err();
+    assert_eq!(
+        media::failure(&err_dup).class,
+        FailureClass::Invalid,
+        "non-unique prefix on truncated final AU must be rejected: {err_dup:#}"
+    );
+}
+
+#[tokio::test]
 async fn regression_r01_empty_videos_and_nas_shadow_abort() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("data");

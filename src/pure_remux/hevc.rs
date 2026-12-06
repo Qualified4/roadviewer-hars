@@ -711,19 +711,48 @@ pub fn remux_salvage(
         if !eof_tail_dropped {
             if pending.vcl > 0 {
                 let idx = au_raw_bytes.len();
-                let truncated_last_body = valid_log_lens.is_some_and(|log_lens| {
-                    if idx >= log_frames {
-                        return false;
-                    }
+                let truncated_last_body = if let Some(log_lens) = valid_log_lens
+                    && idx < log_frames
+                {
+                    let later = &log_lens[idx + 1..];
                     if idx == 0 {
-                        pending.payload_span < log_lens[0] && pending.raw_span != log_lens[0]
+                        if pending.payload_span < log_lens[0] && pending.raw_span != log_lens[0] {
+                            ensure!(
+                                !later.contains(&pending.payload_span)
+                                    && !later.contains(&pending.raw_span),
+                                "HEVC tail frame matches a later logged frame length"
+                            );
+                            true
+                        } else {
+                            false
+                        }
                     } else {
-                        (au_payload_bytes.as_slice() == &log_lens[..idx]
-                            && pending.payload_span < log_lens[idx])
-                            || (au_raw_bytes.as_slice() == &log_lens[..idx]
-                                && pending.raw_span < log_lens[idx])
+                        let candidate = if au_payload_bytes.as_slice() == &log_lens[..idx] {
+                            Some((au_payload_bytes.as_slice(), pending.payload_span))
+                        } else if au_raw_bytes.as_slice() == &log_lens[..idx] {
+                            Some((au_raw_bytes.as_slice(), pending.raw_span))
+                        } else {
+                            None
+                        };
+                        if let Some((prefix, last_span)) = candidate
+                            && last_span < log_lens[idx]
+                        {
+                            ensure!(
+                                !later.contains(&last_span),
+                                "HEVC tail frame matches a later logged frame length"
+                            );
+                            ensure!(
+                                unique_prefix_match(prefix, log_lens),
+                                "HEVC frame byte lengths do not uniquely match prefix"
+                            );
+                            true
+                        } else {
+                            false
+                        }
                     }
-                });
+                } else {
+                    false
+                };
                 if truncated_last_body {
                     ensure!(
                         pending.first_starts && pending.starts == 1,
