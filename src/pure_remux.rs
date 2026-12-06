@@ -198,12 +198,118 @@ pub struct Job {
     pub offset: i64,
 }
 
+/// Maximum allowed frame-count difference between video and log in salvage mode.
+pub const MAX_FRAME_DIFF: usize = 300;
+pub const PACKET_LIMIT: usize = ts::PACKET_LIMIT;
+
+/// Checks salvage count bounds (N > 0, |K - M| <= 300, and N == 1 implies |K - M| <= 5).
+pub fn check_salvage_counts(source_frames: usize, log_frames: usize) -> anyhow::Result<usize> {
+    let kept = source_frames.min(log_frames);
+    let diff = source_frames.abs_diff(log_frames);
+    ensure!(
+        kept > 0 && diff <= MAX_FRAME_DIFF && !(kept == 1 && diff > 5),
+        "video frame count or timestamps disagree with log"
+    );
+    Ok(kept)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TailReason {
+    PartialTsPacket,
+    TruncatedPes,
+    IncompleteAccessUnit,
+    TruncatedNal,
+    TrailingNonVcl,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TailDrop {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<TailReason>,
+    #[serde(default)]
+    pub partial_bytes: usize,
+}
+impl TailDrop {
+    pub fn is_dropped(&self) -> bool {
+        self.reason.is_some()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TrimStats {
+    pub source_frames: usize,
+    pub log_frames: usize,
+    pub kept_frames: usize,
+    pub dropped_video_frames: usize,
+    pub dropped_log_frames: usize,
+    pub dropped_incomplete_tail: bool,
+    pub dropped_tail_bytes: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_reason: Option<TailReason>,
+}
+impl TrimStats {
+    pub fn from_counts(source_frames: usize, log_frames: usize, kept_frames: usize, tail: &TailDrop) -> Self {
+        Self {
+            source_frames,
+            log_frames,
+            kept_frames,
+            dropped_video_frames: source_frames.saturating_sub(kept_frames),
+            dropped_log_frames: log_frames.saturating_sub(kept_frames),
+            dropped_incomplete_tail: tail.is_dropped(),
+            dropped_tail_bytes: tail.partial_bytes,
+            tail_reason: tail.reason,
+        }
+    }
+    pub fn is_trimmed(&self) -> bool {
+        self.source_frames != self.log_frames || self.dropped_incomplete_tail
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SalvagePolicy {
+    pub log_frames: usize,
+    /// Raw u64 ns intervals between consecutive log frames (`stamps[i + 1] - stamps[i]`), for HEVC.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gap_ns: Vec<u64>,
+    /// Logged next-frame gap in raw u64 ns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_frame_ns: Option<u64>,
+    /// EncodeIdx.len sequence for HEVC prefix verification when K != M.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_lens: Option<Vec<u64>>,
+    #[serde(default)]
+    pub has_next_camera_frame: bool,
+    #[serde(default)]
+    pub log_truncated: bool,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SalvageJob {
+    #[serde(flatten)]
+    pub job: Job,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub salvage: Option<SalvagePolicy>,
+}
+
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Outcome {
     /// Input signature from the independent `media::NalHasher` splitter.
     pub input: Signature,
     pub output: Inspection,
     pub layout: readback::Layout,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct SalvageOutcome {
+    #[serde(flatten)]
+    pub outcome: Outcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim: Option<TrimStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<TailDrop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<crate::terminal_duration::Terminal>,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -214,6 +320,21 @@ pub enum Reply {
 }
 impl From<anyhow::Result<Outcome>> for Reply {
     fn from(result: anyhow::Result<Outcome>) -> Self {
+        match result {
+            Ok(outcome) => Self::Done(Box::new(outcome)),
+            Err(error) => Self::Failed(Failure::classify(&error)),
+        }
+    }
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum SalvageReply {
+    Done(Box<SalvageOutcome>),
+    Failed(Failure),
+}
+impl From<anyhow::Result<SalvageOutcome>> for SalvageReply {
+    fn from(result: anyhow::Result<SalvageOutcome>) -> Self {
         match result {
             Ok(outcome) => Self::Done(Box::new(outcome)),
             Err(error) => Self::Failed(Failure::classify(&error)),
@@ -264,6 +385,104 @@ pub fn remux(source: &Path, output: &Path, job: &Job) -> anyhow::Result<Outcome>
         let _ = std::fs::remove_file(output);
     }
     result
+}
+
+/// Conversion-only salvage remux for raw TS/HEVC originals. Strict `remux` remains untouched.
+pub fn remux_salvage(
+    source: &Path,
+    output: &Path,
+    job: &Job,
+    policy: &SalvagePolicy,
+) -> anyhow::Result<SalvageOutcome> {
+    ensure!(source != output, "source and output must differ");
+    ensure!(!output.exists(), "remux output must be new");
+    ensure!(
+        !job.times.is_empty()
+            && job.times.iter().all(|v| v.is_finite())
+            && job.times.windows(2).all(|v| v[1] > v[0]),
+        "invalid camera clock"
+    );
+    ensure!(
+        (1..=ts::PACKET_LIMIT).contains(&policy.log_frames),
+        "invalid camera clock"
+    );
+    let hevc = match job.kind.as_str() {
+        "fcamera.hevc" | "ecamera.hevc" => true,
+        "qcamera.ts" => false,
+        _ => anyhow::bail!("unsupported camera original format"),
+    };
+    let result = (|| {
+        let (input, trim, tail, terminal, verify_job) = if hevc {
+            let (input, trim, tail, terminal) =
+                hevc::remux_salvage(source, output, &job.times, policy)?;
+            let verify_job = Job {
+                kind: job.kind.clone(),
+                times: job.times[..trim.kept_frames].to_vec(),
+                terminal: terminal.ticks,
+                offset: 0,
+            };
+            (input, trim, tail, terminal, verify_job)
+        } else {
+            let expected_terminal = u32::try_from(job.terminal)
+                .ok()
+                .filter(|t| *t > 0)
+                .ok_or(Unsupported("last sample duration"))?;
+            let (input, trim, tail, terminal) = ts::remux_salvage(
+                source,
+                output,
+                job.times.len(),
+                job.offset,
+                expected_terminal,
+                policy,
+            )?;
+            let verify_job = Job {
+                kind: job.kind.clone(),
+                times: job.times.clone(),
+                terminal: terminal.ticks,
+                offset: job.offset,
+            };
+            (input, trim, tail, terminal, verify_job)
+        };
+        if crate::fault::injected("pure_remux_error") {
+            return Err(anyhow::anyhow!("injected engine error").context(Stage::Write));
+        }
+        if crate::fault::injected("pure_remux_panic") {
+            panic!("injected engine panic");
+        }
+        if crate::fault::injected("pure_remux_corrupt") {
+            crate::fault::flip_last_byte(output)?;
+        }
+        let _profile = crate::profile::Scope::new("pure_readback");
+        let outcome =
+            verify(output, hevc, &verify_job, input).map_err(|e| e.context(Stage::Verify))?;
+        Ok(SalvageOutcome {
+            outcome,
+            trim: Some(trim),
+            tail: Some(tail),
+            terminal: Some(terminal),
+        })
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(output);
+    }
+    result
+}
+
+/// Wire entrypoint for `__pure-remux`: runs strict `remux` when `salvage` is absent.
+pub fn remux_wire(
+    source: &Path,
+    output: &Path,
+    wire: &SalvageJob,
+) -> anyhow::Result<SalvageOutcome> {
+    match &wire.salvage {
+        None => Ok(SalvageOutcome {
+            outcome: remux(source, output, &wire.job)?,
+            trim: None,
+            tail: None,
+            terminal: None,
+        }),
+        Some(policy) => remux_salvage(source, output, &wire.job, policy),
+    }
 }
 
 fn verify(output: &Path, hevc: bool, job: &Job, input: Signature) -> anyhow::Result<Outcome> {

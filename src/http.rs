@@ -971,11 +971,12 @@ async fn device_finish(
     Path(id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<(StatusCode, Json<Value>)> {
+) -> std::result::Result<(StatusCode, Json<Value>), crate::upload::FinishError> {
     let body = if body.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&body).map_err(|_| bad("invalid_file"))?
+        serde_json::from_slice(&body)
+            .map_err(|_| crate::upload::FinishError::from(bad("invalid_file")))?
     };
     let (s, v) = app.uploads.finish(&id, true, &headers, body).await?;
     Ok((s, Json(v)))
@@ -1782,6 +1783,125 @@ async fn original(
     if !crate::parity::STORED_KINDS.contains(&kind.as_str()) {
         return Err(missing("not_found"));
     }
+    let raw_camera = match kind.as_str() {
+        "qcamera.ts" => Some(("camera.mp4", "qcamera")),
+        "fcamera.hevc" => Some(("fcamera.mp4", "front")),
+        "ecamera.hevc" => Some(("ecamera.mp4", "wide")),
+        _ => None,
+    };
+    if let Some((mp4, source)) = raw_camera {
+        let lock = app.store.record_lock(&id).await;
+        for attempt in 0..2 {
+            let (folder, meta, generation, retained_source, lease, offset) = {
+                let _guard = lock.lock().await;
+                let folder = app.store.folder(&id).await?;
+                let meta = app.store.meta(&id).await?;
+                let generation = meta["conversion_id"].clone();
+                match crate::media_read::media_file(&app.archive, &id, &meta, &kind).await {
+                    Err(e) => return Ok(e.into_response()),
+                    Ok(Some(Source::Remote(file))) => {
+                        let name = crate::parity::download_name(&meta, &kind);
+                        drop(_guard);
+                        return Ok(crate::media_read::remote_response(
+                            &app.archive,
+                            &file,
+                            media_mime(&kind),
+                            Some(&name),
+                            request.headers(),
+                        )
+                        .await);
+                    }
+                    Ok(Some(Source::Path(path))) => {
+                        media_file_check(&folder, &path).await?;
+                        drop(_guard);
+                        return Ok(attachment(serve(path, request).await?, &meta, &kind));
+                    }
+                    Ok(None) => {}
+                }
+                // Raw original is absent: refuse trimmed cameras before prepared lookup, staging or reverse.
+                if crate::listing::camera_trimmed_for_download(&folder, &meta, source) {
+                    return Ok(crate::parity::Fail::new(
+                        StatusCode::CONFLICT,
+                        "original_unavailable",
+                        "요청한 원본 형식 파일을 만들 수 없습니다.",
+                    )
+                    .into_response());
+                }
+                let mut lease = None;
+                let retained_source =
+                    match crate::media_read::media_file(&app.archive, &id, &meta, mp4).await {
+                        Err(e) => return Ok(e.into_response()),
+                        Ok(Some(found)) => found,
+                        Ok(None) => {
+                            lease = Some(app.store.prepared.touch_playback(&id).await);
+                            let path = prepared_download_path(&app, &folder, &meta, mp4)
+                                .await?
+                                .ok_or_else(|| missing("not_found"))?;
+                            Source::Path(path)
+                        }
+                    };
+                let offset = meta["video_origins"][source].as_f64().unwrap_or(0.);
+                (folder, meta, generation, retained_source, lease, offset)
+            };
+            let mut staged = None;
+            let retained = match retained_source {
+                Source::Path(path) => path,
+                Source::Remote(file) => {
+                    match crate::media_read::stage(&app.archive, &folder, &file).await {
+                        Ok(copy) => staged.insert(copy).path().to_owned(),
+                        Err(e) => return Ok(e.into_response()),
+                    }
+                }
+            };
+            media_file_check(&folder, &retained).await?;
+            // Confirm generation did not change between decision and export.
+            {
+                let _guard = lock.lock().await;
+                let current = app.store.meta(&id).await?;
+                if current["conversion_id"] != generation {
+                    if attempt == 0 {
+                        continue;
+                    }
+                    return Ok(crate::parity::Fail::new(
+                        StatusCode::CONFLICT,
+                        "original_unavailable",
+                        "요청한 원본 형식 파일을 만들 수 없습니다.",
+                    )
+                    .into_response());
+                }
+            }
+            let exports = app.store.root.join(".exports");
+            tokio::fs::create_dir_all(&exports).await?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                tokio::fs::set_permissions(&exports, std::fs::Permissions::from_mode(0o700))
+                    .await?;
+            }
+            let output = exports.join(format!(
+                "{}.{}",
+                crate::store::id(),
+                if kind == "qcamera.ts" { "ts" } else { "hevc" }
+            ));
+            let output =
+                crate::media_read::export_original(retained, staged, kind.clone(), output, offset)
+                    .await
+                    .map_err(|_| bad("media_export_failed"))?;
+            drop(lease);
+            let response = serve(output.path().to_owned(), request)
+                .await
+                .map(|response| attachment(response, &meta, &kind));
+            // ServeFile has already opened its file. Linux keeps it readable after unlink.
+            output.remove().await;
+            return response;
+        }
+        return Ok(crate::parity::Fail::new(
+            StatusCode::CONFLICT,
+            "original_unavailable",
+            "요청한 원본 형식 파일을 만들 수 없습니다.",
+        )
+        .into_response());
+    }
     let folder = app.store.folder(&id).await?;
     let meta = app.store.meta(&id).await?;
     let mut path = match crate::media_read::media_file(&app.archive, &id, &meta, &kind).await {
@@ -1810,59 +1930,6 @@ async fn original(
             ));
         }
         path = folder.join("prepared").join(&kind);
-    }
-    if !path.exists()
-        && matches!(
-            kind.as_str(),
-            "qcamera.ts" | "fcamera.hevc" | "ecamera.hevc"
-        )
-    {
-        let (mp4, source) = match kind.as_str() {
-            "qcamera.ts" => ("camera.mp4", "qcamera"),
-            "fcamera.hevc" => ("fcamera.mp4", "front"),
-            _ => ("ecamera.mp4", "wide"),
-        };
-        // Python `planned_video`: the kept MP4 wherever it is (a Drive-only one is staged, verified), else the
-        // converted one in prepared/.
-        let mut staged = None;
-        let retained = match crate::media_read::media_file(&app.archive, &id, &meta, mp4).await {
-            Err(e) => return Ok(e.into_response()),
-            Ok(Some(Source::Path(path))) => path,
-            Ok(Some(Source::Remote(file))) => {
-                match crate::media_read::stage(&app.archive, &folder, &file).await {
-                    Ok(copy) => staged.insert(copy).path().to_owned(),
-                    Err(e) => return Ok(e.into_response()),
-                }
-            }
-            Ok(None) => prepared_download_path(&app, &folder, &meta, mp4)
-                .await?
-                .ok_or_else(|| missing("not_found"))?,
-        };
-        media_file_check(&folder, &retained).await?;
-        let exports = app.store.root.join(".exports");
-        tokio::fs::create_dir_all(&exports).await?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            tokio::fs::set_permissions(&exports, std::fs::Permissions::from_mode(0o700)).await?;
-        }
-        let output = exports.join(format!(
-            "{}.{}",
-            crate::store::id(),
-            if kind == "qcamera.ts" { "ts" } else { "hevc" }
-        ));
-        let meta = app.store.meta(&id).await?;
-        let offset = meta["video_origins"][source].as_f64().unwrap_or(0.);
-        let output =
-            crate::media_read::export_original(retained, staged, kind.clone(), output, offset)
-                .await
-                .map_err(|_| bad("media_export_failed"))?;
-        let response = serve(output.path().to_owned(), request)
-            .await
-            .map(|response| attachment(response, &meta, &kind));
-        // ServeFile has already opened its file. Linux keeps it readable after unlink.
-        output.remove().await;
-        return response;
     }
     media_file_check(&folder, &path).await?;
     Ok(attachment(serve(path, request).await?, &meta, &kind))

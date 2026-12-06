@@ -5,9 +5,11 @@ use capnp::{dynamic_value::Reader as Dynamic, serialize};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     io::{BufReader, Read},
     path::Path,
+    rc::Rc,
     sync::LazyLock,
 };
 
@@ -16,6 +18,17 @@ static SPECS: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../resources/log-fields.json"))
         .expect("valid compiled field selection")
 });
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TruncatedKind {
+    ZstdIncompleteFrame,
+    CapnpPrematureEof,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Truncation {
+    pub kind: TruncatedKind,
+    pub messages: u64,
+}
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Sample {
     pub stamp: u64,
@@ -29,12 +42,65 @@ pub struct Decoded {
     pub bytes: u64,
     #[serde(default)]
     pub starts: crate::track::Starts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<Truncation>,
+}
+
+#[derive(Default)]
+struct SourceState {
+    eof: bool,
+    io_error: bool,
+}
+
+struct TrackedSource<R> {
+    inner: R,
+    state: Rc<RefCell<SourceState>>,
+}
+
+impl<R: Read> Read for TrackedSource<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        match self.inner.read(buf) {
+            Ok(0) => {
+                self.state.borrow_mut().eof = true;
+                Ok(0)
+            }
+            Ok(n) => Ok(n),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Err(e),
+            Err(e) => {
+                self.state.borrow_mut().io_error = true;
+                Err(e)
+            }
+        }
+    }
 }
 
 struct Limited<R> {
     inner: R,
+    source: Rc<RefCell<SourceState>>,
     left: u64,
     read: u64,
+    limit_exceeded: bool,
+    decoder_eof: bool,
+    decoder_unexpected_eof: bool,
+    other_error: bool,
+}
+impl<R> Limited<R> {
+    fn reset_step(&mut self) {
+        self.decoder_eof = false;
+        self.decoder_unexpected_eof = false;
+        self.other_error = false;
+    }
+    fn record_decoder_error(&mut self, e: &std::io::Error) {
+        let state = self.source.borrow();
+        if e.kind() == std::io::ErrorKind::UnexpectedEof && state.eof && !state.io_error {
+            self.decoder_unexpected_eof = true;
+        } else {
+            self.other_error = true;
+        }
+    }
 }
 impl<R: Read> Read for Limited<R> {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
@@ -44,36 +110,109 @@ impl<R: Read> Read for Limited<R> {
         }
         if self.left == 0 {
             let mut byte = [0];
-            return match self.inner.read(&mut byte)? {
-                0 => Ok(0),
-                _ => Err(std::io::Error::other("decompressed log exceeds 512 MiB")),
+            return match self.inner.read(&mut byte) {
+                Ok(0) => {
+                    self.decoder_eof = true;
+                    Ok(0)
+                }
+                Ok(_) => {
+                    self.limit_exceeded = true;
+                    Err(std::io::Error::other("decompressed log exceeds 512 MiB"))
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Err(e),
+                Err(e) => {
+                    self.record_decoder_error(&e);
+                    Err(e)
+                }
             };
         }
         let max = out.len().min(self.left as usize);
-        let n = self.inner.read(&mut out[..max])?;
-        self.left -= n as u64;
-        self.read += n as u64;
-        Ok(n)
+        match self.inner.read(&mut out[..max]) {
+            Ok(0) => {
+                self.decoder_eof = true;
+                Ok(0)
+            }
+            Ok(n) => {
+                self.left -= n as u64;
+                self.read += n as u64;
+                Ok(n)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Err(e),
+            Err(e) => {
+                self.record_decoder_error(&e);
+                Err(e)
+            }
+        }
     }
 }
 
 pub fn decode(path: &Path) -> anyhow::Result<Decoded> {
-    let _profile = crate::profile::Scope::new("log_decode");
     let source = std::fs::File::open(path)?;
-    let mut decoder = zstd::stream::read::Decoder::new(source)?;
+    decode_reader(source, LOG_LIMIT)
+}
+
+pub fn decode_reader<R: Read>(source: R, limit: u64) -> anyhow::Result<Decoded> {
+    let _profile = crate::profile::Scope::new("log_decode");
+    let source_state = Rc::new(RefCell::new(SourceState::default()));
+    let tracked = TrackedSource {
+        inner: source,
+        state: Rc::clone(&source_state),
+    };
+    let mut decoder = zstd::stream::read::Decoder::new(tracked)?;
     decoder.window_log_max(29)?;
     let mut input = Limited {
         inner: decoder,
-        left: LOG_LIMIT,
+        source: Rc::clone(&source_state),
+        left: limit,
         read: 0,
+        limit_exceeded: false,
+        decoder_eof: false,
+        decoder_unexpected_eof: false,
+        other_error: false,
     };
     let mut result = Decoded::default();
+    let mut completed_messages: u64 = 0;
     // Stream one framed message at a time; never materialize the decompressed 512 MiB log.
     let opts = capnp::message::ReaderOptions {
         traversal_limit_in_words: Some(8 * 1024 * 1024),
         nesting_limit: 64,
     };
-    while let Some(message) = serialize::try_read_message(&mut input, opts)? {
+    loop {
+        input.reset_step();
+        let message = match serialize::try_read_message(&mut input, opts) {
+            Ok(Some(message)) => message,
+            Ok(None) => break,
+            Err(err) => {
+                let src = source_state.borrow();
+                let eligible = completed_messages >= 1
+                    && !input.limit_exceeded
+                    && !input.other_error
+                    && !src.io_error;
+                if eligible
+                    && err.kind == capnp::ErrorKind::PrematureEndOfFile
+                    && input.decoder_unexpected_eof
+                    && src.eof
+                {
+                    result.truncated = Some(Truncation {
+                        kind: TruncatedKind::ZstdIncompleteFrame,
+                        messages: completed_messages,
+                    });
+                    break;
+                }
+                if eligible
+                    && err.kind == capnp::ErrorKind::FailedToFillTheWholeBuffer
+                    && input.decoder_eof
+                    && !input.decoder_unexpected_eof
+                {
+                    result.truncated = Some(Truncation {
+                        kind: TruncatedKind::CapnpPrematureEof,
+                        messages: completed_messages,
+                    });
+                    break;
+                }
+                return Err(err.into());
+            }
+        };
         let event = message.get_root::<log_capnp::event::Reader>()?;
         let dynamic = capnp::dynamic_value::Reader::from(event);
         let Dynamic::Struct(reader) = dynamic else {
@@ -81,6 +220,7 @@ pub fn decode(path: &Path) -> anyhow::Result<Decoded> {
         };
         let Some(field) = reader.which()? else {
             *result.counts.entry("unknownEvent".into()).or_default() += 1;
+            completed_messages += 1;
             continue;
         };
         let kind = field.get_proto().get_name()?.to_str()?.to_owned();
@@ -128,6 +268,7 @@ pub fn decode(path: &Path) -> anyhow::Result<Decoded> {
                     });
                 }
                 if value.as_array().is_none_or(|v| v.is_empty()) {
+                    completed_messages += 1;
                     continue;
                 }
             }
@@ -137,6 +278,7 @@ pub fn decode(path: &Path) -> anyhow::Result<Decoded> {
                 value,
             });
         }
+        completed_messages += 1;
     }
     result.bytes = input.read;
     Ok(result)

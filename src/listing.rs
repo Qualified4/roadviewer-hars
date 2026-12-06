@@ -150,6 +150,21 @@ pub fn video_downloads(folder: &Path, meta: &Value) -> Vec<Value> {
         })
         .collect()
 }
+/// Shared camera non-reversibility check used across listing, publication, single download and ZIP export.
+pub fn is_camera_trimmed(videos: &Value, source: &str) -> bool {
+    let entry = &videos[source];
+    entry["trimmed"] == true || entry["reversible"] == false
+}
+
+/// Whether `source` has a non-stale video result whose original cannot be reconstructed by reverse.
+pub fn camera_trimmed_for_download(folder: &Path, meta: &Value, source: &str) -> bool {
+    let Some((_, _, mp4)) = SOURCES.iter().find(|s| s.0 == source) else {
+        return false;
+    };
+    let has_non_stale = meta["prepared_stale"] != true || stored(folder, meta, mp4);
+    has_non_stale && is_camera_trimmed(&meta["videos"], source)
+}
+
 pub fn download_options(folder: &Path, meta: &Value) -> Vec<Value> {
     let mut rows = vec![];
     for (source, original, mp4) in SOURCES {
@@ -168,6 +183,7 @@ pub fn download_options(folder: &Path, meta: &Value) -> Vec<Value> {
         }
         let codec = meta["video_codecs"][source].as_str();
         let reversible = video
+            && !is_camera_trimmed(&meta["videos"], source)
             && if source == "qcamera" {
                 codec.is_none_or(|c| c == "h264")
             } else {

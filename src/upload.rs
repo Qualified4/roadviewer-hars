@@ -39,6 +39,60 @@ static ROUTE: LazyLock<regex::Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvalidFileDetail {
+    pub index: usize,
+    pub file: String,
+    pub kind: String,
+    pub message: String,
+}
+impl InvalidFileDetail {
+    pub fn new(index: usize, file: String, kind: String) -> Self {
+        let message = format!("영상 파일 검사에 실패했습니다: {file} ({kind}, index {index})");
+        Self {
+            index,
+            file,
+            kind,
+            message,
+        }
+    }
+    pub fn body(&self, code: &'static str) -> Value {
+        json!({
+            "error": code,
+            "index": self.index,
+            "file": self.file,
+            "kind": self.kind,
+            "message": self.message,
+        })
+    }
+}
+
+/// Finish-only error carrying optional probe failure detail while preserving `ApiError` layout.
+#[derive(Debug)]
+pub struct FinishError(
+    pub StatusCode,
+    pub &'static str,
+    pub Option<InvalidFileDetail>,
+);
+impl From<ApiError> for FinishError {
+    fn from(e: ApiError) -> Self {
+        Self(e.0, e.1, None)
+    }
+}
+impl From<std::io::Error> for FinishError {
+    fn from(e: std::io::Error) -> Self {
+        ApiError::from(e).into()
+    }
+}
+impl axum::response::IntoResponse for FinishError {
+    fn into_response(self) -> axum::response::Response {
+        match self.2 {
+            Some(detail) => (self.0, axum::Json(detail.body(self.1))).into_response(),
+            None => ApiError(self.0, self.1).into_response(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UploadFile {
     pub name: String,
@@ -850,7 +904,7 @@ impl Uploads {
         device: bool,
         headers: &HeaderMap,
         body: Value,
-    ) -> Result<(StatusCode, Value)> {
+    ) -> std::result::Result<(StatusCode, Value), FinishError> {
         if device {
             let meta = self.authorize(name, headers).await?;
             if let Some(result) = meta.get("result") {
@@ -880,7 +934,7 @@ impl Uploads {
                     })
                     .ok_or_else(|| bad("invalid_file"))?;
                 if body.as_object().is_none_or(|v| v.len() != 1) {
-                    return Err(bad("invalid_file"));
+                    return Err(bad("invalid_file").into());
                 }
                 // Python's device finish refuses a body contradicting the manifest before
                 // registration starts, so this session stays.
@@ -892,7 +946,8 @@ impl Uploads {
                     return Err(ApiError(
                         StatusCode::UNPROCESSABLE_ENTITY,
                         "checksum_mismatch",
-                    ));
+                    )
+                    .into());
                 }
                 Some(hashes)
             } else {
@@ -905,13 +960,13 @@ impl Uploads {
                     .unwrap_or(0)
                     != f.size
                 {
-                    return Err(conflict("incomplete_upload"));
+                    return Err(conflict("incomplete_upload").into());
                 }
             }
             // From here on Python's `finish_upload` removes the session in every outcome, so the
             // uploader's next begin of the batch uploads it again instead of meeting the same
             // stored bytes until the idle expiry. `upload_busy` is HARS's retryable wait.
-            let verified = async {
+            let verified: std::result::Result<Vec<String>, FinishError> = async {
                 let mut digests = Vec::new();
                 for (i, f) in s.files.iter().enumerate() {
                     let path = s.path.join(i.to_string());
@@ -935,13 +990,20 @@ impl Uploads {
                         return Err(ApiError(
                             StatusCode::UNPROCESSABLE_ENTITY,
                             "checksum_mismatch",
-                        ));
+                        )
+                        .into());
                     }
                     let (_, kind, _) = split_name(&f.name)?;
                     if kind.ends_with(".mp4") || kind.ends_with(".hevc") {
                         crate::media::validate_upload(&path, &kind)
                             .await
-                            .map_err(|_| bad("invalid_file"))?;
+                            .map_err(|_| {
+                                FinishError(
+                                    StatusCode::BAD_REQUEST,
+                                    "invalid_file",
+                                    Some(InvalidFileDetail::new(i, f.name.clone(), kind.clone())),
+                                )
+                            })?;
                     }
                     digests.push(digest);
                 }
@@ -957,7 +1019,7 @@ impl Uploads {
             let reachable = self.archive_reachable(!archived.is_empty()).await;
             // Registration never holds a shared UI/authentication lock. Hashing already completed.
             registration = self.store.registration.lock().await;
-            let planned = async {
+            let planned: Result<Value> = async {
                 self.check_session(&s, device, headers).await?;
                 let plan = self.plan(&s, &digests, &archived, reachable).await?;
                 if ["records", "updates"]
@@ -991,8 +1053,8 @@ impl Uploads {
             .await;
             let plan = match planned {
                 Ok(v) => v,
-                Err(e) if plan_path.exists() => return Err(e),
-                Err(e) => return Err(self.discard(name, &s, e).await),
+                Err(e) if plan_path.exists() => return Err(e.into()),
+                Err(e) => return Err(self.discard(name, &s, e.into()).await),
             };
             crate::fault::point("finish_after_journal");
             plan
@@ -1003,7 +1065,7 @@ impl Uploads {
     }
     /// Drops a session whose registration failed (the caller holds its lifecycle lock) and
     /// returns the failure to answer with.
-    async fn discard(&self, name: &str, s: &Session, error: ApiError) -> ApiError {
+    async fn discard(&self, name: &str, s: &Session, error: FinishError) -> FinishError {
         if error.1 == "upload_busy" {
             return error;
         }

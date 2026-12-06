@@ -63,10 +63,30 @@ async fn run() -> anyhow::Result<()> {
         )
         .init();
     if args.get(1).is_some_and(|v| v == "__inspect") {
-        anyhow::ensure!(args.len() == 4, "invalid internal inspection job");
-        let result =
-            roadviewer_hars::media::inspect_file(std::path::Path::new(&args[2]), &args[3])?;
-        println!("{}", serde_json::to_string(&result)?);
+        if args.len() == 4 {
+            let result =
+                roadviewer_hars::media::inspect_file(std::path::Path::new(&args[2]), &args[3])?;
+            println!("{}", serde_json::to_string(&result)?);
+            roadviewer_hars::profile::finish();
+            return Ok(());
+        }
+        anyhow::ensure!(
+            args.len() == 6 && args[3] == "qcamera.ts" && args[4] == "--salvage",
+            "invalid internal inspection job"
+        );
+        let log_frames: usize = args[5].parse()?;
+        anyhow::ensure!(
+            (1..=roadviewer_hars::pure_remux::PACKET_LIMIT).contains(&log_frames),
+            "invalid salvage frame count"
+        );
+        roadviewer_hars::pure_remux::limit_memory(worker_budget())?;
+        let reply = roadviewer_hars::media::SalvageInspectReply::from(
+            roadviewer_hars::media::inspect_ts_salvage_file(
+                std::path::Path::new(&args[2]),
+                log_frames,
+            ),
+        );
+        println!("{}", serde_json::to_string(&reply)?);
         roadviewer_hars::profile::finish();
         return Ok(());
     }
@@ -91,14 +111,16 @@ async fn run() -> anyhow::Result<()> {
     }
     if args.get(1).is_some_and(|v| v == "__pure-remux") {
         anyhow::ensure!(args.len() == 5, "invalid internal media job");
-        let job: roadviewer_hars::pure_remux::Job =
+        let job: roadviewer_hars::pure_remux::SalvageJob =
             roadviewer_hars::store::read_json(std::path::Path::new(&args[3])).await?;
         roadviewer_hars::pure_remux::limit_memory(worker_budget())?;
-        let reply = roadviewer_hars::pure_remux::Reply::from(roadviewer_hars::pure_remux::remux(
-            std::path::Path::new(&args[2]),
-            std::path::Path::new(&args[4]),
-            &job,
-        ));
+        let reply = roadviewer_hars::pure_remux::SalvageReply::from(
+            roadviewer_hars::pure_remux::remux_wire(
+                std::path::Path::new(&args[2]),
+                std::path::Path::new(&args[4]),
+                &job,
+            ),
+        );
         println!("{}", serde_json::to_string(&reply)?);
         roadviewer_hars::profile::finish();
         return Ok(());
@@ -154,7 +176,11 @@ async fn run() -> anyhow::Result<()> {
             data["start"]=decoded.starts.summary();
             roadviewer_hars::replay::compact(&mut data);
             logs::write_gzip(&output, &data)?;
-            println!("{}", serde_json::json!({"model_frames":data["frames"].as_array().map(Vec::len),"replay_v":data["replayV"]}));
+            let mut summary = serde_json::json!({"model_frames":data["frames"].as_array().map(Vec::len),"replay_v":data["replayV"]});
+            if let Some(truncated) = &decoded.truncated {
+                summary["truncated"] = serde_json::json!(truncated);
+            }
+            println!("{summary}");
             Ok(())
         }).await??;
         return Ok(());
@@ -225,10 +251,12 @@ async fn run() -> anyhow::Result<()> {
         );
         let result = tokio::task::spawn_blocking(move || logs::decode(&path)).await??;
         // No raw payload, GPS, device IDs, or arbitrary event fields are printed.
-        println!(
-            "{}",
-            serde_json::json!({"counts":result.counts,"decompressed_bytes":result.bytes})
-        );
+        let mut out =
+            serde_json::json!({"counts":result.counts,"decompressed_bytes":result.bytes});
+        if let Some(truncated) = &result.truncated {
+            out["truncated"] = serde_json::json!(truncated);
+        }
+        println!("{out}");
         return Ok(());
     }
     let root = PathBuf::from(

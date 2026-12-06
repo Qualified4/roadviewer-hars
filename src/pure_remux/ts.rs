@@ -1,5 +1,5 @@
 use super::{
-    Stage, Unsupported,
+    SalvagePolicy, Stage, TailDrop, TailReason, TrimStats, Unsupported,
     annexb::{Bits, Sets, for_each_nal, is_parameter_set, kind},
     mp4::{Payload, Plan},
 };
@@ -17,7 +17,7 @@ use std::{io::BufReader, path::Path};
 
 pub const TIMESCALE: u32 = 90_000;
 const PES_LIMIT: usize = 32 * 1024 * 1024;
-const PACKET_LIMIT: usize = 262_144;
+pub const PACKET_LIMIT: usize = 262_144;
 const WRAP: u64 = 1 << 33;
 
 fn is_video(kind: StreamType) -> bool {
@@ -493,6 +493,515 @@ pub fn remux(
     let _profile = crate::profile::Scope::new("pure_ts_write");
     super::mp4::write(output, &plan, payload).context(Stage::Write)?;
     Ok(signature)
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct SalvageInspection {
+    pub inspection: Inspection,
+    pub source_frames: usize,
+    pub kept_frames: usize,
+    pub tail: TailDrop,
+}
+
+enum PartialTail {
+    Clean,
+    VideoPayload { pusi: bool, bytes: usize },
+}
+
+fn classify_partial_tail(source: &Path, pid: u16) -> anyhow::Result<PartialTail> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(source)?;
+    let length = file.metadata()?.len();
+    let partial = (length % 188) as usize;
+    if partial == 0 {
+        return Ok(PartialTail::Clean);
+    }
+    file.seek(SeekFrom::Start(length - partial as u64))?;
+    let mut tail = vec![0u8; partial];
+    file.read_exact(&mut tail)?;
+    // Salvage mode refuses a non-sync trailing fragment even at 1..=3 bytes.
+    ensure!(
+        tail[0] == 0x47,
+        "invalid MPEG-TS packet: bad sync byte in trailing partial packet"
+    );
+    if partial < 4 {
+        return Ok(PartialTail::Clean);
+    }
+    ensure!(tail[1] & 0x80 == 0, "MPEG-TS transport error");
+    let afc = (tail[3] >> 4) & 0x3;
+    ensure!(
+        afc != 0,
+        "invalid MPEG-TS packet: reserved adaptation field control"
+    );
+    let pkt_pid = (u16::from(tail[1] & 0x1f) << 8) | u16::from(tail[2]);
+    if afc == 2 && partial >= 5 {
+        ensure!(
+            tail[4] <= 183,
+            "invalid MPEG-TS packet: invalid adaptation field length"
+        );
+    }
+    if pkt_pid != pid || (afc & 0x1) == 0 {
+        return Ok(PartialTail::Clean);
+    }
+    let payload_start = if afc == 3 {
+        if partial == 4 {
+            return Ok(PartialTail::Clean);
+        }
+        let adapt_len = usize::from(tail[4]);
+        ensure!(
+            adapt_len <= 182,
+            "invalid MPEG-TS packet: invalid adaptation field length"
+        );
+        5 + adapt_len
+    } else {
+        4
+    };
+    if partial > payload_start {
+        Ok(PartialTail::VideoPayload {
+            pusi: tail[1] & 0x40 != 0,
+            bytes: partial,
+        })
+    } else {
+        Ok(PartialTail::Clean)
+    }
+}
+
+struct ParsedPes {
+    keyframe: bool,
+}
+
+enum EofPes {
+    Complete(ParsedPes),
+    Drop(TailReason),
+}
+
+fn check_pes_clocks(
+    pes: &Pes,
+    dts: u64,
+    last_dts: Option<u64>,
+    first_offset: Option<i64>,
+    is_first: bool,
+) -> anyhow::Result<()> {
+    if pes.pts != pes.dts {
+        return Err(Unsupported("H.264 picture reordering in TS").into());
+    }
+    if let Some(last) = last_dts {
+        ensure!(dts > last, "invalid PTS/DTS");
+    } else if is_first
+        && let Some(offset) = first_offset
+        && i64::try_from(pes.pts)? != offset
+    {
+        return Err(Unsupported("first TS picture is not the earliest").into());
+    }
+    Ok(())
+}
+
+fn validate_complete_pes(pes: &Pes) -> anyhow::Result<ParsedPes> {
+    if let Some(expected) = pes.expected {
+        ensure!(
+            pes.data.len() == expected,
+            if pes.data.len() < expected {
+                "truncated PES packet"
+            } else {
+                "oversized PES packet"
+            }
+        );
+    }
+    let (mut keyframe, mut delimiters, mut starts) = (false, 0usize, 0usize);
+    for_each_nal(&pes.data, |unit| {
+        let nal_kind = kind(unit.raw, false)?;
+        let body = super::annexb::trim(unit.raw);
+        if (1..=5).contains(&nal_kind) {
+            ensure!(body.len() > 1, "truncated slice header");
+        }
+        keyframe |= nal_kind == 5;
+        delimiters += usize::from(nal_kind == 9);
+        if matches!(nal_kind, 1 | 2 | 5) {
+            starts += usize::from(body[1] & 0x80 != 0);
+        }
+        Ok(())
+    })?;
+    if delimiters > 1 || starts != 1 {
+        return Err(Unsupported("TS packet is not one access unit").into());
+    }
+    Ok(ParsedPes { keyframe })
+}
+
+fn classify_eof_pes(pes: &Pes) -> anyhow::Result<EofPes> {
+    if let Some(expected) = pes.expected {
+        ensure!(pes.data.len() <= expected, "oversized PES packet");
+    }
+    let (mut keyframe, mut delimiters, mut starts) = (false, 0usize, 0usize);
+    let mut eof_truncated_nal = false;
+    for_each_nal(&pes.data, |unit| {
+        if !unit.last {
+            let nal_kind = kind(unit.raw, false)?;
+            let body = super::annexb::trim(unit.raw);
+            if (1..=5).contains(&nal_kind) {
+                ensure!(body.len() > 1, "truncated slice header");
+            }
+            keyframe |= nal_kind == 5;
+            delimiters += usize::from(nal_kind == 9);
+            if matches!(nal_kind, 1 | 2 | 5) {
+                starts += usize::from(body[1] & 0x80 != 0);
+            }
+            if delimiters > 1 || starts > 1 {
+                return Err(Unsupported("TS packet is not one access unit").into());
+            }
+        } else {
+            let body = super::annexb::trim(unit.raw);
+            if body.is_empty() {
+                eof_truncated_nal = true;
+            } else {
+                let nal_kind = body[0] & 31;
+                ensure!(
+                    body[0] & 0x80 == 0 || !is_parameter_set(nal_kind, false),
+                    "forbidden NAL header bit"
+                );
+                if (1..=5).contains(&nal_kind) && body.len() <= 1 {
+                    eof_truncated_nal = true;
+                } else {
+                    keyframe |= nal_kind == 5;
+                    delimiters += usize::from(nal_kind == 9);
+                    if matches!(nal_kind, 1 | 2 | 5) {
+                        starts += usize::from(body[1] & 0x80 != 0);
+                    }
+                    if delimiters > 1 || starts > 1 {
+                        return Err(Unsupported("TS packet is not one access unit").into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    })?;
+    if eof_truncated_nal {
+        return Ok(EofPes::Drop(TailReason::TruncatedNal));
+    }
+    if pes.expected.is_some_and(|exp| pes.data.len() < exp) {
+        return Ok(EofPes::Drop(TailReason::TruncatedPes));
+    }
+    if starts == 0 {
+        return Ok(EofPes::Drop(TailReason::IncompleteAccessUnit));
+    }
+    Ok(EofPes::Complete(ParsedPes { keyframe }))
+}
+
+fn demux_salvage(
+    source: &Path,
+    first_offset: Option<i64>,
+    mut each: impl FnMut(usize, &Pes, u64, u64, ParsedPes) -> anyhow::Result<()>,
+) -> anyhow::Result<(u16, usize, TailDrop)> {
+    use std::io::Read;
+    let file = std::fs::File::open(source)?;
+    let length = file.metadata()?.len();
+    let whole = length - length % 188;
+    let failed = std::rc::Rc::default();
+    let mut reader = TsPacketReader::new(Watched {
+        inner: BufReader::with_capacity(1024 * 1024, file).take(whole),
+        failed: std::rc::Rc::clone(&failed),
+    });
+    let mut video = None;
+    let mut continuity: Option<u8> = None;
+    let mut pes: Option<Pes> = None;
+    let (mut pts_clock, mut dts_clock) = (Clock::default(), Clock::default());
+    let mut last_dts: Option<u64> = None;
+    let mut frames_seen: usize = 0;
+
+    let mut accept = |done: Pes,
+                      parsed: ParsedPes,
+                      pts: u64,
+                      dts: u64,
+                      last_dts: &mut Option<u64>,
+                      frames_seen: &mut usize|
+     -> anyhow::Result<()> {
+        ensure!(
+            *frames_seen < PACKET_LIMIT,
+            "invalid video packet or inspection limit"
+        );
+        let idx = *frames_seen;
+        each(idx, &done, pts, dts, parsed)?;
+        *last_dts = Some(dts);
+        *frames_seen += 1;
+        Ok(())
+    };
+
+    while let Some(packet) = reader.read_ts_packet().map_err(|e| match failed.take() {
+        Some(io) => anyhow::Error::new(io).context("reading MPEG-TS"),
+        None => packet_error(&e),
+    })? {
+        if packet.header.transport_error_indicator {
+            bail!("MPEG-TS transport error");
+        }
+        let pid = packet.header.pid.as_u16();
+        let payload = match packet.payload {
+            Some(TsPayload::Pmt(pmt)) => {
+                let videos = pmt
+                    .es_info
+                    .iter()
+                    .filter(|es| is_video(es.stream_type))
+                    .collect::<Vec<_>>();
+                ensure!(videos.len() == 1, "expected one video stream");
+                ensure!(
+                    videos[0].stream_type == StreamType::H264,
+                    "camera codec mismatch"
+                );
+                let found = videos[0].elementary_pid.as_u16();
+                ensure!(video.is_none_or(|v| v == found), "video PID changed");
+                video = Some(found);
+                continue;
+            }
+            Some(payload) if Some(pid) == video => payload,
+            _ => continue,
+        };
+        let counter = packet.header.continuity_counter.as_u8();
+        let resync = packet
+            .adaptation_field
+            .as_ref()
+            .is_some_and(|a| a.discontinuity_indicator);
+        let random_access = packet
+            .adaptation_field
+            .as_ref()
+            .is_some_and(|a| a.random_access_indicator);
+        if !(resync || continuity.is_none_or(|c| (c + 1) & 15 == counter)) {
+            bail!("MPEG-TS continuity error (missing packet)");
+        }
+        continuity = Some(counter);
+        match payload {
+            TsPayload::PesStart(start) => {
+                if let Some(done) = pes.take() {
+                    let pts = pts_clock.unwrap(done.pts);
+                    let dts = dts_clock.unwrap(done.dts);
+                    check_pes_clocks(&done, dts, last_dts, first_offset, frames_seen == 0)?;
+                    let parsed = validate_complete_pes(&done)?;
+                    accept(done, parsed, pts, dts, &mut last_dts, &mut frames_seen)?;
+                }
+                let Some(pts) = start.header.pts else {
+                    bail!("PES without PTS");
+                };
+                let pts = pts.as_u64();
+                let dts = start.header.dts.map_or(pts, |d| d.as_u64());
+                let header = 3
+                    + start.header.pts.map_or(0, |_| 5)
+                    + start.header.dts.map_or(0, |_| 5)
+                    + start.header.escr.map_or(0, |_| 6);
+                let expected = (start.pes_packet_len != 0)
+                    .then(|| usize::from(start.pes_packet_len).checked_sub(header))
+                    .map(|v| v.context("invalid PES length"))
+                    .transpose()?;
+                pes = Some(Pes {
+                    pts,
+                    dts,
+                    random_access,
+                    expected,
+                    data: start.data.to_vec(),
+                });
+            }
+            TsPayload::PesContinuation(bytes) => {
+                let current = pes.as_mut().context("PES continuation without start")?;
+                ensure!(
+                    current.data.len() + bytes.len() <= PES_LIMIT,
+                    "PES exceeds bounded memory limit"
+                );
+                current.data.extend_from_slice(&bytes);
+            }
+            _ => bail!("unexpected payload on video PID"),
+        }
+    }
+
+    let pid = video.context("expected one video stream")?;
+    let mut tail = TailDrop::default();
+    match classify_partial_tail(source, pid)? {
+        PartialTail::VideoPayload { pusi: true, bytes } => {
+            if let Some(done) = pes.take() {
+                let pts = pts_clock.unwrap(done.pts);
+                let dts = dts_clock.unwrap(done.dts);
+                check_pes_clocks(&done, dts, last_dts, first_offset, frames_seen == 0)?;
+                let parsed = validate_complete_pes(&done)?;
+                accept(done, parsed, pts, dts, &mut last_dts, &mut frames_seen)?;
+            }
+            tail = TailDrop {
+                reason: Some(TailReason::PartialTsPacket),
+                partial_bytes: bytes,
+            };
+        }
+        PartialTail::VideoPayload { pusi: false, bytes } => {
+            let done = pes.take().context("PES continuation without start")?;
+            let dts = dts_clock.unwrap(done.dts);
+            check_pes_clocks(&done, dts, last_dts, first_offset, frames_seen == 0)?;
+            // Reject non-EOF corruption in the buffered prefix of the discarded PES.
+            let _ = classify_eof_pes(&done)?;
+            tail = TailDrop {
+                reason: Some(TailReason::PartialTsPacket),
+                partial_bytes: bytes,
+            };
+        }
+        PartialTail::Clean => {
+            if let Some(done) = pes.take() {
+                let pts = pts_clock.unwrap(done.pts);
+                let dts = dts_clock.unwrap(done.dts);
+                check_pes_clocks(&done, dts, last_dts, first_offset, frames_seen == 0)?;
+                match classify_eof_pes(&done)? {
+                    EofPes::Complete(parsed) => {
+                        accept(done, parsed, pts, dts, &mut last_dts, &mut frames_seen)?;
+                    }
+                    EofPes::Drop(reason) => {
+                        tail = TailDrop {
+                            reason: Some(reason),
+                            partial_bytes: done.data.len(),
+                        };
+                    }
+                }
+            }
+        }
+    }
+    Ok((pid, frames_seen, tail))
+}
+
+/// Salvage inspection of a raw MPEG-TS original: validates all K complete PES packets,
+/// classifies any EOF tail, and hashes + collects clocks only for the 0..min(K, log_frames) prefix.
+pub fn inspect_salvage(source: &Path, log_frames: usize) -> anyhow::Result<SalvageInspection> {
+    ensure!(
+        (1..=PACKET_LIMIT).contains(&log_frames),
+        "invalid salvage frame count"
+    );
+    let mut hash = NalHasher::new(false);
+    let mut packets = Vec::new();
+    let mut size = None;
+    let unit = 1f64 / f64::from(TIMESCALE);
+    let (_, source_frames, tail) = demux_salvage(source, None, |idx, pes, pts, dts, _parsed| {
+        if idx == 0 {
+            size = Some(first_picture_size(&pes.data)?);
+        }
+        if idx < log_frames {
+            hash.feed(&pes.data)?;
+            let pts_i = i64::try_from(pts)?;
+            let dts_i = i64::try_from(dts)?;
+            let time = |s: i64| (s as f64 * unit).to_string();
+            packets.push(serde_json::json!({
+                "codec_type": "video",
+                "pts": pts_i,
+                "dts": dts_i,
+                "pts_time": time(pts_i),
+                "dts_time": time(dts_i),
+            }));
+        }
+        Ok(())
+    })?;
+    let kept_frames = super::check_salvage_counts(source_frames, log_frames)?;
+    let (width, height) = size.context("missing pictures or decoder configuration")?;
+    Ok(SalvageInspection {
+        inspection: Inspection {
+            info: serde_json::json!({"streams":[stream_info(width, height)],"packets":packets}),
+            signature: hash.finish()?,
+        },
+        source_frames,
+        kept_frames,
+        tail,
+    })
+}
+
+pub fn remux_salvage(
+    source: &Path,
+    output: &Path,
+    kept_expected: usize,
+    offset: i64,
+    expected_terminal: u32,
+    policy: &SalvagePolicy,
+) -> anyhow::Result<(
+    Signature,
+    TrimStats,
+    TailDrop,
+    crate::terminal_duration::Terminal,
+)> {
+    let (plan, signature, payload, trim, tail, terminal) = (|| {
+        let _profile = crate::profile::Scope::new("pure_ts_read");
+        let mut hash = NalHasher::new(false);
+        let mut frames: Vec<Frame> = Vec::new();
+        let mut sets = Sets::default();
+        let mut payload = Payload::create(output)?;
+        let (_, source_frames, tail) =
+            demux_salvage(source, Some(offset), |idx, pes, _pts, dts, parsed| {
+                if idx < kept_expected {
+                    hash.feed(&pes.data)?;
+                    for_each_nal(&pes.data, |unit| {
+                        let nal_kind = kind(unit.raw, false)?;
+                        if idx == 0 && is_parameter_set(nal_kind, false) {
+                            sets.add(nal_kind, unit.raw)?;
+                        }
+                        payload.nal(unit.sample())
+                    })?;
+                    frames.push(Frame {
+                        dts,
+                        size: payload.end_sample(),
+                        keyframe: parsed.keyframe,
+                    });
+                }
+                Ok(())
+            })?;
+        let kept = super::check_salvage_counts(source_frames, policy.log_frames)?;
+        ensure!(
+            kept == kept_expected && frames.len() == kept_expected,
+            "video frame count or timestamps disagree with log"
+        );
+        let signature = hash.finish()?;
+        let sets = sets.configuration();
+        let pick = |k: u8| {
+            sets.iter()
+                .filter(|(kind, _)| *kind == k)
+                .map(|(_, v)| v.clone())
+                .collect::<Vec<_>>()
+        };
+        let (sps, pps) = (pick(7), pick(8));
+        ensure!(
+            !sps.is_empty() && !pps.is_empty(),
+            "missing pictures or decoder configuration"
+        );
+        ensure!(frames[0].keyframe, "first H.264 picture is not a keyframe");
+        if !progressive(&sps[0])? {
+            return Err(Unsupported("interlaced H.264").into());
+        }
+        let prefix_dts = frames
+            .iter()
+            .map(|f| i64::try_from(f.dts))
+            .collect::<Result<Vec<_>, _>>()?;
+        let terminal =
+            crate::terminal_duration::decide(&prefix_dts, TIMESCALE, policy.next_frame_ns)?;
+        ensure!(
+            terminal.ticks == u64::from(expected_terminal),
+            "last sample duration changed during remux"
+        );
+        let entry = build_avc1_box(
+            &sps,
+            &pps,
+            &H264SampleEntryConfig {
+                length_size: LengthSize::FourBytes,
+            },
+        )
+        .map_err(|e| anyhow::anyhow!("invalid H.264 decoder configuration: {e}"))?;
+        super::mp4::check_dimensions(entry.visual.width, entry.visual.height)?;
+        let samples = frames
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let duration = match frames.get(i + 1) {
+                    Some(next) => u32::try_from(next.dts - f.dts).context("invalid PTS/DTS")?,
+                    None => expected_terminal,
+                };
+                Ok((f.size, duration, f.keyframe))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let plan = Plan {
+            entry: SampleEntry::Avc1(entry),
+            timescale: TIMESCALE,
+            samples,
+        };
+        let trim = TrimStats::from_counts(source_frames, policy.log_frames, kept, &tail);
+        anyhow::Ok((plan, signature, payload, trim, tail, terminal))
+    })()
+    .context(Stage::Read)?;
+    let _profile = crate::profile::Scope::new("pure_ts_write");
+    super::mp4::write(output, &plan, payload).context(Stage::Write)?;
+    Ok((signature, trim, tail, terminal))
 }
 
 #[cfg(test)]

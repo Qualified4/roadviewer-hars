@@ -203,11 +203,13 @@
   "roadEncodeIdx": {
     "frameId": null,
     "timestampEof": null,
-    "segmentId": null
+    "segmentId": null,
+    "len": null
   },
   "wideRoadEncodeIdx": {
     "frameId": null,
     "timestampEof": null,
-    "segmentId": null
+    "segmentId": null,
+    "len": null
   }
 }

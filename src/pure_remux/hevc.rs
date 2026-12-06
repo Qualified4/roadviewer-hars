@@ -1,7 +1,7 @@
 use super::{
-    Stage, Unsupported,
-    annexb::{Bits, Scanner, Sets, Unit, is_parameter_set, kind},
-    mp4::{Payload, Plan},
+    SalvagePolicy, Stage, TailDrop, TailReason, TrimStats, Unsupported,
+    annexb::{Bits, NAL_LIMIT, SETS_BYTES, SETS_LIMIT, Scanner, Sets, Unit, find_start, framed, is_parameter_set, kind, trim},
+    mp4::{Payload, Plan, SAMPLE_LIMIT},
 };
 use crate::media::{NalHasher, Signature};
 use anyhow::{Context, ensure};
@@ -280,4 +280,519 @@ pub fn remux(
     let _profile = crate::profile::Scope::new("pure_hevc_write");
     super::mp4::write(output, &plan, payload).context(Stage::Write)?;
     Ok(signature)
+}
+
+const PENDING_NAL_LIMIT: usize = 4096;
+const PENDING_BUF_LIMIT: usize = SAMPLE_LIMIT as usize + SETS_BYTES;
+
+struct SpanUnit<'a> {
+    raw: &'a [u8],
+    last: bool,
+    span: usize,
+}
+
+/// Bounded streaming Annex B scanner that tracks exact per-NAL byte spans (including 3/4B start codes)
+/// and detects ambiguous start-code zero padding or leading garbage.
+struct SpanScanner {
+    buffer: Vec<u8>,
+    file_pos: u64,
+    begin: Option<usize>,
+    searched: usize,
+    nal_owned_start: u64,
+    ownership_ambiguous: bool,
+}
+impl SpanScanner {
+    fn new() -> Self {
+        Self {
+            buffer: Vec::new(),
+            file_pos: 0,
+            begin: None,
+            searched: 0,
+            nal_owned_start: 0,
+            ownership_ambiguous: false,
+        }
+    }
+    fn push(
+        &mut self,
+        data: &[u8],
+        mut each: impl FnMut(SpanUnit<'_>) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        self.buffer.extend_from_slice(data);
+        let mut consumed = 0;
+        while let Some(at) = find_start(&self.buffer, self.searched) {
+            let abs_at = self.file_pos + at as u64;
+            if let Some(begin) = self.begin {
+                let raw = &self.buffer[begin..at];
+                let trailing_zeros = raw.iter().rev().take_while(|&&b| b == 0).count();
+                let (prev_end, next_start) = match trailing_zeros {
+                    0 => (abs_at, abs_at),
+                    1 => (abs_at - 1, abs_at - 1),
+                    _ => {
+                        self.ownership_ambiguous = true;
+                        (abs_at - 1, abs_at - 1)
+                    }
+                };
+                let span = usize::try_from(prev_end.saturating_sub(self.nal_owned_start))
+                    .unwrap_or(usize::MAX);
+                each(SpanUnit {
+                    raw,
+                    last: false,
+                    span,
+                })?;
+                self.nal_owned_start = next_start;
+            } else if abs_at == 0 || (abs_at == 1 && self.buffer[0] == 0) {
+                self.nal_owned_start = 0;
+            } else {
+                self.ownership_ambiguous = true;
+                self.nal_owned_start = abs_at;
+            }
+            self.begin = Some(at + 3);
+            self.searched = at + 3;
+            consumed = at + 3;
+        }
+        self.buffer.drain(..consumed);
+        self.file_pos += consumed as u64;
+        self.begin = self.begin.map(|b| b - consumed);
+        self.searched = self
+            .buffer
+            .len()
+            .saturating_sub(2)
+            .max(self.begin.unwrap_or(0));
+        ensure!(
+            self.buffer.len() <= NAL_LIMIT,
+            "NAL unit exceeds bounded memory limit"
+        );
+        Ok(())
+    }
+    fn finish(
+        self,
+        mut each: impl FnMut(SpanUnit<'_>) -> anyhow::Result<()>,
+    ) -> anyhow::Result<bool> {
+        if let Some(begin) = self.begin {
+            let raw = &self.buffer[begin..];
+            let abs_end = self.file_pos + self.buffer.len() as u64;
+            let span = usize::try_from(abs_end.saturating_sub(self.nal_owned_start))
+                .unwrap_or(usize::MAX);
+            each(SpanUnit {
+                raw,
+                last: true,
+                span,
+            })?;
+        }
+        Ok(self.ownership_ambiguous)
+    }
+}
+
+struct PendingNal {
+    offset: usize,
+    len: usize,
+    kind: u8,
+    is_ps: bool,
+    last: bool,
+}
+
+#[derive(Default)]
+struct PendingAu {
+    buf: Vec<u8>,
+    nals: Vec<PendingNal>,
+    sample_bytes: u64,
+    ps_count: usize,
+    ps_bytes: usize,
+    raw_span: u64,
+    open: bool,
+    vcl: usize,
+    starts: usize,
+    first_starts: bool,
+    key: bool,
+    eof_trailing_zero: bool,
+}
+impl PendingAu {
+    fn clear(&mut self) {
+        self.buf.clear();
+        self.nals.clear();
+        self.sample_bytes = 0;
+        self.ps_count = 0;
+        self.ps_bytes = 0;
+        self.raw_span = 0;
+        self.open = false;
+        self.vcl = 0;
+        self.starts = 0;
+        self.first_starts = false;
+        self.key = false;
+        self.eof_trailing_zero = false;
+    }
+}
+
+/// Checks that `short` matches the prefix `long[..short.len()]` AND that the rightmost
+/// order-preserving greedy embedding of `short` into `long` maps every index `i` to `i`.
+/// Runs in O(short.len() + long.len()).
+pub(crate) fn unique_prefix_match(short: &[u64], long: &[u64]) -> bool {
+    let n = short.len();
+    if n == 0 || long.len() <= n || short != &long[..n] {
+        return false;
+    }
+    let mut j = long.len();
+    for i in (0..n).rev() {
+        let mut pos = j;
+        while pos > 0 {
+            pos -= 1;
+            if long[pos] == short[i] {
+                break;
+            }
+        }
+        if pos != i {
+            return false;
+        }
+        j = pos;
+    }
+    true
+}
+
+pub fn remux_salvage(
+    source: &Path,
+    output: &Path,
+    times: &[f64],
+    policy: &SalvagePolicy,
+) -> anyhow::Result<(
+    Signature,
+    TrimStats,
+    TailDrop,
+    crate::terminal_duration::Terminal,
+)> {
+    let log_frames = policy.log_frames;
+    ensure!(
+        times.len() == log_frames && !times.is_empty(),
+        "invalid camera clock"
+    );
+    let max_aus = log_frames
+        .saturating_add(super::MAX_FRAME_DIFF)
+        .min(super::ts::PACKET_LIMIT);
+
+    let (plan, signature, payload, trim_stats, tail, terminal) = (|| {
+        let _profile = crate::profile::Scope::new("pure_hevc_read");
+        let mut hash = NalHasher::new(true);
+        let mut sets = Sets::default();
+        let mut payload = Payload::create(output)?;
+        let mut sizes: Vec<(u64, bool)> = Vec::with_capacity(log_frames.min(4096));
+        let mut au_raw_bytes: Vec<u64> = Vec::with_capacity(log_frames.min(4096));
+        let mut cached_entry: Option<SampleEntry> = None;
+        let mut pending = PendingAu::default();
+        let mut tail = TailDrop::default();
+        let mut eof_tail_dropped = false;
+        let mut eof_trailing_zero_committed = false;
+
+        let commit_pending = |pending: &mut PendingAu,
+                                  sets: &mut Sets,
+                                  hash: &mut NalHasher,
+                                  payload: &mut Payload,
+                                  sizes: &mut Vec<(u64, bool)>,
+                                  au_raw_bytes: &mut Vec<u64>,
+                                  cached_entry: &mut Option<SampleEntry>,
+                                  eof_trailing_zero_committed: &mut bool|
+         -> anyhow::Result<()> {
+            ensure!(
+                pending.vcl > 0 && pending.first_starts && pending.starts == 1,
+                "MP4 sample is not one picture"
+            );
+            let idx = au_raw_bytes.len();
+            ensure!(
+                idx < max_aus,
+                "invalid HEVC packet count or corrupt packet"
+            );
+            if idx == 0 {
+                ensure!(pending.key, "first HEVC picture is not a keyframe");
+            }
+            if idx < log_frames {
+                for nal in &pending.nals {
+                    let raw = &pending.buf[nal.offset..nal.offset + nal.len];
+                    if nal.is_ps {
+                        if idx == 0 {
+                            sets.add(nal.kind, raw)?;
+                        }
+                        hash.unit(raw)?;
+                    } else {
+                        let sample = if nal.last { raw } else { framed(raw) };
+                        hash.unit(raw)?;
+                        payload.nal(sample)?;
+                    }
+                }
+                if idx == 0 {
+                    *cached_entry = Some(entry(&sets.configuration())?);
+                }
+                sizes.push((payload.end_sample(), pending.key));
+            }
+            if pending.eof_trailing_zero {
+                *eof_trailing_zero_committed = true;
+            }
+            au_raw_bytes.push(pending.raw_span);
+            pending.clear();
+            Ok(())
+        };
+
+        let mut on = |u: SpanUnit<'_>| -> anyhow::Result<()> {
+            ensure!(
+                u.raw.len() <= NAL_LIMIT,
+                "NAL unit exceeds bounded memory limit"
+            );
+            let body = trim(u.raw);
+            if body.len() < 2 {
+                if u.last {
+                    let dropped = pending
+                        .raw_span
+                        .saturating_add(u.span as u64);
+                    pending.clear();
+                    eof_tail_dropped = true;
+                    tail = TailDrop {
+                        reason: Some(TailReason::TruncatedNal),
+                        partial_bytes: usize::try_from(dropped).unwrap_or(usize::MAX),
+                    };
+                    return Ok(());
+                }
+                anyhow::bail!("truncated NAL unit");
+            }
+            let nal_kind = (body[0] >> 1) & 63;
+            ensure!(
+                body[0] & 0x80 == 0 || !is_parameter_set(nal_kind, true),
+                "forbidden NAL header bit"
+            );
+            if nal_kind < 32 && body.len() <= 2 {
+                if u.last {
+                    let dropped = pending
+                        .raw_span
+                        .saturating_add(u.span as u64);
+                    pending.clear();
+                    eof_tail_dropped = true;
+                    tail = TailDrop {
+                        reason: Some(TailReason::TruncatedNal),
+                        partial_bytes: usize::try_from(dropped).unwrap_or(usize::MAX),
+                    };
+                    return Ok(());
+                }
+                anyhow::bail!("truncated slice header");
+            }
+            let slice = nal_kind <= 9 || (16..=21).contains(&nal_kind);
+            let starts_au = matches!(nal_kind, 32..=37 | 39 | 41..=44 | 48..=55)
+                || (slice && body[2] & 0x80 != 0);
+            if starts_au && pending.vcl > 0 {
+                commit_pending(
+                    &mut pending,
+                    &mut sets,
+                    &mut hash,
+                    &mut payload,
+                    &mut sizes,
+                    &mut au_raw_bytes,
+                    &mut cached_entry,
+                    &mut eof_trailing_zero_committed,
+                )?;
+            }
+
+            let is_ps = is_parameter_set(nal_kind, true);
+            ensure!(
+                pending.nals.len() < PENDING_NAL_LIMIT,
+                "invalid video packet or inspection limit"
+            );
+            let _next_buf = pending
+                .buf
+                .len()
+                .checked_add(u.raw.len())
+                .filter(|&n| n <= PENDING_BUF_LIMIT)
+                .context("invalid video packet or inspection limit")?;
+
+            if is_ps {
+                if au_raw_bytes.is_empty() {
+                    let next_count = pending
+                        .ps_count
+                        .checked_add(1)
+                        .filter(|&n| n <= SETS_LIMIT)
+                        .context("too many parameter sets before the first picture")?;
+                    let next_bytes = pending
+                        .ps_bytes
+                        .checked_add(u.raw.len())
+                        .filter(|&n| n <= SETS_BYTES)
+                        .context("too many parameter sets before the first picture")?;
+                    pending.ps_count = next_count;
+                    pending.ps_bytes = next_bytes;
+                } else if !sets.contains(nal_kind, u.raw) {
+                    return Err(Unsupported("HEVC parameter sets change mid-stream").into());
+                }
+            } else {
+                let sample_len = if u.last {
+                    u.raw.len()
+                } else {
+                    framed(u.raw).len()
+                };
+                ensure!(
+                    sample_len > 0 && sample_len <= NAL_LIMIT,
+                    "NAL unit exceeds bounded memory limit"
+                );
+                let nal_sample_bytes = 4u64
+                    .checked_add(sample_len as u64)
+                    .context("invalid video packet or inspection limit")?;
+                let next_sample_bytes = pending
+                    .sample_bytes
+                    .checked_add(nal_sample_bytes)
+                    .filter(|&n| n <= SAMPLE_LIMIT)
+                    .context("invalid video packet or inspection limit")?;
+                pending.sample_bytes = next_sample_bytes;
+            }
+
+            let offset = pending.buf.len();
+            pending.buf.extend_from_slice(u.raw);
+            pending.nals.push(PendingNal {
+                offset,
+                len: u.raw.len(),
+                kind: nal_kind,
+                is_ps,
+                last: u.last,
+            });
+            pending.raw_span = pending
+                .raw_span
+                .checked_add(u.span as u64)
+                .context("invalid video packet or inspection limit")?;
+            if u.last && u.raw.last() == Some(&0) {
+                pending.eof_trailing_zero = true;
+            }
+            if !is_ps {
+                pending.open = true;
+                if nal_kind < 32 {
+                    let vcl_starts = body[2] & 0x80 != 0;
+                    if pending.vcl == 0 {
+                        pending.first_starts = vcl_starts;
+                    }
+                    pending.vcl += 1;
+                    pending.starts += usize::from(vcl_starts);
+                    pending.key |= (16..=23).contains(&nal_kind);
+                }
+            }
+            Ok(())
+        };
+
+        let mut file = std::fs::File::open(source)?;
+        let mut scanner = SpanScanner::new();
+        let mut chunk = vec![0u8; READ_CHUNK];
+        loop {
+            let n = file.read(&mut chunk)?;
+            if n == 0 {
+                break;
+            }
+            scanner.push(&chunk[..n], &mut on)?;
+        }
+        let mut ownership_ambiguous = scanner.finish(&mut on)?;
+        if !eof_tail_dropped {
+            if pending.vcl > 0 {
+                commit_pending(
+                    &mut pending,
+                    &mut sets,
+                    &mut hash,
+                    &mut payload,
+                    &mut sizes,
+                    &mut au_raw_bytes,
+                    &mut cached_entry,
+                    &mut eof_trailing_zero_committed,
+                )?;
+            } else if pending.open {
+                let dropped = pending.raw_span;
+                pending.clear();
+                tail = TailDrop {
+                    reason: Some(TailReason::TrailingNonVcl),
+                    partial_bytes: usize::try_from(dropped).unwrap_or(usize::MAX),
+                };
+            }
+        }
+        if eof_trailing_zero_committed {
+            ownership_ambiguous = true;
+        }
+
+        let source_frames = au_raw_bytes.len();
+        let kept = super::check_salvage_counts(source_frames, log_frames)?;
+        if source_frames != log_frames {
+            let normal_rotation = log_frames >= 1180
+                && policy.has_next_camera_frame
+                && !policy.log_truncated
+                && !tail.is_dropped();
+            ensure!(
+                !normal_rotation,
+                "HEVC frame count differs from logged clock"
+            );
+            ensure!(
+                !ownership_ambiguous,
+                "HEVC frame byte span ownership is ambiguous"
+            );
+            let log_lens = policy
+                .log_lens
+                .as_deref()
+                .filter(|lens| lens.len() == log_frames && lens.iter().all(|&l| l > 0))
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "HEVC frame count differs from logged clock without frame byte lengths"
+                    )
+                })?;
+            let matched = if source_frames < log_frames {
+                unique_prefix_match(&au_raw_bytes, log_lens)
+            } else {
+                unique_prefix_match(log_lens, &au_raw_bytes)
+            };
+            ensure!(
+                matched,
+                "HEVC frame byte lengths do not uniquely match prefix"
+            );
+        }
+
+        let signature = hash.finish()?;
+        let entry = match cached_entry {
+            Some(e) => e,
+            None => entry(&sets.configuration())?,
+        };
+        let prefix_times = &times[..kept];
+        let stamps_u64 = prefix_times
+            .iter()
+            .map(|t| (t * f64::from(TIMESCALE)).round_ties_even() as u64)
+            .collect::<Vec<_>>();
+        let stamps_i64 = prefix_times
+            .iter()
+            .map(|t| (t * f64::from(TIMESCALE)).round_ties_even() as i64)
+            .collect::<Vec<_>>();
+        ensure!(
+            stamps_u64.windows(2).all(|s| s[1] > s[0]),
+            "invalid camera clock"
+        );
+        if stamps_u64.first() != Some(&0) {
+            return Err(Unsupported("HEVC clock does not start at zero").into());
+        }
+        let effective_next_ns = if kept < log_frames {
+            policy.gap_ns.get(kept - 1).copied().filter(|&g| g > 0)
+        } else {
+            policy.next_frame_ns.filter(|&g| g > 0)
+        };
+        let terminal =
+            crate::terminal_duration::decide(&stamps_i64, TIMESCALE, effective_next_ns)?;
+        let terminal_u32 = u32::try_from(terminal.ticks)
+            .ok()
+            .filter(|t| *t > 0)
+            .ok_or(Unsupported("last sample duration"))?;
+        ensure!(sizes.len() == kept, "HEVC frame count differs from logged clock");
+        let samples = sizes
+            .iter()
+            .enumerate()
+            .map(|(i, &(size, key))| {
+                let duration = match stamps_u64.get(i + 1) {
+                    Some(next) => u32::try_from(next - stamps_u64[i])
+                        .context("HEVC sample duration overflow")?,
+                    None => terminal_u32,
+                };
+                Ok((size, duration, key))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let plan = Plan {
+            entry,
+            timescale: TIMESCALE,
+            samples,
+        };
+        let trim_stats = TrimStats::from_counts(source_frames, log_frames, kept, &tail);
+        anyhow::Ok((plan, signature, payload, trim_stats, tail, terminal))
+    })()
+    .context(Stage::Read)?;
+    let _profile = crate::profile::Scope::new("pure_hevc_write");
+    super::mp4::write(output, &plan, payload).context(Stage::Write)?;
+    Ok((signature, trim_stats, tail, terminal))
 }
