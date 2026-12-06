@@ -1790,9 +1790,13 @@ async fn original(
         _ => None,
     };
     if let Some((mp4, source)) = raw_camera {
+        enum PinnedSource {
+            File(std::fs::File),
+            Remote(crate::archive::resolve::RemoteFile),
+        }
         let lock = app.store.record_lock(&id).await;
         for attempt in 0..2 {
-            let (folder, meta, generation, retained_source, lease, offset) = {
+            let (folder, meta, generation, pinned_source, lease, offset) = {
                 let _guard = lock.lock().await;
                 let folder = app.store.folder(&id).await?;
                 let meta = app.store.meta(&id).await?;
@@ -1840,37 +1844,51 @@ async fn original(
                             Source::Path(path)
                         }
                     };
+                // Pin the verified non-trimmed local/NAS file descriptor while still holding
+                // `record_lock`, eliminating post-lock generation swap TOCTOU before reverse export.
+                let pinned_source = match retained_source {
+                    Source::Path(path) => PinnedSource::File(pin_media_file(&folder, &path).await?),
+                    Source::Remote(file) => PinnedSource::Remote(file),
+                };
                 let offset = meta["video_origins"][source].as_f64().unwrap_or(0.);
-                (folder, meta, generation, retained_source, lease, offset)
+                (folder, meta, generation, pinned_source, lease, offset)
             };
-            let mut staged = None;
-            let retained = match retained_source {
-                Source::Path(path) => path,
-                Source::Remote(file) => {
-                    match crate::media_read::stage(&app.archive, &folder, &file).await {
-                        Ok(copy) => staged.insert(copy).path().to_owned(),
-                        Err(e) => return Ok(e.into_response()),
-                    }
-                }
-            };
-            media_file_check(&folder, &retained).await?;
-            // Confirm generation did not change between decision and export.
-            {
-                let _guard = lock.lock().await;
-                let current = app.store.meta(&id).await?;
-                if current["conversion_id"] != generation {
-                    if attempt == 0 {
-                        continue;
-                    }
-                    return Ok(crate::parity::Fail::new(
-                        StatusCode::CONFLICT,
-                        "original_unavailable",
-                        "요청한 원본 형식 파일을 만들 수 없습니다.",
-                    )
-                    .into_response());
-                }
-            }
             let exports = app.store.root.join(".exports");
+            let (retained, staged) = match pinned_source {
+                PinnedSource::File(pinned) => {
+                    let temp = materialize_pinned(&exports, pinned)
+                        .await
+                        .map_err(|_| bad("media_export_failed"))?;
+                    (temp.path().to_owned(), Some(temp))
+                }
+                PinnedSource::Remote(file) => {
+                    let copy = match crate::media_read::stage(&app.archive, &folder, &file).await {
+                        Ok(copy) => copy,
+                        Err(e) => return Ok(e.into_response()),
+                    };
+                    let path = copy.path().to_owned();
+                    media_file_check(&folder, &path).await?;
+                    // Confirm generation did not change while staging the remote file.
+                    let _guard = lock.lock().await;
+                    let current = app.store.meta(&id).await?;
+                    if current["conversion_id"] != generation
+                        || crate::listing::camera_trimmed_for_download(&folder, &current, source)
+                    {
+                        drop(_guard);
+                        copy.remove().await;
+                        if attempt == 0 {
+                            continue;
+                        }
+                        return Ok(crate::parity::Fail::new(
+                            StatusCode::CONFLICT,
+                            "original_unavailable",
+                            "요청한 원본 형식 파일을 만들 수 없습니다.",
+                        )
+                        .into_response());
+                    }
+                    (path, Some(copy))
+                }
+            };
             tokio::fs::create_dir_all(&exports).await?;
             #[cfg(unix)]
             {
@@ -1980,6 +1998,57 @@ async fn media_file_check(folder: &std::path::Path, path: &std::path::Path) -> R
         _ => Err(missing("not_found")),
     }
 }
+
+/// Opens `path` as an inode-pinned `std::fs::File` after verifying `media_file_check`, so callers
+/// holding `record_lock` can pin the verified non-trimmed generation's MP4 before releasing the lock.
+pub(crate) async fn pin_media_file(
+    folder: &std::path::Path,
+    path: &std::path::Path,
+) -> Result<std::fs::File> {
+    media_file_check(folder, path).await?;
+    let owned = path.to_owned();
+    match tokio::task::spawn_blocking(move || {
+        let file = std::fs::File::open(&owned)?;
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "not a regular file",
+            ));
+        }
+        Ok(file)
+    })
+    .await
+    {
+        Ok(Ok(file)) => Ok(file),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Err(missing("not_found")),
+        _ => Err(bad("media_export_failed")),
+    }
+}
+
+/// Copies an already inode-pinned `File` into a private `.exports` temporary file so both
+/// in-process and worker-subprocess reverse exports read the exact pinned generation's bytes.
+pub(crate) async fn materialize_pinned(
+    exports: &std::path::Path,
+    mut pinned: std::fs::File,
+) -> anyhow::Result<crate::media_read::Temporary> {
+    tokio::fs::create_dir_all(exports).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(exports, std::fs::Permissions::from_mode(0o700)).await?;
+    }
+    let temp = crate::media_read::Temporary::file(
+        exports.join(format!("{}.src.mp4", crate::store::id())),
+    );
+    let dest_path = temp.path().to_owned();
+    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        let mut out = std::fs::File::create(&dest_path)?;
+        std::io::copy(&mut pinned, &mut out)?;
+        Ok(())
+    })
+    .await??;
+    Ok(temp)
+}
 fn media_mime(kind: &str) -> &'static str {
     if kind.ends_with(".mp4") {
         "video/mp4"
@@ -2060,4 +2129,43 @@ async fn download_camera(
             .insert(h::CACHE_CONTROL, "no-store".parse().unwrap());
     }
     Ok(response)
+}
+
+#[cfg(test)]
+mod pin_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pin_media_file_survives_atomic_prepared_swap() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("rec1");
+        let prepared = folder.join("prepared");
+        let exports = dir.path().join(".exports");
+        std::fs::create_dir_all(&prepared).unwrap();
+        let mp4 = prepared.join("fcamera.mp4");
+        let original_bytes = b"verified-generation-1-normal-mp4-payload";
+        std::fs::write(&mp4, original_bytes).unwrap();
+
+        // Pin under lock before another generation atomically swaps `prepared/`.
+        let pinned = pin_media_file(&folder, &mp4).await.unwrap();
+
+        let next_prepared = folder.join(".convert-gen2");
+        let backup = folder.join(".previous-gen2");
+        std::fs::create_dir_all(&next_prepared).unwrap();
+        std::fs::write(
+            next_prepared.join("fcamera.mp4"),
+            b"trimmed-generation-2-replacement",
+        )
+        .unwrap();
+        std::fs::rename(&prepared, &backup).unwrap();
+        std::fs::rename(&next_prepared, &prepared).unwrap();
+        std::fs::remove_dir_all(&backup).unwrap();
+
+        // Materializing the pinned fd MUST still read generation 1's exact bytes!
+        let temp = materialize_pinned(&exports, pinned).await.unwrap();
+        assert_eq!(std::fs::read(temp.path()).unwrap(), original_bytes);
+        let temp_path = temp.path().to_owned();
+        temp.remove().await;
+        assert!(!temp_path.exists());
+    }
 }

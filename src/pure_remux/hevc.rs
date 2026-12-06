@@ -289,17 +289,23 @@ struct SpanUnit<'a> {
     raw: &'a [u8],
     last: bool,
     span: usize,
+    /// True when the boundary immediately before this NAL had >= 2 trailing zero bytes
+    /// before `00 00 01` (beyond the single zero of a 4-byte Annex B start code).
+    ambiguous_boundary_before: bool,
 }
 
 /// Bounded streaming Annex B scanner that tracks exact per-NAL byte spans (including 3/4B start codes)
-/// and detects ambiguous start-code zero padding or leading garbage.
+/// and reports leading garbage as well as per-boundary extra zero padding so intra-AU boundaries
+/// (such as openpilot's `CODECCONFIG` PPS trailing `0x00` before an IDR 4B start code) are
+/// distinguished from inter-AU boundary ambiguity.
 struct SpanScanner {
     buffer: Vec<u8>,
     file_pos: u64,
     begin: Option<usize>,
     searched: usize,
     nal_owned_start: u64,
-    ownership_ambiguous: bool,
+    leading_garbage: bool,
+    pending_boundary_ambiguous: bool,
 }
 impl SpanScanner {
     fn new() -> Self {
@@ -309,7 +315,8 @@ impl SpanScanner {
             begin: None,
             searched: 0,
             nal_owned_start: 0,
-            ownership_ambiguous: false,
+            leading_garbage: false,
+            pending_boundary_ambiguous: false,
         }
     }
     fn push(
@@ -324,26 +331,26 @@ impl SpanScanner {
             if let Some(begin) = self.begin {
                 let raw = &self.buffer[begin..at];
                 let trailing_zeros = raw.iter().rev().take_while(|&&b| b == 0).count();
-                let (prev_end, next_start) = match trailing_zeros {
-                    0 => (abs_at, abs_at),
-                    1 => (abs_at - 1, abs_at - 1),
-                    _ => {
-                        self.ownership_ambiguous = true;
-                        (abs_at - 1, abs_at - 1)
-                    }
+                let (prev_end, next_start) = if trailing_zeros == 0 {
+                    (abs_at, abs_at)
+                } else {
+                    (abs_at - 1, abs_at - 1)
                 };
                 let span = usize::try_from(prev_end.saturating_sub(self.nal_owned_start))
                     .unwrap_or(usize::MAX);
+                let ambiguous_boundary_before = self.pending_boundary_ambiguous;
+                self.pending_boundary_ambiguous = trailing_zeros >= 2;
                 each(SpanUnit {
                     raw,
                     last: false,
                     span,
+                    ambiguous_boundary_before,
                 })?;
                 self.nal_owned_start = next_start;
             } else if abs_at == 0 || (abs_at == 1 && self.buffer[0] == 0) {
                 self.nal_owned_start = 0;
             } else {
-                self.ownership_ambiguous = true;
+                self.leading_garbage = true;
                 self.nal_owned_start = abs_at;
             }
             self.begin = Some(at + 3);
@@ -377,9 +384,10 @@ impl SpanScanner {
                 raw,
                 last: true,
                 span,
+                ambiguous_boundary_before: self.pending_boundary_ambiguous,
             })?;
         }
-        Ok(self.ownership_ambiguous)
+        Ok(self.leading_garbage)
     }
 }
 
@@ -399,6 +407,7 @@ struct PendingAu {
     ps_count: usize,
     ps_bytes: usize,
     raw_span: u64,
+    payload_span: u64,
     open: bool,
     vcl: usize,
     starts: usize,
@@ -414,6 +423,7 @@ impl PendingAu {
         self.ps_count = 0;
         self.ps_bytes = 0;
         self.raw_span = 0;
+        self.payload_span = 0;
         self.open = false;
         self.vcl = 0;
         self.starts = 0;
@@ -470,16 +480,19 @@ pub fn remux_salvage(
 
     let (plan, signature, payload, trim_stats, tail, terminal) = (|| {
         let _profile = crate::profile::Scope::new("pure_hevc_read");
+        let mut raw_hash = NalHasher::new(true);
         let mut hash = NalHasher::new(true);
         let mut sets = Sets::default();
         let mut payload = Payload::create(output)?;
         let mut sizes: Vec<(u64, bool)> = Vec::with_capacity(log_frames.min(4096));
         let mut au_raw_bytes: Vec<u64> = Vec::with_capacity(log_frames.min(4096));
+        let mut au_payload_bytes: Vec<u64> = Vec::with_capacity(log_frames.min(4096));
         let mut cached_entry: Option<SampleEntry> = None;
         let mut pending = PendingAu::default();
         let mut tail = TailDrop::default();
         let mut eof_tail_dropped = false;
-        let mut eof_trailing_zero_committed = false;
+        let mut eof_trailing_zero_in_prefix = false;
+        let mut inter_au_ambiguous = false;
 
         let commit_pending = |pending: &mut PendingAu,
                                   sets: &mut Sets,
@@ -487,8 +500,9 @@ pub fn remux_salvage(
                                   payload: &mut Payload,
                                   sizes: &mut Vec<(u64, bool)>,
                                   au_raw_bytes: &mut Vec<u64>,
+                                  au_payload_bytes: &mut Vec<u64>,
                                   cached_entry: &mut Option<SampleEntry>,
-                                  eof_trailing_zero_committed: &mut bool|
+                                  eof_trailing_zero_in_prefix: &mut bool|
          -> anyhow::Result<()> {
             ensure!(
                 pending.vcl > 0 && pending.first_starts && pending.starts == 1,
@@ -520,11 +534,12 @@ pub fn remux_salvage(
                     *cached_entry = Some(entry(&sets.configuration())?);
                 }
                 sizes.push((payload.end_sample(), pending.key));
-            }
-            if pending.eof_trailing_zero {
-                *eof_trailing_zero_committed = true;
+                if pending.eof_trailing_zero {
+                    *eof_trailing_zero_in_prefix = true;
+                }
             }
             au_raw_bytes.push(pending.raw_span);
+            au_payload_bytes.push(pending.payload_span);
             pending.clear();
             Ok(())
         };
@@ -574,6 +589,9 @@ pub fn remux_salvage(
             let starts_au = matches!(nal_kind, 32..=37 | 39 | 41..=44 | 48..=55)
                 || (slice && body[2] & 0x80 != 0);
             if starts_au && pending.vcl > 0 {
+                if u.ambiguous_boundary_before {
+                    inter_au_ambiguous = true;
+                }
                 commit_pending(
                     &mut pending,
                     &mut sets,
@@ -581,8 +599,9 @@ pub fn remux_salvage(
                     &mut payload,
                     &mut sizes,
                     &mut au_raw_bytes,
+                    &mut au_payload_bytes,
                     &mut cached_entry,
-                    &mut eof_trailing_zero_committed,
+                    &mut eof_trailing_zero_in_prefix,
                 )?;
             }
 
@@ -649,6 +668,12 @@ pub fn remux_salvage(
                 .raw_span
                 .checked_add(u.span as u64)
                 .context("invalid video packet or inspection limit")?;
+            if !is_ps {
+                pending.payload_span = pending
+                    .payload_span
+                    .checked_add(u.span as u64)
+                    .context("invalid video packet or inspection limit")?;
+            }
             if u.last && u.raw.last() == Some(&0) {
                 pending.eof_trailing_zero = true;
             }
@@ -676,20 +701,56 @@ pub fn remux_salvage(
                 break;
             }
             scanner.push(&chunk[..n], &mut on)?;
+            raw_hash.feed(&chunk[..n])?;
         }
-        let mut ownership_ambiguous = scanner.finish(&mut on)?;
+        let leading_garbage = scanner.finish(&mut on)?;
+        let valid_log_lens = policy
+            .log_lens
+            .as_deref()
+            .filter(|lens| lens.len() == log_frames && lens.iter().all(|&l| l > 0));
         if !eof_tail_dropped {
             if pending.vcl > 0 {
-                commit_pending(
-                    &mut pending,
-                    &mut sets,
-                    &mut hash,
-                    &mut payload,
-                    &mut sizes,
-                    &mut au_raw_bytes,
-                    &mut cached_entry,
-                    &mut eof_trailing_zero_committed,
-                )?;
+                let idx = au_raw_bytes.len();
+                let truncated_last_body = valid_log_lens.is_some_and(|log_lens| {
+                    if idx >= log_frames {
+                        return false;
+                    }
+                    if idx == 0 {
+                        pending.payload_span < log_lens[0] && pending.raw_span != log_lens[0]
+                    } else {
+                        (au_payload_bytes.as_slice() == &log_lens[..idx]
+                            && pending.payload_span < log_lens[idx])
+                            || (au_raw_bytes.as_slice() == &log_lens[..idx]
+                                && pending.raw_span < log_lens[idx])
+                    }
+                });
+                if truncated_last_body {
+                    ensure!(
+                        pending.first_starts && pending.starts == 1,
+                        "MP4 sample is not one picture"
+                    );
+                    if idx == 0 {
+                        ensure!(pending.key, "first HEVC picture is not a keyframe");
+                    }
+                    let dropped = pending.raw_span;
+                    pending.clear();
+                    tail = TailDrop {
+                        reason: Some(TailReason::TruncatedNal),
+                        partial_bytes: usize::try_from(dropped).unwrap_or(usize::MAX),
+                    };
+                } else {
+                    commit_pending(
+                        &mut pending,
+                        &mut sets,
+                        &mut hash,
+                        &mut payload,
+                        &mut sizes,
+                        &mut au_raw_bytes,
+                        &mut au_payload_bytes,
+                        &mut cached_entry,
+                        &mut eof_trailing_zero_in_prefix,
+                    )?;
+                }
             } else if pending.open {
                 let dropped = pending.raw_span;
                 pending.clear();
@@ -698,9 +759,6 @@ pub fn remux_salvage(
                     partial_bytes: usize::try_from(dropped).unwrap_or(usize::MAX),
                 };
             }
-        }
-        if eof_trailing_zero_committed {
-            ownership_ambiguous = true;
         }
 
         let source_frames = au_raw_bytes.len();
@@ -714,23 +772,24 @@ pub fn remux_salvage(
                 !normal_rotation,
                 "HEVC frame count differs from logged clock"
             );
+            let ownership_ambiguous = leading_garbage
+                || inter_au_ambiguous
+                || (source_frames < log_frames && eof_trailing_zero_in_prefix);
             ensure!(
                 !ownership_ambiguous,
                 "HEVC frame byte span ownership is ambiguous"
             );
-            let log_lens = policy
-                .log_lens
-                .as_deref()
-                .filter(|lens| lens.len() == log_frames && lens.iter().all(|&l| l > 0))
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "HEVC frame count differs from logged clock without frame byte lengths"
-                    )
-                })?;
+            let log_lens = valid_log_lens.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "HEVC frame count differs from logged clock without frame byte lengths"
+                )
+            })?;
             let matched = if source_frames < log_frames {
-                unique_prefix_match(&au_raw_bytes, log_lens)
+                unique_prefix_match(&au_payload_bytes, log_lens)
+                    || unique_prefix_match(&au_raw_bytes, log_lens)
             } else {
-                unique_prefix_match(log_lens, &au_raw_bytes)
+                unique_prefix_match(log_lens, &au_payload_bytes)
+                    || unique_prefix_match(log_lens, &au_raw_bytes)
             };
             ensure!(
                 matched,
@@ -738,7 +797,17 @@ pub fn remux_salvage(
             );
         }
 
-        let signature = hash.finish()?;
+        let commit_signature = hash.finish()?;
+        let signature = if source_frames == log_frames && !tail.is_dropped() {
+            let independent = raw_hash.finish()?;
+            ensure!(
+                independent == commit_signature,
+                "HEVC independent input signature mismatch"
+            );
+            independent
+        } else {
+            commit_signature
+        };
         let entry = match cached_entry {
             Some(e) => e,
             None => entry(&sets.configuration())?,

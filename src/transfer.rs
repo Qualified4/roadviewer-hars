@@ -1475,8 +1475,9 @@ async fn download_selected(
         let id = meta["id"].as_str().unwrap_or("");
         let (path, remote, temporary) = match (export, found) {
             (Some(export), found) => {
-                // Verify generation did not change before running reverse export.
-                {
+                // Verify generation did not change and pin local/NAS file descriptor while
+                // holding `record_lock`, preventing post-lock generation swap TOCTOU.
+                let pinned_file = {
                     let lock = app.store.record_lock(id).await;
                     let _guard = lock.lock().await;
                     let current = app.store.meta(id).await?;
@@ -1490,22 +1491,43 @@ async fn download_selected(
                             "요청한 원본 형식 파일을 만들 수 없습니다.",
                         ));
                     }
-                }
+                    match &found {
+                        Source::Path(p) => match crate::http::pin_media_file(&folder, p).await {
+                            Ok(file) => Some(file),
+                            Err(e) => {
+                                remove_temporaries(&members).await;
+                                return Err(e.into());
+                            }
+                        },
+                        Source::Remote(_) => None,
+                    }
+                };
                 let ext = if export.original == "qcamera.ts" {
                     "ts"
                 } else {
                     "hevc"
                 };
-                // One to export from a path is staged first, verified (Python `open_downloads`).
-                let (input, staged) = match found {
-                    Source::Path(p) => (p, None),
-                    Source::Remote(r) => match media_read::stage(&app.archive, &folder, &r).await {
+                // Materialize the inode-pinned file (or stage the immutable remote file) before export.
+                let (input, staged) = match (pinned_file, found) {
+                    (Some(file), _) => match crate::http::materialize_pinned(&exports, file).await {
+                        Ok(temp) => (temp.path().to_owned(), Some(temp)),
+                        Err(_) => {
+                            remove_temporaries(&members).await;
+                            return Err(ApiError(
+                                StatusCode::BAD_REQUEST,
+                                "media_export_failed",
+                            )
+                            .into());
+                        }
+                    },
+                    (None, Source::Remote(r)) => match media_read::stage(&app.archive, &folder, &r).await {
                         Ok(copy) => (copy.path().to_owned(), Some(copy)),
                         Err(e) => {
                             remove_temporaries(&members).await;
                             return Ok(e.into_response());
                         }
                     },
+                    (None, Source::Path(_)) => unreachable!("Source::Path is always pinned under lock"),
                 };
                 let output = exports.join(format!("{}.{ext}", crate::store::id()));
                 let exported = match tokio::fs::create_dir_all(&exports).await {
