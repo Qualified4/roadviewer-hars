@@ -117,6 +117,71 @@ async function checkRemovalRefresh(browser){
  }
 }
 
+async function checkWaitingUploadAndStalePrepared(browser){
+ const context=await browser.newContext({viewport:{width:390,height:844},reducedMotion:'reduce'}),page=await context.newPage(),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ const drive='000004ad--1122334455',mb=1048576;
+ let waitingProgress={stage:'waiting_upload',percent:0};
+ const makeLogs=()=>[
+  {id:'wait_stale',name:`${drive}--0`,status:'queued',progress:waitingProgress,prepared_stale:true,uploaded:1700000004,duration:60,bytes:50*mb,prepared_bytes:40*mb,video:true},
+  {id:'plain_queued',name:`${drive}--1`,status:'queued',uploaded:1700000003,duration:60,bytes:50*mb,prepared_bytes:10*mb,video:true},
+  {id:'mem_stale',name:`${drive}--2`,status:'processing',progress:{stage:'waiting_memory',percent:0},prepared_stale:true,uploaded:1700000002,duration:60,bytes:50*mb,prepared_bytes:20*mb,video:true},
+  {id:'ready_row',name:`${drive}--3`,status:'ready',prepared_stale:true,uploaded:1700000001,duration:60,bytes:50*mb,prepared_bytes:40*mb,video:true},
+ ];
+ await page.route('https://rv.test/**',route=>{
+  const p=new URL(route.request().url()).pathname;
+  if(p==='/api/logs')return route.fulfill({json:{view:'summary',logs:makeLogs(),concurrency:1,auto_convert:true,keep_original_video:true,max_upload_mb:512,storage_used_bytes:310*mb}});
+  if(p==='/api/progress')return route.fulfill({json:{progress:{...(waitingProgress?{wait_stale:waitingProgress}:{}),mem_stale:{stage:'waiting_memory',percent:0}}}});
+  if(p==='/api/settings/storage')return route.fulfill({status:404,json:{error:'not_found'}});
+  const name=p==='/'?'library.html':p.replace('/assets/',''),file='roadviewer/app/web/'+name;
+  if(!fs.existsSync(file))return route.abort();
+  return route.fulfill({path:file});
+ });
+ try{
+  await page.goto('https://rv.test/');
+  const card=page.locator(`.log-route[data-route="${drive}"]`);
+  await card.waitFor();
+  assert((await card.locator('.route-seg[data-id="wait_stale"]').getAttribute('title')).includes('업로드 완료 대기 중'));
+  if(!(await card.evaluate(e=>e.open)))await card.getByRole('button',{name:'구간 펼치기'}).click();
+  const waitRow=card.locator('.log-row[data-id="wait_stale"]');
+  await waitRow.waitFor();
+  assert.equal(await waitRow.locator('.state').textContent(),'업로드 완료 대기 중');
+  const waitMeta=await waitRow.locator('.log-meta').textContent();
+  assert(waitMeta.includes('이전 변환 40.0 MB'),waitMeta);
+  assert(!waitMeta.includes('· 변환 40.0 MB'),waitMeta);
+
+  const plainRow=card.locator('.log-row[data-id="plain_queued"]');
+  assert.equal(await plainRow.locator('.state').textContent(),'대기 중');
+  const plainMeta=await plainRow.locator('.log-meta').textContent();
+  assert(plainMeta.includes('· 변환 10.0 MB'),plainMeta);
+  assert(!plainMeta.includes('이전 변환'),plainMeta);
+
+  const memRow=card.locator('.log-row[data-id="mem_stale"]');
+  assert.equal(await memRow.locator('.state').textContent(),'메모리 대기 중');
+  assert((await memRow.locator('.log-meta').textContent()).includes('이전 변환 20.0 MB'));
+
+  const readyRow=card.locator('.log-row[data-id="ready_row"]');
+  assert.equal(await readyRow.locator('.state').textContent(),'재생 가능');
+  const readyMeta=await readyRow.locator('.log-meta').textContent();
+  assert(readyMeta.includes('· 변환 40.0 MB'),readyMeta);
+  assert(!readyMeta.includes('이전 변환'),readyMeta);
+
+  // Clearing waiting_upload restores plain queued label via /api/progress and /api/logs.
+  waitingProgress=null;
+  await page.evaluate(()=>refreshProgress());
+  assert.equal(await waitRow.locator('.state').textContent(),'대기 중');
+  waitingProgress={stage:'waiting_upload',percent:0};
+  await page.evaluate(()=>refresh());
+  assert.equal(await waitRow.locator('.state').textContent(),'업로드 완료 대기 중');
+
+  for(const width of [320,390,1280]){
+   await page.setViewportSize({width,height:844});
+   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`no horizontal overflow at ${width}px`);
+  }
+  assert.deepEqual(errors,[]);
+ }finally{await context.close()}
+}
+
 (async()=>{
  const browser=await chromium.launch({headless:true});
  try{
@@ -180,6 +245,7 @@ async function checkRemovalRefresh(browser){
   for(const width of [320,390,1280]){await page.setViewportSize({width,height:844});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));const box=await page.locator('.log-row .recording-menu').boundingBox();assert(box.x>=0&&box.x+box.width<=width);}
   await page.getByRole('button',{name:'완전 삭제',exact:true}).click();await page.waitForFunction(()=>document.querySelectorAll('.log-row').length===0);assert.equal(deleted,1);assert.deepEqual(errors,[]);
   await checkRemovalRefresh(browser);
-  console.log('PASS: automatic conversion toggle, persistence/error rollback, guide, convert/remove states, complete delete, responsive widths and removal refresh races');
+  await checkWaitingUploadAndStalePrepared(browser);
+  console.log('PASS: automatic conversion toggle, persistence/error rollback, guide, convert/remove states, complete delete, responsive widths, removal refresh races and waiting_upload/prepared_stale labels');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

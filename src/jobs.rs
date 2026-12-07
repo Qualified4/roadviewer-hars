@@ -758,6 +758,7 @@ impl Jobs {
                     .await;
                 continue;
             }
+            self.clear_stage(record, "waiting_upload").await;
             if admission_blocked {
                 continue;
             }
@@ -801,6 +802,18 @@ impl Jobs {
         let mut progress = self.progress.write().await;
         if progress.get(record) != Some(&value) {
             progress.insert(record.into(), value);
+            self.store.invalidate_list();
+        }
+    }
+
+    async fn clear_stage(&self, record: &str, stage: &str) {
+        let mut progress = self.progress.write().await;
+        if progress
+            .get(record)
+            .and_then(|value| value["stage"].as_str())
+            == Some(stage)
+        {
+            progress.remove(record);
             self.store.invalidate_list();
         }
     }

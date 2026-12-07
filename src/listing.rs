@@ -308,13 +308,17 @@ pub fn row(folder: &Path, meta: &Value) -> Map<String, Value> {
         "prepared_nas",
         "prepared_files",
         "prepared_thumbnail",
-        "prepared_stale",
     ]
     .iter()
     .chain(&SUMMARY_COPIES)
     .chain(&INTERNAL)
     {
         row.remove(*key);
+    }
+    if meta["prepared_stale"] == true {
+        row.insert("prepared_stale".into(), json!(true));
+    } else {
+        row.remove("prepared_stale");
     }
     let warnings = meta["warnings"]
         .as_array()
@@ -383,6 +387,7 @@ pub(crate) fn summarize(row: &mut Map<String, Value>) {
                 | "video"
                 | "bytes"
                 | "prepared_bytes"
+                | "prepared_stale"
                 | "thumbnail"
                 | "thumbnail_version"
                 | "storage_locations"
@@ -390,7 +395,7 @@ pub(crate) fn summarize(row: &mut Map<String, Value>) {
         )
     });
     // These absent defaults have the same meaning in the library and replay controls.
-    for key in ["pinned", "auto_excluded", "has_track"] {
+    for key in ["pinned", "auto_excluded", "has_track", "prepared_stale"] {
         if row.get(key) == Some(&Value::Bool(false)) {
             row.remove(key);
         }
@@ -588,5 +593,48 @@ mod tests {
         route_starts(&mut clocks, 2e9);
         assert_eq!(clocks[0]["started_at"], json!(1.6e9));
         assert_eq!(clocks[0]["start_source"], "clock");
+    }
+
+    #[test]
+    fn row_and_summary_expose_prepared_stale_and_waiting_upload() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = json!({
+            "id": "rec_stale",
+            "name": "000004ad--1122334455--0",
+            "status": "queued",
+            "uploaded": 1_700_000_000,
+            "files": {"rlog.zst": "000004ad--1122334455--0--rlog.zst"},
+            "prepared_nas": {"share": "//nas/roadviewer", "path": "prepared/rec_stale"},
+            "prepared_files": {"data.json.gz": 10_000_000, "fcamera.mp4": 30_000_000},
+            "prepared_stale": true,
+        });
+        let mut full = row(dir.path(), &meta);
+        assert_eq!(full.get("prepared_stale"), Some(&json!(true)));
+        assert_eq!(full.get("prepared_bytes"), Some(&json!(40_000_000)));
+
+        full.insert(
+            "progress".into(),
+            json!({"stage": "waiting_upload", "percent": 0}),
+        );
+        summarize(&mut full);
+        assert_eq!(full.get("prepared_stale"), Some(&json!(true)));
+        assert_eq!(full.get("prepared_bytes"), Some(&json!(40_000_000)));
+        assert_eq!(
+            full.get("progress"),
+            Some(&json!({"stage": "waiting_upload", "percent": 0}))
+        );
+
+        let fresh_meta = json!({
+            "id": "rec_fresh",
+            "name": "000004ad--1122334455--1",
+            "status": "ready",
+            "uploaded": 1_700_000_001,
+            "files": {},
+            "prepared_stale": false,
+        });
+        let mut fresh = row(dir.path(), &fresh_meta);
+        assert!(!fresh.contains_key("prepared_stale"));
+        summarize(&mut fresh);
+        assert!(!fresh.contains_key("prepared_stale"));
     }
 }
