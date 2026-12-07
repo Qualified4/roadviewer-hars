@@ -1,3 +1,7 @@
+## 2.6.6
+
+- Show upload-wait status and distinguish stale prepared size on library: displays `waiting_upload` while a queued segment is still waiting for device upload completion, and labels leftover prepared output on non-ready segments via `prepared_stale` so it is clearly distinguished from current converted output.
+
 ## 2.6.5
 
 - Hide informational salvage notices on player: excludes truncated-segment trailing video trim notices and log EOF recovery notices from the yellow warning banner on the replay player while preserving actual video failure or missing-video warnings.
