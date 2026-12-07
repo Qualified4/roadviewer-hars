@@ -336,6 +336,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn summary_list_exposes_waiting_upload_and_prepared_stale() {
+        let root = tempfile::tempdir().unwrap();
+        let app = App::open(root.path().to_owned(), "web".into(), false, 512)
+            .await
+            .unwrap();
+        let id = crate::store::id();
+        let dir = root.path().join(&id);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("rlog.zst"), b"log").unwrap();
+        app.store
+            .save_meta(json!({
+                "id": id,
+                "name": "000004ad--1122334455--0",
+                "status": "queued",
+                "files": {"rlog.zst": "000004ad--1122334455--0--rlog.zst"},
+                "prepared_nas": {"share": "//nas/roadviewer", "path": "prepared/rec"},
+                "prepared_files": {"data.json.gz": 41_943_040},
+                "prepared_stale": true,
+            }))
+            .await
+            .unwrap();
+        let progress = json!({"stage": "waiting_upload", "percent": 0});
+        app.jobs.set_progress(&id, progress.clone()).await;
+
+        let router = crate::http::ingress(app);
+        let response = router
+            .oneshot(
+                Request::get("/api/logs?view=summary")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let list: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+        let row = &list["logs"][0];
+        assert_eq!(row["status"], "queued");
+        assert_eq!(row["progress"], progress);
+        assert_eq!(row["prepared_stale"], true);
+        assert_eq!(row["prepared_bytes"], 41_943_040);
+    }
+
+    #[tokio::test]
     async fn metadata_writes_and_bookmark_actions_advance_the_list_revision() {
         let root = tempfile::tempdir().unwrap();
         let app = App::open(root.path().to_owned(), "web".into(), false, 512)

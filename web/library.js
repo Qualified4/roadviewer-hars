@@ -28,6 +28,7 @@ function showState(state,m){
  bar.dataset.revision=revision;bar.firstChild.style.setProperty('--progress',String(value));bar.setAttribute('aria-valuenow',String(Math.round(value*1000)/10));
 }
 function processingText(m,overallPercent=null){
+ if(m.status==='queued'&&m.progress?.stage==='waiting_upload')return '업로드 완료 대기 중';
  if(m.status!=='processing')return m.status==='unconverted'&&m.auto_excluded?'미변환 · 수동 변환 필요':names[m.status];
  const p=m.progress||{},frames=Number.isFinite(p.frames)?Math.max(0,Math.floor(p.frames)).toLocaleString():'0';
  const pct=overallPercent??(Number.isFinite(p.percent)?Math.max(0,Math.min(100,Math.floor(p.percent))):0);
@@ -36,6 +37,7 @@ function processingText(m,overallPercent=null){
  switch(p.stage){
   case 'log_prepare':return '변환 준비 중';
   case 'waiting_memory':return '메모리 대기 중';
+  case 'waiting_upload':return '업로드 완료 대기 중';
   case 'log_decompress':return `로그 압축 해제 중 · ${pct}%`;
   case 'log_read':return p.frames==null?'로그 읽는 중':`로그 읽는 중 · ${frames}프레임 읽음`;
   case 'log_analysis':return `로그 분석 중 · ${frames}프레임 분석 완료`;
@@ -503,7 +505,7 @@ function syncRouteBar(group){
 // The route card summarises its segments; only changed parts are rebuilt so polling never flickers.
 function syncRouteCard(group,route){
  const logs=group.logs,thumb=cardThumbnail(group),duration=logs.reduce((sum,log)=>sum+(Number.isFinite(log.duration)?log.duration:0),0);
- const statusSignature=JSON.stringify([route.title,group.firstLog.id,group.firstLog.started_at,group.firstLog.uploaded,logs.map(log=>[log.id,log.status,log.duration,log.tags,log.drive_summary,log.storage_locations,log.camera_mask||log.video_downloads?.map(video=>video.source),log.name])]);
+ const statusSignature=JSON.stringify([route.title,group.firstLog.id,group.firstLog.started_at,group.firstLog.uploaded,logs.map(log=>[log.id,log.status,log.progress?.stage==='waiting_upload',log.duration,log.tags,log.drive_summary,log.storage_locations,log.camera_mask||log.video_downloads?.map(video=>video.source),log.name])]);
  setThumbnail(group.thumb,thumbnailUrl(thumb));
  if(group.cardSignature!==statusSignature){
   group.cardSignature=statusSignature;
@@ -687,7 +689,8 @@ function renderRow(m,cached){
  setThumbnail(thumb,m.status==='ready'?thumbnailUrl(m):null);
  const meta=document.createElement('div');meta.className='log-meta';
  const cameras=cameraSources(m).length,videoText=m.video?(cameras>1?`영상 ${cameras}종`:'영상 있음'):'영상 없음';
- const metaStart=(m.duration!=null?m.duration.toFixed(1)+'초 · ':'')+`보관 파일 ${storageSize(m.bytes)} · 변환 ${storageSize(m.prepared_bytes)} · `,videoState=m.video_status||mediaState(m.video_state);
+ const preparedLabel=m.prepared_stale===true&&m.status!=='ready'?'이전 변환':'변환';
+ const metaStart=(m.duration!=null?m.duration.toFixed(1)+'초 · ':'')+`보관 파일 ${storageSize(m.bytes)} · ${preparedLabel} ${storageSize(m.prepared_bytes)} · `,videoState=m.video_status||mediaState(m.video_state);
  if(videoState){const badge=document.createElement('span');badge.className='media-state media-state-'+videoState;badge.textContent=MEDIA_STATE_LABELS[videoState];meta.append(metaStart,badge)}else meta.textContent=metaStart+videoText;
  const lines=[title,meta],where=storageSummary(m);
  if(where){const line=document.createElement('div');line.className='log-storage';line.append(storageLine(where,storagePlaces(m).map(p=>`${p.label}: ${STORAGE_PLACE_NAMES[p.place]}`).join('\n')));if(where==='혼합')line.append(storageParts(m));lines.push(line)}
@@ -790,7 +793,7 @@ const LIST_SNAPSHOT_VERSION=2,listStorageKey='roadviewer-log-summary:'+LIST_SNAP
 // Columns are positional in storage so a snapshot can keep whole drives within its byte budget.
 const SNAPSHOT_FIELDS=['id','name','status','uploaded','started_at','duration','tags','pinned','files',
  'video','camera_mask','drive_summary','has_track','conversion_revision','bytes','prepared_bytes',
- 'thumbnail','thumbnail_version','storage_locations','video_status','archive_error','auto_excluded','error'];
+ 'thumbnail','thumbnail_version','storage_locations','video_status','archive_error','auto_excluded','error','prepared_stale'];
 function removeListSnapshot(){try{localStorage.removeItem(listStorageKey)}catch{}}
 function saveListSnapshot(snapshot){
  if(!snapshot.tag||snapshot.data.view!=='summary')return;
@@ -826,7 +829,7 @@ function showCachedList(){
   if(saved?.schema===LIST_SNAPSHOT_VERSION&&saved.tag&&Array.isArray(saved.rows)&&saved.rows.length){
    const logs=saved.rows.map(row=>{
     const log={};
-    for(const [i,key] of SNAPSHOT_FIELDS.entries())if(row[i]!==null)log[key]=row[i];
+    for(const [i,key] of SNAPSHOT_FIELDS.entries())if(row[i]!=null)log[key]=row[i];
     return log;
    });
    renderList({tag:saved.tag,data:{logs,view:'summary'}},{partial:true});return true;
@@ -905,7 +908,7 @@ function renderList(snapshot,{partial=false,settingsRevision=concurrencyRevision
    if(cached?.row){
     const signature=rowSignature(m);
     if(cached.signature!==signature)Object.assign(cached,renderRow(m,cached),{signature,search:null});
-    else if(m.status==='processing')showState(cached.state,m);
+    else if(m.status==='processing'||m.status==='queued')showState(cached.state,m);
     Object.assign(cached,fields);
    }else{
     cached=Object.assign(cached||{row:null},fields,{search:null});
@@ -931,9 +934,11 @@ async function refreshProgress(){
   const data=await response.json();
   // A newer full list owns status transitions and must not be overwritten.
   if(refreshing||request.signal.aborted||revision!==listRevision)return;
-  for(const [id,progress] of Object.entries(data.progress||{})){
-   const cached=logRows.get(id);
-   if(cached?.status==='processing'&&cached.state)showState(cached.state,{status:'processing',progress,video:cached.video,conversion_revision:cached.conversion_revision});
+  for(const [id,cached] of logRows){
+   if(!cached.state)continue;
+   const progress=data.progress?.[id]||null;
+   if(cached.status==='processing'&&progress)showState(cached.state,{status:'processing',progress,video:cached.video,conversion_revision:cached.conversion_revision});
+   else if(cached.status==='queued')showState(cached.state,{status:'queued',progress});
   }
   for(const group of logGroups.values())syncRouteBar(group);
  }catch{}finally{if(progressRequest===request)progressRequest=null}
