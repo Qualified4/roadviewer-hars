@@ -1,5 +1,6 @@
 // Folded drive cards show at once; their segment rows are built afterwards in idle-time slices. A card opened first builds
-// its own rows before the fold measures them, selection mode builds every row, and filters/counts work from the data.
+// its own rows before the fold measures them, selection mode works from the data without building rows, and
+// filters/counts work from the data.
 const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('playwright');
 const {settleLayout}=require('./browser-helpers.cjs');
 (async()=>{
@@ -72,12 +73,37 @@ const {settleLayout}=require('./browser-helpers.cjs');
   const programmatic=await page.evaluate(async selector=>{const element=document.querySelector(selector);element.open=true;await Promise.resolve();return element.querySelectorAll('.log-row').length},card(2));
   assert.equal(programmatic,40,'a card opened by code builds its rows');
 
-  // 4. Selection mode works on every row, built or not.
+  // 4. Selection mode works on every segment, built or not, without building rows: the selection is data, a card or row
+  // that is built later takes it on, and every count comes from the data.
   await load();assert.equal(await rowCount(),0);
   await page.locator('#bulkOpen').click();await page.locator('#bulkBar').waitFor();
-  assert.equal(await page.locator('.segment-select input').count(),120,'selection mode sees every row');
-  await page.locator('#bulkAll').check();assert.equal(await page.locator('#bulkCount').textContent(),'120개 구간 선택');
-  await page.locator('#bulkClose').click();
+  assert.equal(await rowCount(),0,'entering selection builds no row');
+  assert.equal(await page.locator('.route-select input').count(),3,'every mounted card gets its checkbox');
+  await page.locator('#bulkAll').check();assert.equal(await page.locator('#bulkCount').textContent(),'120개 구간 선택');assert.equal(await rowCount(),0,'select all builds no row');
+  assert.deepEqual(await page.locator('.route-selection-count').allTextContents(),['40 / 40개 구간','40 / 40개 구간','40 / 40개 구간']);
+  assert(await page.locator(card(0)+' .route-select input').isChecked());
+  // A card unfolded after select all shows its rows already selected (chunked: the first rows, then the rest).
+  await page.locator(card(0)+' .log-route-chevron').click();await page.waitForFunction(selector=>document.querySelectorAll(selector+' .log-row').length===40,card(0));
+  assert.equal(await page.locator(card(0)+' .segment-select input:checked').count(),40,'rows built later take the selection');
+  assert.equal(await page.locator(card(0)+' .log-row.is-selected').count(),40);
+  await page.locator(card(0)+' .segment-select input').first().uncheck();
+  assert.equal(await page.locator(card(0)+' .route-selection-count').textContent(),'39 / 40개 구간');assert(await page.locator(card(0)+' .route-select input').evaluate(e=>e.indeterminate));
+  assert.equal(await page.locator('#bulkCount').textContent(),'119개 구간 선택');assert(await page.locator('#bulkAll').evaluate(e=>e.indeterminate));
+  // A folded card's checkbox clears and selects all its segments from the data.
+  await page.locator(card(2)+' .route-select input').uncheck();assert.equal(await page.locator('#bulkCount').textContent(),'79개 구간 선택');
+  assert.equal(await rowCount(card(2)),0,'a folded card stays unbuilt');
+  await page.locator(card(2)+' .route-select input').check();assert.equal(await page.locator('#bulkCount').textContent(),'119개 구간 선택');
+  // Select all under a filter changes only the segments it shows (folded cards included); hidden ones keep their state.
+  await page.locator('#bulkAll').check();await page.locator('#bulkAll').uncheck();assert.equal(await page.locator('#bulkCount').textContent(),'0개 구간 선택');
+  await page.locator('#logSearch').fill('찾기');await page.locator('#bulkAll').check();
+  assert.equal(await page.locator('#bulkCount').textContent(),'3개 구간 선택');assert.equal(await page.locator(card(1)+' .route-selection-count').textContent(),'1 / 40개 구간');
+  await page.locator('#logSearch').fill('');assert.equal(await page.locator('#bulkCount').textContent(),'3개 구간 선택');
+  // A card unfolded mid-selection takes the current state: only its one selected segment is checked.
+  await page.locator(card(2)+' .log-route-chevron').click();await page.waitForFunction(selector=>document.querySelectorAll(selector+' .log-row').length===40,card(2));
+  assert.deepEqual(await page.locator(card(2)+' .segment-select input:checked').evaluateAll(els=>els.map(e=>e.value)),['2-7']);
+  // Leaving selection clears it; the rows built meanwhile lose their highlight.
+  await page.locator('#bulkClose').click();await page.locator('#bulkBar').waitFor({state:'hidden'});
+  assert.equal(await page.locator('.log-row.is-selected').count(),0);
 
   // 5. A long list: the background fills the cards that start within the first 120 rows; a card further down gets its
   // rows when it opens. The 3-second poll of an unchanged list (304) leaves the page as it is, including on an explicit refresh.

@@ -2,37 +2,45 @@
 (()=>{
  const panel=$('panel-logs'),list=$('list'),dock=$('bulkDock'),bar=$('bulkBar'),all=$('bulkAll'),convert=$('bulkConvert'),remove=$('bulkRemove'),del=$('bulkDelete'),close=$('bulkClose'),includePinned=$('bulkIncludePinned'),download=$('bulkDownload'),downloadMenu=$('bulkDownloadMenu');
  const selected=new Set();let active=false,running=false,returnFocus=null,press=null,suppressClick=null,resultMessage='';
- // Selection works on every row: folded cards' rows not built yet (library.js) are built when it starts.
- const rows=()=>[...logRows.values()].filter(row=>row.row?.isConnected),chosen=()=>rows().filter(row=>selected.has(row.log.id)),visible=()=>rows().filter(row=>!row.row.hidden);
+ // Selection is data: segment IDs. It covers every log (logRows), built or not; only rows and cards that exist get
+ // checkboxes, and a row or card built later (library.js: unfolding, the background build) takes its state then. Building
+ // every row on entry (1,928 segments: 113,000 elements) froze a phone for 1.9 s.
+ const rows=()=>[...logRows.values()],chosen=()=>rows().filter(row=>selected.has(row.log.id)),visible=()=>rows().filter(row=>!row.hidden);
  function setText(element,text){if(element.textContent!==text)element.textContent=text}
  function checkbox(className,name,value,onchange){
   const label=document.createElement('label'),input=document.createElement('input'),text=document.createElement('span');label.className=className;input.type='checkbox';input.value=value;input.onchange=onchange;text.className='selection-sr';text.textContent=name;label.append(input,text);return {label,input,text};
  }
+ // A built row's checkbox and highlight from the selection (only while selecting: outside it nothing is shown).
+ function syncRow(row){
+  if(!row.row)return;
+  if(active){
+   if(!row.selection)row.selection=checkbox('segment-select',`${recordingIdentity(row.log.name,row.log.files).display} 선택`,row.log.id,()=>{if(running)return;toggle([row.log.id],row.selection.input.checked)});
+   // renderRow replaces its cache object, but keeps the row node and its selection label.
+   if(row.selection.label.parentNode!==row.row){row.selection.label.remove();row.row.prepend(row.selection.label)}
+   const existing=row.row.querySelectorAll('.segment-select');for(const label of existing)if(label!==row.selection.label)label.remove();
+   row.selection.input.checked=selected.has(row.log.id);row.selection.input.disabled=running;
+  }
+  row.row.classList.toggle('is-selected',active&&selected.has(row.log.id));
+ }
+ // A mounted card's checkbox (tri-state over all its segments, built or not) and its count.
+ function syncGroup(group){
+  if(!group.element)return;
+  if(active&&!group.selection){
+   group.selection=checkbox('route-select',`${group.route.segment===null?'기타 로그':group.route.key} 전체 구간 선택`,group.route.key,()=>{if(!running)toggle(group.logs.map(log=>log.id),group.selection.input.checked)});
+   group.element.querySelector(':scope>summary').prepend(group.selection.label);
+   group.selectionCount=document.createElement('small');group.selectionCount.className='route-selection-count';group.count.after(group.selectionCount);
+  }
+  const count=group.logs.filter(log=>selected.has(log.id)).length;
+  if(group.selection){group.selection.input.checked=count===group.logs.length&&count>0;group.selection.input.indeterminate=count>0&&count<group.logs.length;group.selection.input.disabled=running;setText(group.selectionCount,`${count} / ${group.logs.length}개 구간`)}
+  group.element.classList.toggle('has-selection',active&&count>0);
+  group.element.querySelector('.log-route-chevron').disabled=running;
+ }
  function sync(){
-  if(active)buildAllRows();
-  const current=rows(),ids=new Set(current.map(row=>row.log.id));for(const id of selected)if(!ids.has(id))selected.delete(id);
+  const current=rows();for(const id of selected)if(!logRows.has(id))selected.delete(id);
   const picked=chosen(),shown=visible(),shownCount=shown.filter(row=>selected.has(row.log.id)).length,pinned=picked.filter(row=>row.log.pinned).length,hidden=picked.length-shownCount;
   all.checked=shown.length>0&&shownCount===shown.length;all.indeterminate=shownCount>0&&shownCount<shown.length;all.disabled=running||!shown.length;
-  for(const row of current){
-   if(active&&!row.selection){row.selection=checkbox('segment-select',`${recordingIdentity(row.log.name,row.log.files).display} 선택`,row.log.id,()=>{if(running)return;toggle([row.log.id],row.selection.input.checked)});row.row.prepend(row.selection.label)}
-   // renderRow replaces its cache object, but keeps the row node and its selection label connected.
-   if(active&&!row.selection?.label.isConnected){row.selection.label.remove();row.row.prepend(row.selection.label)}
-   if(active){
-    const existing=row.row.querySelectorAll('.segment-select');for(const label of existing)if(label!==row.selection.label)label.remove();
-    row.selection.input.checked=selected.has(row.log.id);row.selection.input.disabled=running;
-   }
-   row.row.classList.toggle('is-selected',active&&selected.has(row.log.id));
-  }
-  for(const group of logGroups.values()){
-   if(active&&!group.selection){
-    group.selection=checkbox('route-select',`${group.route.segment===null?'기타 로그':group.route.key} 전체 구간 선택`,group.route.key,()=>{if(!running)toggle(group.logs.map(log=>log.id),group.selection.input.checked)});
-    group.element.querySelector(':scope>summary').prepend(group.selection.label);
-    group.selectionCount=document.createElement('small');group.selectionCount.className='route-selection-count';group.count.after(group.selectionCount);
-   }
-   const count=group.logs.filter(log=>selected.has(log.id)).length;
-   if(group.selection){group.selection.input.checked=count===group.logs.length&&count>0;group.selection.input.indeterminate=count>0&&count<group.logs.length;group.selection.input.disabled=running;setText(group.selectionCount,`${count} / ${group.logs.length}개 구간`)}
-   group.element?.classList.toggle('has-selection',active&&count>0);
-  }
+  for(const row of current)syncRow(row);
+  for(const group of logGroups.values())syncGroup(group);
   setText($('bulkCount'),`${picked.length}개 구간 선택${pinned?` · 고정 ${pinned}`:''}${hidden?` · 필터로 숨김 ${hidden}개`:''}`);
   $('bulkTags').disabled=download.disabled=$('bulkExport').disabled=running||!picked.length;
   convert.disabled=running||!picked.some(row=>!['ready','queued','processing'].includes(row.log.status));
@@ -41,7 +49,6 @@
   includePinned.disabled=running;includePinned.closest('.bulk-pin-option').classList.toggle('needs-pinned',blocked);
   setText($('bulkPinHint'),includePinned.checked?'선택한 고정 로그도 제거·완전 삭제에 포함됩니다.':blocked?`선택한 ${picked.length}개가 모두 고정 로그입니다. 제거·완전 삭제하려면 켜세요.`:'고정된 로그는 제거·완전 삭제에서 보호합니다.');
   close.disabled=$('bulkMore').disabled=running;
-  for(const group of logGroups.values())if(group.element)group.element.querySelector('.log-route-chevron').disabled=running;
   $('bulkOpen').disabled=running||listPartial;$('bulkOpen').setAttribute('aria-pressed',String(active));$('bulkOpen').textContent=active?'선택 중':'선택';
   const message=resultMessage||(active&&!current.length?'저장된 로그가 없습니다.':'');setText($('bulkStatus'),message);$('bulkFeedback').hidden=!message;
   bar.setAttribute('aria-busy',String(running));panel.classList.toggle('selection-running',running);
@@ -72,7 +79,8 @@
  const reserve=()=>panel.style.setProperty('--bulk-space',dock.hidden?'0px':`${dock.getBoundingClientRect().height+24}px`);
  new ResizeObserver(reserve).observe(dock);
  new MutationObserver(reserve).observe(dock,{attributes:true,attributeFilter:['hidden']});
- bulkSelection={get active(){return active},get running(){return running},sync};
+ // library.js calls row()/group() for a row or card it builds while selecting.
+ bulkSelection={get active(){return active},get running(){return running},sync,row:row=>{if(active)syncRow(row)},group:group=>{if(active)syncGroup(group)}};
  // Real checkbox labels handle their native click; the rest of a row/card toggles the same selection.
  list.addEventListener('click',event=>{
   if(suppressClick){const target=suppressClick;suppressClick=null;if(target.contains(event.target)){event.preventDefault();event.stopImmediatePropagation();return}}
@@ -136,7 +144,7 @@
      const result=await api(`api/logs/${row.log.id}${converting?'/convert':complete?'':'/prepared'}${converting||!protectPinned?'':'?skip_pinned=1'}`,{method:converting?'POST':'DELETE'});
      if(result.skipped==='pinned'){skipped++;row.log.pinned=true;selected.delete(row.log.id);recordingChanged(row.log);sync();continue}
      if(converting&&result.status!=='queued')skipped++;else succeeded++;selected.delete(row.log.id);
-     if(complete){row.row.remove();logRows.delete(row.log.id)}
+     if(complete){row.row?.remove();logRows.delete(row.log.id)}
      else if(converting){row.log={...row.log,status:result.status};recordingChanged(row.log)}
      else{row.log={...row.log,status:'unconverted',prepared_bytes:0,auto_excluded:true};recordingChanged(row.log)}
     }catch(e){failures.push(`${row.log.name}: ${e.message}`)}
