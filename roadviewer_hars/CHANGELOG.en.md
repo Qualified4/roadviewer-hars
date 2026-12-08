@@ -1,3 +1,7 @@
+## 2.6.7
+
+- Lighter replay overlay drawing and no freeze when entering bulk selection: overlay frame parts (lanes, bands, dashes) are built on first read, colour strings and gradients are reused, and fewer fills and strokes are issued, lowering per-frame cost after a seek. Bulk selection is now a set of segment IDs across all logs, so entering it no longer builds every row (removes a 1.9 s freeze on a slow phone with 1,928 segments); rows and cards built later pick up the current selection.
+
 ## 2.6.6
 
 - Show upload-wait status and distinguish stale prepared size on library: displays `waiting_upload` while a queued segment is still waiting for device upload completion, and labels leftover prepared output on non-ready segments via `prepared_stale` so it is clearly distinguished from current converted output.
