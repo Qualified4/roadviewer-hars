@@ -595,6 +595,8 @@ function createLogGroup(group){
   // rest of the actions row (beside the buttons, e.g. under the thumbnail on phones) folds it like the rest of the card.
   const onActions=event.target.closest('.log-route-actions .actions');
   if(onActions&&event.target.closest('a,button,summary,input,label')===summary){event.preventDefault();return}
+  // The card's selection checkbox (bulk.js) neither folds the card nor needs its rows.
+  if(event.target.closest('.route-select'))return;
   prepareUnfold(group);
  });
  return group;
@@ -636,7 +638,7 @@ function arrangeLogGroups(logs,entries){
 function mountCard(group){
  if(!group.element)createLogGroup(group);
  for(const entry of group.entries)if(entry.status==='processing'&&!entry.row)buildRow(entry);
- placeRows(group);syncRouteCard(group,group.route);syncGroupActions(group);syncCardFilter(group);
+ placeRows(group);syncRouteCard(group,group.route);syncGroupActions(group);syncCardFilter(group);bulkSelection?.group(group);
 }
 function placeCards(){
  const sections=[];
@@ -705,13 +707,13 @@ function renderRow(m,cached){
 // exist yet: what the list needs without it (log, status, tags, search, display, hidden) is on the entry either way.
 // Folded cards get their rows in the background, a few at a time (slices of about 8 ms in idle periods) from the top of
 // the list down; a card that opens first builds its own rows right then (prepareUnfold, before the fold measures them,
-// or the observer below for [open] set by code), and selection mode, which works on every row, builds the rest at once
-// (buildAllRows).
+// or the observer below for [open] set by code). Selection mode (bulk.js) works on the logs' data and does not build
+// rows: a row built while it is on gets its checkbox from bulkSelection.row.
 let rowBuild=null;
 // update: the row is not new (a folded card's): it skips the new-row entrance (motion.css) when its card unfolds.
 function buildRow(entry,update=true){
  if(entry.row)return entry;
- entry.signature=rowSignature(entry.log);Object.assign(entry,renderRow(entry.log,null));if(update)entry.row.classList.add('is-update');entry.row.hidden=!!entry.hidden;return entry;
+ entry.signature=rowSignature(entry.log);Object.assign(entry,renderRow(entry.log,null));if(update)entry.row.classList.add('is-update');entry.row.hidden=!!entry.hidden;bulkSelection?.row(entry);return entry;
 }
 // A card's body holds its rows in the card's segment order. A folded card whose rows are only partly built keeps the
 // ones already shown (minus removed logs) and takes the new ones once all are built: every change to the list costs a
@@ -764,7 +766,6 @@ function prepareUnfold(group){
  }
  buildGroupRows(group);group.entries.forEach(entry=>entry.row.classList.add('is-update'));
 }
-function buildAllRows(){mountCards(()=>true);for(const group of logGroups.values())buildGroupRows(group)}
 function ensureRow(id){const entry=logRows.get(id);if(entry&&!entry.row){const group=logGroups.get(logRoute(entry.log).key);mountCards(item=>item===group);buildGroupRows(group)}return entry}
 // The background fills the cards that start within the first BACKGROUND_ROWS rows of the list (the latest drives); a
 // card further down gets its rows when it opens. Building every row of a long list (900 logs: 52,000 elements) kept a
@@ -900,8 +901,8 @@ function renderList(snapshot,{partial=false,settingsRevision=concurrencyRevision
   if(!partial&&!busy){const u=data.uploads;showUploadPill(u&&u.total_bytes>0?Math.min(100,Math.floor(u.received_bytes/u.total_bytes*100)):null)}
   if(!partial)$('uploadLimit').textContent=`한 번에 업로드할 파일 합계 최대 ${data.max_upload_mb} MB`;$('empty').hidden=!!data.logs.length;
   // Rows of folded cards are not built here: the cards show first and their rows follow in the background (buildSlice).
-  // Built rows that changed are updated in place; a new row of an open card, one being processed (its progress shows in
-  // the card's bar) and every row during selection mode are built right away.
+  // Built rows that changed are updated in place; a new row of an open card and one being processed (its progress shows
+  // in the card's bar) are built right away.
   const entries=data.logs.map(m=>{
    let cached=logRows.get(m.id);
    const fields={status:m.status,tags:m.tags||[],video:m.video,conversion_revision:m.conversion_revision,log:m};
@@ -913,7 +914,7 @@ function renderList(snapshot,{partial=false,settingsRevision=concurrencyRevision
    }else{
     cached=Object.assign(cached||{row:null},fields,{search:null});
     const open=logGroups.get(logRoute(m).key)?.element?.open;
-    if(open||bulkSelection?.active)buildRow(cached,!open);
+    if(open)buildRow(cached,false);
    }
    logRows.set(m.id,cached);return cached;
   });

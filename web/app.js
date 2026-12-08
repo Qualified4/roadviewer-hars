@@ -233,8 +233,8 @@ function buildReplayOverlay(frame,g){
  const band=(points,confidence)=>{const width=.15*Math.max(0,Math.min(1,Number.isFinite(confidence)?confidence:0));return [-1,1].map(sign=>points.map((p,i)=>{const n=normal(points,i);return screen(p.map((v,k)=>v+n[k]*width*sign))}))};
  const inner=g.lanes.slice(1,3),path=g.position,height=g.height;
  const ground=x=>{if(!path.length)return height;const p=sample(path,x);return (p||path.reduce((a,b)=>Math.abs(a[0]-x)<=Math.abs(b[0]-x)?a:b))[2]+height};
- const blindspotX=inner.map(points=>{if(points.length<2||!points.every(p=>Number.isFinite(p[0])))return [];const start=Math.max(0,points[0][0]),end=Math.min(40,points.at(-1)[0]);if(end<=start)return [];const xs=[start];for(let x=2;x<40;x+=2)if(start<x&&x<end)xs.push(x);xs.push(end);return xs});
- const blindspotPaths=inner.map((points,i)=>blindspotX[i].map(x=>project(sample(points,x))));
+ // The cluster TARGET's line and its 0.5 m sections towards the car, worked out once when first read (lazy below).
+ const targets=()=>{
  let targetLine=[];const targetSections=[],road=frame.ccncRoad||{},distance=(road.distance||0)+RADAR_TO_CAMERA;
  if([1,3].includes(road.target)&&road.distance>0&&road.distance<204.6)targetLine=inner.map(points=>screen(sample(points,distance)));
  if(targetLine.length===2&&targetLine.every(Boolean))for(let i=0;i<17;i++){
@@ -245,6 +245,8 @@ function buildReplayOverlay(frame,g){
   targetSections.push([project(center),project(side)]);
  }
  if(targetSections.length){const [center,side]=targetSections[0];targetLine=[-1,1].map(sign=>{const p=center.map((v,k)=>v+sign*.9*side[k]);return [p[0]/p[2],p[1]/p[2]]})}
+ return {targetLine,targetSections};
+ };
  const markers=[];
  const tangent=(points,x,span=5)=>{
   if(!Array.isArray(points)||points.length<2||!Number.isFinite(x))return null;
@@ -296,8 +298,7 @@ function buildReplayOverlay(frame,g){
   markers.push(marker);
  });
  // Own-lane lines marked dashed: one ribbon per dash, sampled every 0.5 m (same width rule as band()).
- const period=LANE_DASH+LANE_GAP,phase=laneDashPhase(frame);
- const laneDashBands=g.lanes.map((points,i)=>{
+ const laneDashBands=()=>{const period=LANE_DASH+LANE_GAP,phase=laneDashPhase(frame);return g.lanes.map((points,i)=>{
   if(LANE_LINE_CODES[laneLineCode(frame,i)]?.type!=='dashed'||points.length<2||!points.every(p=>p.length===3&&p.every(Number.isFinite)))return null;
   const width=.15*Math.max(0,Math.min(1,Number.isFinite(frame.lp?.[i])?Math.min(.75,frame.lp[i]):0)),start=Math.max(0,points[0][0]),end=Math.min(120,points.at(-1)[0]),dashes=[];
   for(let from=Math.floor((start+phase)/period)*period-phase;from<end;from+=period){
@@ -307,11 +308,19 @@ function buildReplayOverlay(frame,g){
    dashes.push([-1,1].map(sign=>ps.map((p,k)=>{const n=normal(ps,k);return screen(p.map((v,j)=>v+n[j]*width*sign))})));
   }
   return dashes;
- });
- return {lanes:g.lanes.map(line=>line.map(screen)),laneDashBands,edges:g.edges.map(line=>line.map(screen)),path:path.map(([x,y,z])=>screen([x,y,z+height])),
-  laneBands:g.lanes.map((line,i)=>band(line,Math.min(.75,frame.lp?.[i]))),edgeBands:g.edges.map((line,i)=>band(line,edgeConfidence(frame.es?.[i]))),
-  blindspotPaths,blindspotX,pathX:path.map(p=>p[0]),pathProjection:path.map(([x,y,z])=>project([x,y,z+height])),pathSides:path.map((p,i)=>project(normal(path,i))),
-  targetLine,targetSections,heightDirection:project([0,0,-1]),markers};
+ })};
+ // Markers are built now; every other part when it is first read. The vehicle-box history (ccncBoxTransitions) reads
+ // only the markers of up to a second of earlier frames: building their lanes, bands and dashes as well tripled the
+ // cost of a frame after a seek (measured: 4.2 ms of a 5.3 ms first draw at desktop speed).
+ const result={markers},lazy=(key,make)=>Object.defineProperty(result,key,{configurable:true,enumerable:true,get(){const value=make();Object.defineProperty(result,key,{value,writable:true,configurable:true,enumerable:true});return value}});
+ let target=null;const targetPart=key=>()=>(target??=targets())[key];
+ lazy('lanes',()=>g.lanes.map(line=>line.map(screen)));lazy('laneDashBands',laneDashBands);lazy('edges',()=>g.edges.map(line=>line.map(screen)));lazy('path',()=>path.map(([x,y,z])=>screen([x,y,z+height])));
+ lazy('laneBands',()=>g.lanes.map((line,i)=>band(line,Math.min(.75,frame.lp?.[i]))));lazy('edgeBands',()=>g.edges.map((line,i)=>band(line,edgeConfidence(frame.es?.[i]))));
+ lazy('blindspotX',()=>inner.map(points=>{if(points.length<2||!points.every(p=>Number.isFinite(p[0])))return [];const start=Math.max(0,points[0][0]),end=Math.min(40,points.at(-1)[0]);if(end<=start)return [];const xs=[start];for(let x=2;x<40;x+=2)if(start<x&&x<end)xs.push(x);xs.push(end);return xs}));
+ lazy('blindspotPaths',()=>inner.map((points,i)=>result.blindspotX[i].map(x=>project(sample(points,x)))));
+ lazy('pathX',()=>path.map(p=>p[0]));lazy('pathProjection',()=>path.map(([x,y,z])=>project([x,y,z+height])));lazy('pathSides',()=>path.map((p,i)=>project(normal(path,i))));
+ lazy('targetLine',targetPart('targetLine'));lazy('targetSections',targetPart('targetSections'));lazy('heightDirection',()=>project([0,0,-1]));
+ return result;
 }
 function frameOverlay(frame,source){
  if(!source?.geometry)return source;

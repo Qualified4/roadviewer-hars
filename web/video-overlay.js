@@ -1,7 +1,17 @@
 'use strict';
 (()=>{
  const layer=document.getElementById('videoOverlay'),context=layer.getContext('2d'),video=document.getElementById('video'),button=document.getElementById('videoOverlayToggle'),status=document.getElementById('overlayStatus');
- const rgba=(hex,a)=>{const v=parseInt(hex.slice(1,7),16);return `rgba(${v>>16},${v>>8&255},${v&255},${Math.max(0,Math.min(1,a)).toFixed(3)})`};
+ // Colour strings by colour and alpha (to 0.001, as before): a frame builds hundreds of gradient stops from a few colours.
+ const rgbaTables=new Map();
+ const rgba=(hex,a)=>{
+  let table=rgbaTables.get(hex);if(!table){const v=parseInt(hex.slice(1,7),16);table={prefix:`rgba(${v>>16},${v>>8&255},${v&255},`,alphas:[]};rgbaTables.set(hex,table)}
+  const q=Math.round(Math.max(0,Math.min(1,a))*1000);return table.alphas[q]??=table.prefix+(q/1000).toFixed(3)+')';
+ };
+ // Gradients by their geometry and colours. A frame redrawn for motion (blinker, box fade, BSD: up to 30 times a second
+ // on one model frame) draws the same road again; its gradients are reused instead of rebuilt (9 colour stops each).
+ // Gradients belong to this canvas's context, which never changes; the cache is emptied when it grows past its size.
+ const gradients=new Map(),NO_DASH=[];
+ const cachedGradient=(key,make)=>{let g=gradients.get(key);if(!g){if(gradients.size>=192)gradients.clear();g=make();gradients.set(key,g)}return g};
  let boxOpacity=.3;
  const opacitySlider=document.getElementById('ccncOpacity'),opacityValue=document.getElementById('ccncOpacityValue');
  try{const saved=localStorage.getItem('roadviewer-ccnc-opacity');if(saved!==null&&Number.isFinite(Number(saved)))boxOpacity=Math.max(0,Math.min(1,Number(saved)))}catch{}
@@ -62,7 +72,8 @@ let bsdHeight=.8;
  matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change',()=>{
   if(!motionAllowed()){fade?.finish();currentHeight();render()}
  });
- const on=id=>document.getElementById(id).checked;
+ // Display switches, read dozens of times a frame: the element is looked up again only if it was replaced.
+ const switches=new Map(),on=id=>{let e=switches.get(id);if(!e?.isConnected){e=document.getElementById(id);switches.set(id,e)}return e.checked};
  function label(target){
   if(on('hideLabels'))return '';
   if(on('trackLabels'))return Number.isInteger(target.trackId)&&target.trackId>=0?String(target.trackId):'—';
@@ -81,6 +92,17 @@ let bsdHeight=.8;
  // 2.4 MP). Never under 1; mouse devices (desktop GPUs) keep the screen's own density.
  const OVERLAY_PIXELS=2.4e6,coarse=matchMedia('(pointer:coarse)');
  const overlayScale=(w,h)=>{const dpr=devicePixelRatio||1;return coarse.matches?Math.max(1,Math.min(dpr,Math.sqrt(OVERLAY_PIXELS/Math.max(1,w*h)))):dpr};
+ // A ground label's width and where each letter's centre sits along it, kerning included (a letter's right edge is the
+ // line's width up to it): one measureText per letter and prefix, so a label is measured once per font and text.
+ const labelMetrics=new Map();
+ function measureLabel(font,text){
+  const key=font+'\n'+text;let m=labelMetrics.get(key);if(m)return m;
+  context.save();context.font=font;
+  const total=context.measureText(text).width,chars=[...text],centers=[];let prefix='';
+  for(const ch of chars){prefix+=ch;centers.push(context.measureText(prefix).width-context.measureText(ch).width/2-total/2)}
+  context.restore();
+  if(labelMetrics.size>=256)labelMetrics.clear();m={total,chars,centers};labelMetrics.set(key,m);return m;
+ }
  let stageSize=null;const measureStage=()=>{const box=layer.parentElement;stageSize=[box.clientWidth,box.clientHeight]};
  window.renderVideoOverlay=(frame,available)=>{
   const height=currentHeight();boxAnimating=false;
@@ -102,25 +124,33 @@ let bsdHeight=.8;
   // passes of the same shape, and everything dims with distance and fades out at its ends. Ground glows are wider ground
   // ribbons, so they narrow with perspective by themselves. No shadowBlur or canvas filter: this redraws at 20 fps on phones.
   const proj=q=>q&&q.length===3&&q.every(Number.isFinite)&&q[2]>.1?xy([q[0]/q[2],q[1]/q[2]]):null;
-  const extent=points=>{const ys=(points||[]).filter(Boolean).map(p=>p[1]);if(!ys.length)return null;const near=Math.min(Math.max(...ys),top+vh),far=Math.max(Math.min(...ys),top);return [near,far,far]};
+  const extent=points=>{let lo=Infinity,hi=-Infinity;for(const p of points||[])if(p){if(p[1]<lo)lo=p[1];if(p[1]>hi)hi=p[1]}if(hi===-Infinity)return null;const near=Math.min(hi,top+vh),far=Math.max(lo,top);return [near,far,far]};
   // Brightness by height on screen: full at the near end (bottom of the picture), none at the line's own far end; a cut
   // end (before a lead car, say) still fades out over its last part instead of stopping hard.
   function fadeStyle([near,end,full],color,tail=.12){
-   if(near-end<1)end=near-1;const g=context.createLinearGradient(0,near,0,end),span=Math.max(1,near-full);
-   for(let k=0;k<=8;k++){const pos=k/8,y=near+(end-near)*pos,c=Math.max(0,Math.min(1,(1-pos)/tail));g.addColorStop(pos,rgba(color,Math.max(0,Math.min(1,1-(near-y)/span))**.6*c*c*(3-2*c)))}
-   return g;
+   if(near-end<1)end=near-1;
+   return cachedGradient(`f${near},${end},${full},${color},${tail}`,()=>{
+    const g=context.createLinearGradient(0,near,0,end),span=Math.max(1,near-full);
+    for(let k=0;k<=8;k++){const pos=k/8,y=near+(end-near)*pos,c=Math.max(0,Math.min(1,(1-pos)/tail));g.addColorStop(pos,rgba(color,Math.max(0,Math.min(1,1-(near-y)/span))**.6*c*c*(3-2*c)))}
+    return g;
+   });
   }
-  function fillBand(left,right,style,alpha){
-   context.fillStyle=style;context.globalAlpha=alpha;let a=[],b=[];
-   const flush=()=>{if(a.length>1){context.beginPath();[...a,...b.reverse()].forEach(([x,y],i)=>i?context.lineTo(x,y):context.moveTo(x,y));context.closePath();context.fill()}a=[];b=[]};
-   for(let i=0;i<Math.min(left.length,right.length);i++){if(left[i]&&right[i]){a.push(left[i]);b.push(right[i])}else flush()}flush();
+  // A ribbon between two point rows, split where either row has a gap: each run is one polygon (left row out, right row back).
+  function traceBand(left,right){
+   const n=Math.min(left.length,right.length);let start=0;
+   for(let i=0;i<=n;i++){
+    if(i<n&&left[i]&&right[i])continue;
+    if(i-start>1){context.moveTo(left[start][0],left[start][1]);for(let j=start+1;j<i;j++)context.lineTo(left[j][0],left[j][1]);for(let j=i-1;j>=start;j--)context.lineTo(right[j][0],right[j][1]);context.closePath()}
+    start=i+1;
+   }
   }
+  function fillBand(left,right,style,alpha){context.fillStyle=style;context.globalAlpha=alpha;context.beginPath();traceBand(left,right);context.fill()}
   // Line widths are tuned for a picture about 900 px wide; on a phone's small picture the same widths read as thick, bright lines.
   const thin=Math.max(.5,Math.min(1,vw/900));
-  function strokeLine(points,style,width,alpha,dash=[],k=thin){
+  function strokeLine(points,style,width,alpha,dash=NO_DASH,k=thin){
    context.beginPath();let connected=false;
-   for(const p of points||[]){if(!p){connected=false;continue}if(connected)context.lineTo(...p);else context.moveTo(...p);connected=true}
-   context.strokeStyle=style;context.lineWidth=width*k;context.globalAlpha=alpha;context.setLineDash(dash);context.lineCap='round';context.lineJoin='round';context.stroke();context.setLineDash([]);
+   for(const p of points||[]){if(!p){connected=false;continue}if(connected)context.lineTo(p[0],p[1]);else context.moveTo(p[0],p[1]);connected=true}
+   context.strokeStyle=style;context.lineWidth=width*k;context.globalAlpha=alpha;context.setLineDash(dash);context.lineCap='round';context.lineJoin='round';context.stroke();if(dash.length)context.setLineDash(NO_DASH);
   }
   // Same ribbon, k times as wide around its middle (screen space; a ribbon this narrow is locally affine).
   const widen=([l,r],k)=>[-1,1].map(sign=>l.map((a,i)=>{const b=r[i];if(!a||!b)return null;const c=[(a[0]+b[0])/2,(a[1]+b[1])/2];return [c[0]+sign*(a[0]-c[0])*k,c[1]+sign*(a[1]-c[1])*k]}));
@@ -144,7 +174,7 @@ let bsdHeight=.8;
    for(let k=4;k>=1;k--)strokeLine(points,color,(3+9*k/4)*scale,.127*alpha);
    strokeLine(points,color,1.4+.8*scale,alpha);
   }
-  const sideFade=(points,color)=>{const xs=points.filter(Boolean).map(p=>p[0]),y=points.find(Boolean)?.[1]??0;return targetGradient(context,[Math.min(...xs)-1,y],[Math.max(...xs)+1,y],color)};
+  const sideFade=(points,color)=>{let lo=Infinity,hi=-Infinity,y=null;for(const p of points)if(p){y??=p[1];if(p[0]<lo)lo=p[0];if(p[0]>hi)hi=p[0]}y??=0;return cachedGradient(`s${lo},${hi},${y},${color}`,()=>targetGradient(context,[lo-1,y],[hi+1,y],color))};
   // Ground labels (vehicles, lead distance) step down instead of overlapping each other.
   const placed=[];
   // Screen directions of the road plane at a ground point: one metre to the right, one metre towards the camera; and how
@@ -164,16 +194,15 @@ let bsdHeight=.8;
   // too fast (on a 900 px picture about 23 px at 6 m, 17 px at 15 m, 12 px from 30 m on; groundLabel scales it by 1.25).
   const labelSize=d=>Number.isFinite(d)&&d>0?Math.max(9.6,Math.min(18.4,18.4-5.5*Math.log(d/6))):13;
   function groundLabel(text,x,y,color,alpha=1,size=13,basis=null){size*=1.25*Math.max(.62,Math.min(1,vw/900));  // a phone's picture is small: the same text would cover the road
-   const font=`700 ${size.toFixed(1)}px "Pretendard Variable", system-ui`;context.save();context.font=font;const width=context.measureText(text).width+10;context.restore();
+   const font=`700 ${size.toFixed(1)}px "Pretendard Variable", system-ui`,metrics=measureLabel(font,text),width=metrics.total+10;
    for(let i=0;i<4&&placed.some(r=>Math.abs(r[0]-x)<(r[2]+width)/2&&Math.abs(r[1]-y)<size+4);i++)y+=size+4;
    x=Math.max(left+4+width/2,Math.min(left+vw-4-width/2,x));placed.push([x,y,width]);
    // Text of light on the road: a faint wide stroke as its glow, then the letters.
    // The line stays level (a tilted baseline read as text climbing to one side); each letter only leans.
    const [,along,squash,vp]=basis||[[1,0],[0,1],null,null],u=[1,0],lie=Number.isFinite(squash)?smooth((squash-.053)/.015):.3,flat=.95-.35*lie;
    context.save();context.font=font;context.textAlign='center';context.textBaseline='middle';context.lineJoin='round';
-   const total=context.measureText(text).width,glyphs=[...text].map((ch,i,all)=>{
-    // Where the letter sits in the whole line, kerning included (its right edge is the line's width up to it).
-    const end=context.measureText(all.slice(0,i+1).join('')).width,dx=end-context.measureText(ch).width/2-total/2,P=[x+u[0]*dx,y+u[1]*dx];
+   const glyphs=metrics.chars.map((ch,i)=>{
+    const dx=metrics.centers[i],P=[x+u[0]*dx,y+u[1]*dx];
     let a=along;if(vp){const d=[P[0]-vp[0],P[1]-vp[1]];if(d[1]>1){const k=Math.max(-.6,Math.min(.6,d[0]/d[1])),l=Math.hypot(1,k);a=[k/l,1/l]}}
     // A shear, not a turn: every letter keeps the same height however far it leans.
     return [ch,P,[a[0]/a[1]*lie,1]];
@@ -261,7 +290,12 @@ let bsdHeight=.8;
       range[2]=full[2];
       const carpet=fadeStyle(range,fcwActive?'#ef4444':'#2f86e8',.2);fillBand(...sides,carpet,fcwActive?.28:.2);
       // Edge: a thin crisp line with a narrow halo; a little of its light spreads inward over the carpet's outer part.
-      for(const sign of [-1,1]){const edge=sides[(sign+1)/2];for(let k=1;k<=6;k++)fillBand(edge,samples.map(s=>ground(s,sign*half*(1-.045*k))),carpet,.022);strokeLine(edge,carpet,4.5,.2);strokeLine(edge,fadeStyle(range,fcwActive?'#fca5a5':'#cfe8ff',.2),1.3,.9)}
+      // Six nested strips per side, each 4.5% of the half width further in. The two sides never overlap and add up the same
+      // ('lighter'), so each step fills both in one call, and each edge pass strokes both edges at once.
+      const groundRow=lateral=>samples.map(({c,n})=>{const x=c[0]+n[0]*lateral,y=c[1]+n[1]*lateral,z=c[2]+n[2]*lateral;return Number.isFinite(x)&&Number.isFinite(y)&&Number.isFinite(z)&&z>.1?[left+x/z*vw,top+y/z*vh]:null});
+      context.fillStyle=carpet;context.globalAlpha=.022;
+      for(let k=1;k<=6;k++){context.beginPath();traceBand(sides[0],groundRow(-half*(1-.045*k)));traceBand(sides[1],groundRow(half*(1-.045*k)));context.fill()}
+      const edges=[...sides[0],null,...sides[1]];strokeLine(edges,carpet,4.5,.2);strokeLine(edges,fadeStyle(range,fcwActive?'#fca5a5':'#cfe8ff',.2),1.3,.9);
       // Beyond the lead the path goes on as dashed edges to the end of the model's path, fading with distance. Inside the
       // lead car's outline (2.2 m wide, 1.7 m tall at its distance) the road is hidden by the car: the dashes there are faint.
       const far=xs?.at(-1)??0,ahead=Number.isFinite(cut)?pathBeyondLead(cut,far):[],at=pathAt(cut),up=o.heightDirection;
@@ -458,7 +492,8 @@ let bsdHeight=.8;
      context.save();context.globalAlpha=amount;context.strokeStyle='#ffdd76';context.fillStyle='#ffdd76';context.lineWidth=1;
      const labelX=Math.max(left+85,Math.min(left+vw-85,anchor[0]+(i?-65:65)));
      context.beginPath();context.moveTo(...anchor);context.lineTo(anchor[0]+(i?-24:24),anchor[1]-24);context.lineTo(labelX,anchor[1]-24);context.stroke();
-     context.shadowColor='#ffd24f';context.shadowBlur=6;context.beginPath();context.arc(...anchor,3,0,Math.PI*2);context.fill();
+     // The dot's glow: faint wider discs under it, matching the 6 px shadowBlur's fall-off (a 6 px shadowBlur cost a blur pass on every redraw).
+     for(const [r,a] of [[9,.03],[8,.02],[7,.04],[6,.05],[5,.09],[4,.1],[3,1]]){context.fillStyle=r===3?'#ffdd76':'#ffd24f';context.globalAlpha=amount*a;context.beginPath();context.arc(anchor[0],anchor[1],r,0,Math.PI*2);context.fill()}context.globalAlpha=amount;
      hudLabel(context,i?'우측 사각지대 감지':'좌측 사각지대 감지',labelX,anchor[1]-36,'#ffdd76',left+4,left+vw-4);context.restore();
     }
    });
