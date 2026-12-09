@@ -1,3 +1,7 @@
+## 2.6.8
+
+- Centre the replay alert banner on the video stage: the forward-collision and other alert banners now sit at the horizontal centre of the video regardless of the minimap, and move down to the first clear gap below the minimap or drive HUD when the centred box would overlap them (web UI only).
+
 ## 2.6.7
 
 - Lighter replay overlay drawing and no freeze when entering bulk selection: overlay frame parts (lanes, bands, dashes) are built on first read, colour strings and gradients are reused, and fewer fills and strokes are issued, lowering per-frame cost after a seek. Bulk selection is now a set of segment IDs across all logs, so entering it no longer builds every row (removes a 1.9 s freeze on a slow phone with 1,928 segments); rows and cards built later pick up the current selection.
