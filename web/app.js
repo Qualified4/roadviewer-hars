@@ -1001,7 +1001,22 @@ function sizeFcwAmbient(){
  ambient.style.setProperty('--fcw-grad',Math.min(h*.14,w*.25).toFixed(2)+'px');
  ambient.style.setProperty('--fcw-beam',Math.min(5,Math.max(1,h*.004)).toFixed(2)+'px');
 }
-{const stage=$('videoStage');if(stage&&typeof ResizeObserver!=='undefined')new ResizeObserver(sizeFcwAmbient).observe(stage)}
+// The banner stays centred on the stage. If the centred box would hit the corner minimap, it moves down to the first gap
+// below the minimap or the drive HUD instead of sliding sideways; with no such gap it stays on top (z-index above the map).
+function placeFcwBanner(){
+ const el=$('videoFcw'),map=$('videoMap');
+ if(!el||el.hidden)return;
+ el.style.removeProperty('--fcw-top');
+ if(!map||map.hidden||map.classList.contains('is-large')||map.classList.contains('no-room'))return;
+ const box=e=>{if(!e||e.hidden)return null;const r=e.getBoundingClientRect();return r.width>0&&r.height>0?r:null};
+ const b=el.getBoundingClientRect(),stage=el.offsetParent.getBoundingClientRect();
+ const obstacles=[box(map),box($('videoDriveHud'))].filter(r=>r&&r.right>b.left&&r.left<b.right);
+ const clear=top=>top+b.height<=stage.bottom-8&&obstacles.every(r=>top>=r.bottom||top+b.height<=r.top);
+ if(clear(b.top))return;
+ const top=obstacles.map(r=>r.bottom+8).sort((x,y)=>x-y).find(clear);
+ if(top!=null)el.style.setProperty('--fcw-top',Math.ceil(top-stage.top)+'px');
+}
+{const stage=$('videoStage');if(stage&&typeof ResizeObserver!=='undefined')new ResizeObserver(()=>{sizeFcwAmbient();placeFcwBanner()}).observe(stage)}
 function renderFcwTimeline(){
  const markers=$('fcwMarkers'),legend=$('legendFcw'),summary=$('fcwSummary');
  markers.replaceChildren();summary.replaceChildren();
@@ -1043,6 +1058,7 @@ function renderFcwHud(frame,available){
  if(subEl.textContent!==parts.sub)subEl.textContent=parts.sub;
  el.dataset.fcwActive='true';
  el.setAttribute('aria-label',`${parts.title} (${parts.sub})`);
+ placeFcwBanner();
 }
 let renderedFrame='',telemetryAt=-Infinity;
 function render(lazy){

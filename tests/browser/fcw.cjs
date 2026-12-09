@@ -91,6 +91,22 @@ const started=Date.parse('2026-12-04T08:15:42Z')/1000;
      assert.equal(overlaps(rects.fcw,rects.title),false,`${label}: videoFcw must not overlap .video-title`);
      assert.equal(overlaps(rects.fcw,rects.hud),false,`${label}: videoFcw must not overlap .video-hud`);
      assert.equal(overlaps(rects.fcw,rects.gap),false,`${label}: videoFcw must not overlap #videoDriveHud`);
+     for(const withMap of [false,true]){
+     if(withMap)await page.evaluate(()=>{document.getElementById('videoMap').hidden=false;placeFcwBanner()});
+     const centre=await page.evaluate(()=>{
+      const stage=document.getElementById('videoStage').getBoundingClientRect(),fcw=document.getElementById('videoFcw').getBoundingClientRect(),map=document.getElementById('videoMap');
+      const m=map&&!map.hidden&&!map.classList.contains('no-room')?map.getBoundingClientRect():null;
+      return {stageX:stage.left+stage.width/2,fcwX:fcw.left+fcw.width/2,fcw:{left:fcw.left,right:fcw.right,top:fcw.top,bottom:fcw.bottom},map:m&&m.width>0?{left:m.left,right:m.right,top:m.top,bottom:m.bottom}:null};
+     });
+     console.log(`${label}${withMap?'+minimap':''}: stage centre X ${centre.stageX.toFixed(2)} / FCW banner centre X ${centre.fcwX.toFixed(2)} / minimap ${centre.map?'shown':'hidden'}`);
+     assert(Math.abs(centre.fcwX-centre.stageX)<=2,`${label}: FCW banner centred on the stage (${centre.fcwX} vs ${centre.stageX})`);
+     assert(!overlaps(centre.fcw,centre.map),`${label}: centred FCW banner must not overlap the minimap`);
+     const now=await page.evaluate(()=>{const r=q=>{const el=document.querySelector(q);if(!el||el.hidden)return null;const b=el.getBoundingClientRect();return b.width>0&&b.height>0?{left:b.left,right:b.right,top:b.top,bottom:b.bottom}:null};return {title:r('.video-title'),hud:r('.video-hud'),gap:r('#videoDriveHud'),stage:r('#videoStage')}});
+     for(const k of ['title','hud','gap'])assert(!overlaps(centre.fcw,now[k]),`${label}: centred FCW banner must not overlap ${k}`);
+     assert(centre.fcw.top>=now.stage.top&&centre.fcw.bottom<=now.stage.bottom,`${label}: FCW banner stays inside the stage`);
+     if(withMap)assert(centre.map,`${label}: minimap shown for the centring check`);
+     }
+     await page.evaluate(()=>{document.getElementById('videoMap').hidden=true;placeFcwBanner()});
     }
     assert(await time.isHidden(),`${label}: FCW has display priority`);
     // Inactive after FCW
@@ -149,6 +165,7 @@ const started=Date.parse('2026-12-04T08:15:42Z')/1000;
   };
   await runCase({width:1440,height:900},'desktop-fcw',fcwData,true);
   await runCase({width:390,height:844},'mobile-fcw',fcwData,true);
+  await runCase({width:900,height:700},'mid-fcw',fcwData,true);
 
   const legacyData={
    route:'Legacy no-FCW test',
