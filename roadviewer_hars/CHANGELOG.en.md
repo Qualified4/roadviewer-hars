@@ -1,3 +1,9 @@
+## 2.6.9
+
+- Retry out-of-memory conversions: when publishing fails with `ENOMEM` or the conversion child is OOM-killed (SIGKILL/137), requeue it after 5 s and then 15 s, at most twice; the third failure is an error (success or a manual reconvert resets the count).
+- Stronger memory reservation: the first reservation is 384 MiB, and each conversion reserves the larger of the learned peak and `60 MiB + 18 x rlog size`; peaks are learned from `VmHWM` as well as RSS.
+- Hold further conversions while swap is nearly exhausted and one is running, and ramp concurrency 1 -> 2 -> memory-decided after start or an out-of-memory retry.
+
 ## 2.6.8
 
 - Centre the replay alert banner on the video stage: the forward-collision and other alert banners now sit at the horizontal centre of the video regardless of the minimap, and move down to the first clear gap below the minimap or drive HUD when the centred box would overlap them (web UI only).
