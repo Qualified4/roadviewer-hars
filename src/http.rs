@@ -1146,6 +1146,9 @@ async fn convert(State(app): State<App>, Path(id): Path<String>) -> Result<Respo
     crate::recording_update::clear_prepared(&folder, &mut meta, revision, &archived).await?;
     if let Some(m) = meta.as_object_mut() {
         m.remove("deferred");
+        // A manual request starts the out-of-memory retries over.
+        m.remove("memory_retries");
+        m.remove("retry_at");
     }
     meta["status"] = json!("queued");
     meta["manual_conversion"] = json!(true);

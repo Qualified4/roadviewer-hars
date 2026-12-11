@@ -158,6 +158,13 @@ async fn run() -> anyhow::Result<()> {
         };
         let result = prepare(source, dest, label, progress).await;
         roadviewer_hars::profile::finish();
+        if let Err(error) = &result
+            && roadviewer_hars::jobs::memory_exhausted(error)
+        {
+            // stderr is discarded: the exit code tells the scheduler to retry later.
+            eprintln!("{error:#}");
+            std::process::exit(roadviewer_hars::jobs::MEMORY_EXIT_CODE);
+        }
         result?;
         return Ok(());
     }
