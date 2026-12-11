@@ -39,12 +39,86 @@ const PREPARATION_BUFFERS: u64 = 2 * crate::archive::CHUNK as u64 + 2 * MIB;
 // A conversion child holds its decoded log until it exits, so it is admitted once for its
 // whole run. Earlier process-tree peaks were about 350 MiB per job (docs/hars/PERFORMANCE.md);
 // HAOS reconversions on 2026-11-20 raised app memory by about 300 MiB per job.
-const FIRST_RESERVATION: u64 = 320 * MIB;
+// 2.6.8 peaks on 60 s segments: p95 320-333 MiB, max 345 (rovi mem-by-cam-20261211).
+const FIRST_RESERVATION: u64 = 384 * MIB;
 const MIN_RESERVATION: u64 = 256 * MIB;
 const MAX_RESERVATION: u64 = 1024 * MIB;
 const PEAK_HISTORY: usize = 8;
 const RSS_SAMPLE: Duration = Duration::from_millis(500);
 const REFUSAL_LOG: Duration = Duration::from_secs(10);
+// A conversion's peak follows its rlog size (correlation 0.895 over 341 runs on 2026-12-11).
+const LOG_BASE_RESERVATION: u64 = 60 * MIB;
+const LOG_RESERVATION_FACTOR: u64 = 18;
+// Swap this low means the next allocations come from RAM another process may also need.
+const SWAP_LOW: u64 = 128 * MIB;
+// Conversions that ran out of memory are queued again after these delays, then fail.
+const MEMORY_RETRY_DELAYS: [f64; 2] = [5., 15.];
+// Exit code of a conversion child whose failure was the system running out of memory.
+pub const MEMORY_EXIT_CODE: i32 = 75;
+
+/// What one conversion of a log of `log_bytes` is expected to need, within the reservation bounds.
+fn log_reservation(log_bytes: u64) -> u64 {
+    LOG_BASE_RESERVATION
+        .saturating_add(log_bytes.saturating_mul(LOG_RESERVATION_FACTOR))
+        .clamp(MIN_RESERVATION, MAX_RESERVATION)
+}
+
+/// A conversion's reservation: the larger of what recent peaks and its log size predict.
+fn reservation(peaks: &VecDeque<u64>, log_bytes: Option<u64>) -> u64 {
+    next_reservation(peaks).max(log_bytes.map_or(0, log_reservation))
+}
+
+/// Concurrent conversions allowed after `successes` since this process started: one, then two,
+/// then as many as memory admits. A process restarted by the OOM killer starts again from one.
+fn ramp_limit(successes: u32) -> usize {
+    match successes {
+        0 => 1,
+        1 => 2,
+        _ => usize::MAX,
+    }
+}
+
+fn swap_exhausted(total: u64, free: u64) -> bool {
+    total > 0 && (free < SWAP_LOW || free.saturating_mul(10) < total)
+}
+
+/// Whether a failure was the system running out of memory, which a later attempt can survive.
+pub fn memory_exhausted(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.downcast_ref::<std::io::Error>().is_some_and(|e| {
+            e.kind() == std::io::ErrorKind::OutOfMemory || e.raw_os_error() == Some(libc::ENOMEM)
+        }) || cause.downcast_ref::<MemoryKilled>().is_some()
+            || {
+                let text = cause.to_string();
+                ["ENOMEM", "Cannot allocate memory", "os error 12"]
+                    .iter()
+                    .any(|m| text.contains(m))
+            }
+    })
+}
+
+/// A conversion child the OOM killer stopped (SIGKILL) or that reported running out of memory.
+#[derive(Debug)]
+struct MemoryKilled(std::process::ExitStatus);
+
+impl std::fmt::Display for MemoryKilled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "conversion process ran out of memory ({})", self.0)
+    }
+}
+
+impl std::error::Error for MemoryKilled {}
+
+fn killed_for_memory(status: std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if status.signal() == Some(libc::SIGKILL) {
+            return true;
+        }
+    }
+    matches!(status.code(), Some(137 | MEMORY_EXIT_CODE))
+}
 
 /// The next conversion's reservation: the largest of the recent successful peaks.
 fn next_reservation(peaks: &VecDeque<u64>) -> u64 {
@@ -77,9 +151,10 @@ struct Usage {
 }
 
 impl Usage {
-    fn sample(&self, rss: u64) {
+    /// `hwm` is the group's summed high-water marks: a spike between two samples still counts.
+    fn sample(&self, (rss, hwm): (u64, u64)) {
         self.rss.store(rss, Ordering::Relaxed);
-        self.peak.fetch_max(rss, Ordering::Relaxed);
+        self.peak.fetch_max(rss.max(hwm), Ordering::Relaxed);
     }
 }
 
@@ -91,6 +166,9 @@ struct GateState {
     waiting: VecDeque<u64>,
     next: u64,
     peaks: VecDeque<u64>,
+    // Successful conversions since start or since the last out-of-memory retry.
+    successes: u32,
+    swap_exhausted: bool,
 }
 
 impl GateState {
@@ -122,15 +200,20 @@ impl MemoryGate {
         self: &Arc<Self>,
         ticket: u64,
         record: &str,
+        log_bytes: Option<u64>,
         available: Option<u64>,
         logged: &mut Option<tokio::time::Instant>,
     ) -> Option<ConversionPermit> {
         let mut state = self.state();
-        let reserved = next_reservation(&state.peaks);
+        let reserved = reservation(&state.peaks, log_bytes);
         let outstanding = state.outstanding();
         let running = state.running.len();
-        let fits = available
-            .is_some_and(|available| fits(available, state.preparation, outstanding, reserved));
+        let ramp = ramp_limit(state.successes);
+        let swap_exhausted = state.swap_exhausted;
+        let fits = running < ramp
+            && !swap_exhausted
+            && available
+                .is_some_and(|available| fits(available, state.preparation, outstanding, reserved));
         let mib = |bytes: u64| bytes / MIB;
         if !fits && running > 0 {
             if logged.is_none_or(|at| at.elapsed() >= REFUSAL_LOG) {
@@ -141,6 +224,8 @@ impl MemoryGate {
                     outstanding_mib = mib(outstanding),
                     reserved_mib = mib(reserved),
                     running,
+                    ramp_limit = (ramp != usize::MAX).then_some(ramp),
+                    swap_exhausted,
                     waiting = state.waiting.len(),
                     "conversion_memory_waiting"
                 );
@@ -192,9 +277,14 @@ impl MemoryGate {
         let state = self.state();
         for (permit, group) in groups {
             if let Some(usage) = state.running.get(&permit) {
-                usage.sample(rss.get(&group).copied().unwrap_or(0));
+                usage.sample(rss.get(&group).copied().unwrap_or_default());
             }
         }
+    }
+
+    /// Memory ran out: admit one conversion at a time again until conversions succeed.
+    fn memory_exhausted(&self) {
+        self.state().successes = 0;
     }
 }
 
@@ -241,7 +331,8 @@ impl ConversionPermit {
     async fn sample(&self, group: u32) -> std::convert::Infallible {
         loop {
             let rss = group_rss().await;
-            self.usage.sample(rss.get(&group).copied().unwrap_or(0));
+            self.usage
+                .sample(rss.get(&group).copied().unwrap_or_default());
             tokio::time::sleep(RSS_SAMPLE).await;
         }
     }
@@ -249,8 +340,10 @@ impl ConversionPermit {
     /// A successful conversion's peak sizes the next reservations.
     fn succeeded(&self) {
         let peak = self.usage.peak.load(Ordering::Relaxed);
+        let mut state = self.gate.state();
+        state.successes = state.successes.saturating_add(1);
         if peak > 0 {
-            record_peak(&mut self.gate.state().peaks, peak);
+            record_peak(&mut state.peaks, peak);
         }
     }
 }
@@ -272,8 +365,9 @@ impl Drop for ConversionPermit {
     }
 }
 
-/// Resident memory by process group, from `/proc`. Groups it cannot read are absent.
-async fn group_rss() -> BTreeMap<u32, u64> {
+/// Resident memory and summed high-water marks (`VmHWM`) by process group, from `/proc`.
+/// Groups it cannot read are absent.
+async fn group_rss() -> BTreeMap<u32, (u64, u64)> {
     #[cfg(target_os = "linux")]
     {
         tokio::task::spawn_blocking(|| {
@@ -309,7 +403,13 @@ async fn group_rss() -> BTreeMap<u32, u64> {
                     .nth(1)
                     .and_then(|v| v.parse::<u64>().ok());
                 if let (Some(group), Some(pages)) = (group, pages) {
-                    *groups.entry(group).or_insert(0) += pages * page;
+                    let hwm = std::fs::read_to_string(path.join("status"))
+                        .ok()
+                        .and_then(|status| status_hwm(&status))
+                        .unwrap_or(0);
+                    let entry = groups.entry(group).or_insert((0, 0));
+                    entry.0 += pages * page;
+                    entry.1 += hwm;
                 }
             }
             groups
@@ -321,34 +421,45 @@ async fn group_rss() -> BTreeMap<u32, u64> {
     BTreeMap::new()
 }
 
-async fn available_memory() -> Option<u64> {
+/// Available memory, and whether the host's swap is nearly used up.
+async fn available_memory() -> (Option<u64>, bool) {
     #[cfg(target_os = "linux")]
     {
         tokio::task::spawn_blocking(|| {
-            let host = std::fs::read_to_string("/proc/meminfo")
-                .ok()
-                .and_then(|info| memory_field(&info, "MemAvailable:"))
-                .map(|kib| kib * 1024);
+            let info = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+            let host = memory_field(&info, "MemAvailable:").map(|kib| kib * 1024);
+            let swap = memory_field(&info, "SwapTotal:")
+                .zip(memory_field(&info, "SwapFree:"))
+                .is_some_and(|(total, free)| swap_exhausted(total * 1024, free * 1024));
             let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-            host.into_iter()
+            let available = host
+                .into_iter()
                 .chain(cgroup_available(
                     std::path::Path::new("/sys/fs/cgroup"),
                     &cgroup,
                 ))
-                .min()
+                .min();
+            (available, swap)
         })
         .await
-        .ok()
-        .flatten()
+        .unwrap_or_default()
     }
     #[cfg(not(target_os = "linux"))]
-    None
+    (None, false)
 }
 
-/// Available memory, with the running conversions' resident memory measured alongside it.
+/// Available memory, with the running conversions' resident memory and the swap state measured
+/// alongside it.
 async fn measure(gate: Arc<MemoryGate>) -> Option<u64> {
     gate.refresh().await;
-    available_memory().await
+    let (available, swap) = available_memory().await;
+    gate.state().swap_exhausted = swap;
+    available
+}
+
+#[cfg(target_os = "linux")]
+fn status_hwm(status: &str) -> Option<u64> {
+    memory_field(status, "VmHWM:").map(|kib| kib * 1024)
 }
 
 #[cfg(target_os = "linux")]
@@ -394,6 +505,21 @@ fn cgroup_available(root: &std::path::Path, membership: &str) -> Option<u64> {
             Some(current.map_or(0, |used| limit.saturating_sub(used.saturating_sub(cache))))
         })
         .min()
+}
+
+/// Queues a conversion that ran out of memory again after a delay, at most
+/// `MEMORY_RETRY_DELAYS.len()` times since its last success or manual request. Returns the delay.
+fn memory_retry(meta: &mut Value, error: &anyhow::Error) -> Option<f64> {
+    let retries = meta["memory_retries"].as_u64().unwrap_or(0);
+    let delay = *MEMORY_RETRY_DELAYS.get(usize::try_from(retries).ok()?)?;
+    if !memory_exhausted(error) {
+        return None;
+    }
+    meta["status"] = json!("queued");
+    meta["memory_retries"] = json!(retries + 1);
+    meta["retry_at"] = json!(now() + delay);
+    meta["error"] = Value::Null;
+    Some(delay)
 }
 
 impl Jobs {
@@ -573,6 +699,7 @@ impl Jobs {
     async fn admit<Measured: Future<Output = Option<u64>>>(
         &self,
         record: &str,
+        log_bytes: Option<u64>,
         read_memory: impl Fn() -> Measured,
     ) -> ConversionPermit {
         let gate = Arc::clone(&*self.memory.lock().await);
@@ -594,7 +721,9 @@ impl Jobs {
             let first = gate.state().waiting.front() == Some(&waiting.ticket);
             if first {
                 let available = read_memory().await;
-                if let Some(permit) = gate.decide(waiting.ticket, record, available, &mut logged) {
+                if let Some(permit) =
+                    gate.decide(waiting.ticket, record, log_bytes, available, &mut logged)
+                {
                     return permit;
                 }
             }
@@ -730,6 +859,10 @@ impl Jobs {
             {
                 continue;
             }
+            // An out-of-memory retry waits out its delay.
+            if meta["retry_at"].as_f64().is_some_and(|at| at > now()) {
+                continue;
+            }
             if prepared_wait
                 && let Some(target) = self.store.prepared.target("").await?
                 && !self.prepared_ready(&mut nas_ready, &target).await
@@ -773,6 +906,7 @@ impl Jobs {
             let generation = id();
             if let Some(m) = meta.as_object_mut() {
                 m.remove("deferred");
+                m.remove("retry_at");
             }
             meta["status"] = json!("processing");
             meta["conversion_id"] = json!(generation);
@@ -845,8 +979,17 @@ impl Jobs {
                 meta["status"] = json!("unconverted");
                 meta["error"] = json!(crate::prepared::WAIT_MESSAGE);
                 meta["deferred"] = json!(crate::prepared::WAITING);
+            } else if let Some(delay) = memory_retry(&mut meta, &error) {
+                tracing::warn!(
+                    %record,
+                    error = %format!("{error:#}"),
+                    attempt = meta["memory_retries"].as_u64(),
+                    delay_s = delay,
+                    "conversion_memory_retry"
+                );
+                Arc::clone(&*self.memory.lock().await).memory_exhausted();
             } else {
-                tracing::warn!(%record, "conversion_worker_failed");
+                tracing::warn!(%record, error = %format!("{error:#}"), "conversion_worker_failed");
                 meta["status"] = json!("error");
                 meta["error"] = json!(error.to_string());
             }
@@ -1023,11 +1166,15 @@ impl Jobs {
         #[cfg(unix)]
         command.process_group(0);
         let gate = Arc::clone(&*self.memory.lock().await);
+        let log_bytes = tokio::fs::metadata(input("rlog.zst"))
+            .await
+            .ok()
+            .map(|m| m.len());
         let permit = tokio::select! {
             biased;
             _ = cancel.notified() => return self.save_cancellation(record, generation).await,
             _ = &mut superseded => return Ok(()),
-            permit = self.admit(record, || measure(gate.clone())) => permit,
+            permit = self.admit(record, log_bytes, || measure(gate.clone())) => permit,
         };
         // The time limit counts from admission: waiting for memory is not converting.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout);
@@ -1064,6 +1211,10 @@ impl Jobs {
             }
             let status = child.wait().await?;
             reaped.store(true, std::sync::atomic::Ordering::Relaxed);
+            if killed_for_memory(status) {
+                return Err(anyhow::Error::new(MemoryKilled(status))
+                    .context("conversion failed; original data preserved"));
+            }
             anyhow::ensure!(
                 status.success(),
                 "conversion failed; original data preserved"
@@ -1409,7 +1560,11 @@ impl Jobs {
         crate::prepared::set_location(&mut meta, nas_target.as_ref(), manifest);
         apply_summary(&mut meta, &summary);
         meta["status"] = json!("ready");
-        meta.as_object_mut().unwrap().remove("deferred");
+        if let Some(m) = meta.as_object_mut() {
+            m.remove("deferred");
+            m.remove("memory_retries");
+            m.remove("retry_at");
+        }
         meta["error"] = Value::Null;
         meta["manual_conversion"] = json!(false);
         meta["decoder_version"] = json!("hars-v28-runtime-geometry");
@@ -1823,8 +1978,15 @@ mod tests {
             let left =
                 self.available.fetch_sub(after - before, Ordering::SeqCst) - (after - before);
             self.lowest.fetch_min(left, Ordering::SeqCst);
-            permit.usage.sample(mib * MIB);
+            permit.usage.sample((mib * MIB, 0));
         }
+    }
+
+    /// A gate past its start-up ramp, as after two successful conversions.
+    fn ramp_up(jobs: &Jobs) {
+        Arc::clone(&*jobs.memory.try_lock().unwrap())
+            .state()
+            .successes = 2;
     }
 
     fn gate_state(jobs: &Jobs) -> (usize, usize, u64) {
@@ -1847,7 +2009,9 @@ mod tests {
             let (running, most) = (running.clone(), most.clone());
             conversions.spawn(async move {
                 let permit = jobs
-                    .admit(&number.to_string(), || std::future::ready(machine.sample()))
+                    .admit(&number.to_string(), None, || {
+                        std::future::ready(machine.sample())
+                    })
                     .await;
                 most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
                 machine.hold(&permit, 180);
@@ -1891,7 +2055,9 @@ mod tests {
             let (running, most) = (running.clone(), most.clone());
             conversions.spawn(async move {
                 let permit = jobs
-                    .admit(&number.to_string(), || std::future::ready(Some(483 * MIB)))
+                    .admit(&number.to_string(), None, || {
+                        std::future::ready(Some(483 * MIB))
+                    })
                     .await;
                 most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1921,7 +2087,7 @@ mod tests {
             conversions.spawn(async move {
                 barrier.wait().await;
                 let sample = || std::future::ready(Some(MEMORY_HEADROOM + FIRST_RESERVATION));
-                let _ = sender.send(jobs.admit(&number.to_string(), sample).await);
+                let _ = sender.send(jobs.admit(&number.to_string(), None, sample).await);
             });
         }
         let first = tokio::time::timeout(Duration::from_secs(2), admitted.recv())
@@ -1960,14 +2126,15 @@ mod tests {
         let (_fixture, jobs) = open_jobs().await;
         let available = AtomicU64::new(64 * 1024 * MIB);
         let sample = async || Some(available.load(Ordering::SeqCst));
-        let running = jobs.admit("running", sample).await;
-        assert_eq!(running.usage.reserved, 320 * MIB);
-        running.usage.sample(200 * MIB);
+        ramp_up(&jobs);
+        let running = jobs.admit("running", None, sample).await;
+        assert_eq!(running.usage.reserved, FIRST_RESERVATION);
+        running.usage.sample((200 * MIB, 0));
 
-        // Half of the 120 MiB the running conversion may still allocate, on top of the headroom.
-        let threshold = MEMORY_HEADROOM + 60 * MIB + 320 * MIB;
+        // Half of what the running conversion may still allocate, on top of the headroom.
+        let threshold = MEMORY_HEADROOM + (FIRST_RESERVATION - 200 * MIB) / 2 + FIRST_RESERVATION;
         available.store(threshold - 1, Ordering::SeqCst);
-        let next = jobs.admit("next", sample);
+        let next = jobs.admit("next", None, sample);
         tokio::pin!(next);
         tokio::select! {
             biased;
@@ -2021,7 +2188,7 @@ mod tests {
     #[test]
     fn reservations_follow_recent_successful_peaks() {
         let mut peaks = VecDeque::new();
-        assert_eq!(next_reservation(&peaks), 320 * MIB);
+        assert_eq!(next_reservation(&peaks), FIRST_RESERVATION);
         record_peak(&mut peaks, 200 * MIB);
         assert_eq!(next_reservation(&peaks), 256 * MIB);
         record_peak(&mut peaks, 300 * MIB);
@@ -2033,6 +2200,182 @@ mod tests {
         }
         assert_eq!(peaks.len(), PEAK_HISTORY);
         assert_eq!(next_reservation(&peaks), 256 * MIB);
+    }
+
+    fn enomem() -> anyhow::Error {
+        anyhow::Error::new(std::io::Error::from_raw_os_error(libc::ENOMEM))
+            .context("publish conversion")
+    }
+
+    #[cfg(unix)]
+    fn exit(raw: i32) -> std::process::ExitStatus {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(raw)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn memory_failures_retry_twice_then_fail() {
+        // SIGKILL from the OOM killer, a shell's 137, and the child's own ENOMEM exit.
+        for status in [
+            exit(libc::SIGKILL),
+            exit(137 << 8),
+            exit(MEMORY_EXIT_CODE << 8),
+        ] {
+            assert!(killed_for_memory(status), "{status}");
+        }
+        assert!(!killed_for_memory(exit(1 << 8)));
+        assert!(!killed_for_memory(exit(libc::SIGTERM)));
+        let killed = || {
+            anyhow::Error::new(MemoryKilled(exit(libc::SIGKILL)))
+                .context("conversion failed; original data preserved")
+        };
+        for error in [enomem, killed] {
+            let mut meta = json!({"status": "processing", "error": null});
+            let before = now();
+            assert_eq!(memory_retry(&mut meta, &error()), Some(5.));
+            assert_eq!(meta["status"], "queued");
+            assert_eq!(meta["memory_retries"], 1);
+            assert!(meta["retry_at"].as_f64().unwrap() >= before + 5.);
+            assert_eq!(memory_retry(&mut meta, &error()), Some(15.));
+            assert_eq!(meta["memory_retries"], 2);
+            // The third failure is final.
+            meta["status"] = json!("processing");
+            assert_eq!(memory_retry(&mut meta, &error()), None);
+            assert_eq!(meta["status"], "processing");
+        }
+    }
+
+    #[test]
+    fn only_memory_exhaustion_is_retried() {
+        for error in [
+            enomem(),
+            anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::OutOfMemory)),
+            anyhow::anyhow!("Cannot allocate memory (os error 12)"),
+            anyhow::anyhow!("mmap failed: ENOMEM"),
+        ] {
+            assert!(memory_exhausted(&error), "{error:#}");
+        }
+        for error in [
+            anyhow::anyhow!("conversion failed; original data preserved"),
+            anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            anyhow::anyhow!("completed conversion staging is missing; old output preserved"),
+        ] {
+            assert!(!memory_exhausted(&error), "{error:#}");
+            let mut meta = json!({"status": "processing"});
+            assert_eq!(memory_retry(&mut meta, &error), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn publication_requeues_on_enomem_and_fails_on_other_errors() {
+        let (_fixture, jobs) = open_jobs().await;
+        ramp_up(&jobs);
+        let (record, generation) = (id(), id());
+        std::fs::create_dir_all(jobs.store.root.join(&record)).unwrap();
+        let processing = json!({"id": record, "status": "processing", "conversion_id": generation});
+        jobs.store.save_meta(processing.clone()).await.unwrap();
+
+        jobs.publication_error(&record, &generation, enomem()).await;
+        let meta = jobs.store.meta(&record).await.unwrap();
+        assert_eq!(meta["status"], "queued");
+        assert_eq!(meta["memory_retries"], 1);
+        assert!(meta["error"].is_null());
+        // The gate starts its ramp over.
+        assert_eq!(Arc::clone(&*jobs.memory.lock().await).state().successes, 0);
+
+        jobs.store.save_meta(processing).await.unwrap();
+        jobs.publication_error(&record, &generation, anyhow::anyhow!("summary unreadable"))
+            .await;
+        let meta = jobs.store.meta(&record).await.unwrap();
+        assert_eq!(meta["status"], "error");
+        assert_eq!(meta["error"], "summary unreadable");
+    }
+
+    #[test]
+    fn reservations_follow_the_log_size_within_bounds() {
+        // rlog 15 MiB: 60 + 18 x 15 = 330 MiB.
+        assert_eq!(log_reservation(15 * MIB), 330 * MIB);
+        assert_eq!(log_reservation(MIB), MIN_RESERVATION);
+        assert_eq!(log_reservation(100 * MIB), MAX_RESERVATION);
+        assert_eq!(log_reservation(u64::MAX), MAX_RESERVATION);
+        let mut peaks = VecDeque::new();
+        // The larger estimate wins; without a size the learned one is used.
+        assert_eq!(reservation(&peaks, Some(15 * MIB)), FIRST_RESERVATION);
+        assert_eq!(reservation(&peaks, Some(30 * MIB)), 600 * MIB);
+        assert_eq!(reservation(&peaks, None), FIRST_RESERVATION);
+        record_peak(&mut peaks, 300 * MIB);
+        assert_eq!(reservation(&peaks, Some(15 * MIB)), 330 * MIB);
+        assert_eq!(reservation(&peaks, Some(5 * MIB)), 300 * MIB);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn high_water_mark_is_read_from_proc_status() {
+        let status = "Name:\troadviewer-hars\nVmPeak:\t  912340 kB\nVmHWM:\t  353280 kB\nVmRSS:\t  201000 kB\n";
+        assert_eq!(status_hwm(status), Some(345 * MIB));
+        assert_eq!(status_hwm("Name:\tkthreadd\n"), None);
+        let usage = Usage {
+            reserved: FIRST_RESERVATION,
+            rss: AtomicU64::new(0),
+            peak: AtomicU64::new(0),
+        };
+        // A spike between samples counts through the high-water mark; RSS stays the current use.
+        usage.sample((200 * MIB, 345 * MIB));
+        usage.sample((210 * MIB, 0));
+        assert_eq!(usage.rss.load(Ordering::Relaxed), 210 * MIB);
+        assert_eq!(usage.peak.load(Ordering::Relaxed), 345 * MIB);
+        // Its own status file parses.
+        let own = std::fs::read_to_string("/proc/self/status").unwrap();
+        assert!(status_hwm(&own).is_some_and(|hwm| hwm > 0));
+    }
+
+    #[test]
+    fn swap_exhaustion_holds_new_conversions_while_one_runs() {
+        assert!(!swap_exhausted(0, 0), "no swap configured");
+        assert!(swap_exhausted(1300 * MIB, 8 * 1024));
+        assert!(swap_exhausted(4096 * MIB, 400 * MIB));
+        assert!(!swap_exhausted(1300 * MIB, 600 * MIB));
+
+        let gate = Arc::new(MemoryGate::default());
+        gate.state().successes = 2;
+        gate.state().swap_exhausted = true;
+        let plenty = Some(8192 * MIB);
+        let mut logged = None;
+        // Nothing runs: admitted whatever the swap, so the queue moves.
+        let first = gate.decide(0, "a", None, plenty, &mut logged).unwrap();
+        assert!(gate.decide(1, "b", None, plenty, &mut logged).is_none());
+        gate.state().swap_exhausted = false;
+        let second = gate.decide(1, "b", None, plenty, &mut logged).unwrap();
+        drop((first, second));
+    }
+
+    #[test]
+    fn admission_ramps_up_after_start_and_after_running_out_of_memory() {
+        assert_eq!(ramp_limit(0), 1);
+        assert_eq!(ramp_limit(1), 2);
+        assert_eq!(ramp_limit(2), usize::MAX);
+        let gate = Arc::new(MemoryGate::default());
+        let plenty = Some(64 * 1024 * MIB);
+        let admit = |ticket| gate.decide(ticket, "r", None, plenty, &mut None);
+        let first = admit(0).unwrap();
+        assert!(admit(1).is_none(), "one at a time right after start");
+        first.succeeded();
+        let second = admit(1).unwrap();
+        assert!(admit(2).is_none(), "two after one success");
+        second.succeeded();
+        drop((first, second));
+        // Past the ramp, memory alone decides: many at once.
+        let many = (0..8).map(|t| admit(t).unwrap()).collect::<Vec<_>>();
+        assert_eq!(gate.state().running.len(), 8);
+        drop(many);
+        gate.memory_exhausted();
+        let again = admit(9).unwrap();
+        assert!(
+            admit(10).is_none(),
+            "back to one after running out of memory"
+        );
+        drop(again);
     }
 
     #[test]
