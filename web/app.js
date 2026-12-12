@@ -212,9 +212,20 @@ let playedWidth='';
 function setTime(time,seekVideo=true,lazy=false){
  if(!data)return;const previous=t;t=Math.max(0,Math.min(time,data.duration));idx=nearest(t);
  if(seekVideo&&t!==previous)window.dispatchEvent(new Event('rv:replayseek'));
+ // Keep playback's layout reads ahead of the slider and time label writes.
+ const advancing=lazy===true&&!seekVideo&&t<data.duration;
+ if(!advancing)renderTransportTime(lazy);
+ if(t>=data.duration&&seekPointer===null&&playing)pause();
+ syncVideo(seekVideo);
+ if(!advancing)renderRecordedTime();
+ render(lazy);
+ if(advancing){renderTransportTime(lazy);renderRecordedTime()}
+ window.renderBookmarks?.();
+}
+function renderTransportTime(lazy){
  const seek=$('seek'),width=`${data.duration>0?(t/data.duration*100).toFixed(3):0}%`;
  if(Math.abs(seek.valueAsNumber-t)>=5e-4)seek.value=t;if(width!==playedWidth){playedWidth=width;$('seekPlayed').style.width=width}
- renderTime(lazy);if(t>=data.duration&&seekPointer===null&&playing)pause();syncVideo(seekVideo);renderRecordedTime();render(lazy);window.renderBookmarks?.();
+ renderTime(lazy);
 }
 function step(n){if(loading)return;pause();if(data)setTime(data.frames[Math.max(0,Math.min(data.frames.length-1,idx+n))].t)}
 let playbackLeaseAt=-Infinity,playbackLeaseSupported=false;
@@ -669,18 +680,25 @@ const mapInk=name=>mapPalette[name],tone=color=>mapPalette[MAP_TONES[color]]||co
 readMapPalette();
 window.addEventListener('rv:themechange',()=>{readMapPalette();renderedFrame='';render()});
 const targetStyle={center:{label:'중앙',color:'#d09aff',toggle:'radarCenter'},left:{label:'왼쪽',color:'#ffda76',toggle:'radarLeft'},right:{label:'오른쪽',color:'#ff91b5',toggle:'radarRight'}};
+function setAttrIfChanged(el,name,value){if(el.getAttribute(name)!==value)el.setAttribute(name,value)}
+function setTextIfChanged(el,value){if(el.textContent!==value)el.textContent=value}
+function setHiddenIfChanged(el,value){if(el.hidden!==value)el.hidden=value}
+const wheelTextures=['','_critical'].map(suffix=>new URL(`../../assets/carrot_wheel${suffix}.png`,location.href).href);
 function renderSteering(f){
  const s=frameAvailable(f)?f.steering:null,labels={driver:'운전자 조향 개입',active:'조향 제어 중',inactive:'조향 제어 꺼짐',unknown:'상태 확인 불가'};
  const label=labels[s?.state]||labels.unknown;
  const detail=label+(s?.angle!=null?` · ${s.angle.toFixed(1)}°`:'')+(s?.torque==null?' · 토크 정보 없음':'')+(s?.critical?' · 핸들 조작 요청':'');
- $('steeringStatus').title=detail;$('steeringBadge').hidden=!(s?.state==='driver'&&s.active!==false);$('steeringIcon').setAttribute('aria-label',detail);
+ setAttrIfChanged($('steeringStatus'),'title',detail);
+ setHiddenIfChanged($('steeringBadge'),!(s?.state==='driver'&&s.active!==false));
+ setAttrIfChanged($('steeringIcon'),'aria-label',detail);
  const [r,g,b]=(s?.color||[148,165,184]).map(v=>v/255);
- $('wheelColor').setAttribute('values',`${r} 0 0 0 0 0 ${g} 0 0 0 0 0 ${b} 0 0 0 0 0 ${['driver','active'].includes(s?.state)?1:242/255} 0`);
+ setAttrIfChanged($('wheelColor'),'values',`${r} 0 0 0 0 0 ${g} 0 0 0 0 0 ${b} 0 0 0 0 0 ${['driver','active'].includes(s?.state)?1:242/255} 0`);
  // A CSS transform (not the SVG attribute) so motion.css can glide between 20 Hz samples.
- $('wheelRotate').style.transform=`rotate(${-(s?.angle||0)}deg) scale(${s?.scale||1})`;
- $('wheelTexture').setAttribute('href',new URL(`../../assets/carrot_wheel${s?.critical?'_critical':''}.png`,location.href).href);
- $('wheelLane').setAttribute('visibility',s?.lane&&!s?.critical?'visible':'hidden');
- $('wheelCritical').setAttribute('visibility',s?.critical?'visible':'hidden');
+ const wheel=$('wheelRotate'),transform=`rotate(${-(s?.angle||0)}deg) scale(${s?.scale||1})`;
+ if(wheel.style.transform!==transform)wheel.style.transform=transform;
+ setAttrIfChanged($('wheelTexture'),'href',wheelTextures[s?.critical?1:0]);
+ setAttrIfChanged($('wheelLane'),'visibility',s?.lane&&!s?.critical?'visible':'hidden');
+ setAttrIfChanged($('wheelCritical'),'visibility',s?.critical?'visible':'hidden');
 }
 function laneAppearance(value,isLane=true){const p=Number.isFinite(value)?Math.max(0,Math.min(1,value)):0;return {width:15*(isLane?Math.min(.75,p):p),alpha:isLane&&p>.75?.075+(p-.75)*.5:.1*p,edge:p}}
 function ribbonEdges(points,width){
@@ -1194,6 +1212,9 @@ function overlayAt(frame,index,time){
 }
 let renderedFrame='',telemetryAt=-Infinity;
 let overlayTime=-Infinity,rawOverlay=null;
+// The canvas observer and explicit renders refresh CSS pixels. DPR can change independently.
+let roadWidth=0,roadHeight=0;
+const observeRoad=typeof ResizeObserver!=='undefined';
 function render(lazy){
  // Playback (lazy) updates the vehicle graphs at most 30 times a second, whatever the display rate.
  {const at=performance.now();if(lazy!==true||at-telemetryAt>=1000/30-1){telemetryAt=at;window.renderTelemetry?.()}}
@@ -1220,7 +1241,8 @@ function render(lazy){
  const rawVisible=available&&f.liveTracksValid;
  const rawTargets=rawVisible?(f.liveTracks||[]).filter(target=>!checked('hideScc')||String(target.source).toLowerCase()!=='scc'):[];
  if(document.fullscreenElement!==v.closest('.camera-panel')&&roadShown()){
- const w=canvas.clientWidth,h=canvas.clientHeight,dpr=devicePixelRatio||1;if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
+ if(lazy!==true||!observeRoad||!roadWidth||!roadHeight){roadWidth=canvas.clientWidth;roadHeight=canvas.clientHeight}
+ const w=roadWidth,h=roadHeight,dpr=devicePixelRatio||1;if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
  const range=Number($('range').value),rear=checked('rearView')?({25:5,50:10,80:20}[range]||0):0,bottom=h-48,scale=(h-78)/(range+rear),lateral=Number($('lateralRange').value),manualLateral=Number.isFinite(lateral)&&lateral>0,cx=manualLateral?(38+w-12)/2:w/2,cy=bottom-rear*scale;
  const lateralScale=manualLateral?(w-50)/(2*lateral):scale;
  const X=y=>cx+y*lateralScale,Y=x=>cy-x*scale;
@@ -1319,7 +1341,7 @@ function render(lazy){
   vehicle(x,y,tone(color),12,20);
   if(checked('boxLabels')){
    const text=`${target.slot} · ${targetValue(target,target.yRel)}`;
-   if(checked('boxLabelsBelow'))hudLabel(ctx,text,x,y+24,color,4,ctx.canvas.clientWidth||ctx.canvas.width,false);
+   if(checked('boxLabelsBelow'))hudLabel(ctx,text,x,y+24,color,4,w||ctx.canvas.width,false);
    else annotate(text,x,y,tone(color),target.slot==='LF'?-1:1,target.slot==='FF'?1:0);
   }
  }
@@ -1328,8 +1350,8 @@ function render(lazy){
   const x=X(target.y),y=Y(target.x),color=tone('#4aaaff');vehicle(x,y,color,12,20);
   if(checked('boxLabels'))annotate(`${target.slot} · ${targetValue(target,target.yRel)}`,x,y,color,target.slot==='LR'?-1:1);
  }
- $('rearStatus').textContent=rear&&f.ccncRearTargets===undefined?'기존 변환 데이터에 후방 정보가 없습니다. 로그를 다시 변환하면 기록된 LR·RR을 확인할 수 있습니다.':'';
- $('ccncStatus').textContent=checked('ccncTargets')&&(!frameAvailable(f)||f.ccncTargets==null)?'이 시점의 CCNC 송신 데이터가 없습니다.':'';
+ setTextIfChanged($('rearStatus'),rear&&f.ccncRearTargets===undefined?'기존 변환 데이터에 후방 정보가 없습니다. 로그를 다시 변환하면 기록된 LR·RR을 확인할 수 있습니다.':'');
+ setTextIfChanged($('ccncStatus'),checked('ccncTargets')&&(!frameAvailable(f)||f.ccncTargets==null)?'이 시점의 CCNC 송신 데이터가 없습니다.':'');
  if(checked('liveTracks'))for(const target of rawTargets){
   if(target.x< -rear||target.x>range)continue;
   const x=X(target.y),y=Y(target.x);ctx.strokeStyle=tone('#78e9fa');ctx.lineWidth=1.5;ctx.globalAlpha=target.measured?.9:.5;ctx.beginPath();
@@ -1343,26 +1365,35 @@ function render(lazy){
  placeLabels();
  vehicle(cx,cy,mapInk('ego'),12,22);ctx.fillStyle=mapInk('text');ctx.textAlign='center';ctx.fillText('내 차량',cx,cy+25);ctx.textAlign='left';
  if(!valid){ctx.fillStyle=mapInk('warn');ctx.fillText(missingModelMessage(),45,45)}
- canvas.setAttribute('aria-label',`주행 상황. 현재 radarState 중앙·좌우 차량 ${(valid?f.radarTargets||[]:[]).length}개. 전방 범위 ${range}m, 후방 범위 ${rear}m.`);
+ setAttrIfChanged(canvas,'aria-label',`주행 상황. 현재 radarState 중앙·좌우 차량 ${(valid?f.radarTargets||[]:[]).length}개. 전방 범위 ${range}m, 후방 범위 ${rear}m.`);
  }
  const percent=n=>Number.isFinite(n)?(n*100).toFixed(1)+'%':'—';
  const distance=$('boundaryDistance').getAttribute('aria-pressed')==='true';
  // Lengths in this panel: the figure with a small muted unit, so the longest lane y[0] (-15.555) fits beside the
  // line sample and every card reads alike.
- const length=(el,value,digits,signed)=>{if(!Number.isFinite(value)){el.textContent='—';return}
-  const unit=document.createElement('small');unit.className='unit';unit.textContent='m';el.replaceChildren((signed&&value>0?'+':'')+value.toFixed(digits),unit)};
- ['lane0','left','right','lane3'].forEach((id,i)=>{if(valid&&distance)length($(id),f.laneY0?.[i],3,true);else $(id).textContent=valid?percent(f.lp[i]):'—'});
+ const length=(el,value,digits,signed)=>{
+  if(!Number.isFinite(value)){setTextIfChanged(el,'—');return}
+  const text=(signed&&value>0?'+':'')+value.toFixed(digits);
+  if(el.lastElementChild?.classList.contains('unit')){
+   if(el.firstChild.nodeValue!==text)el.firstChild.nodeValue=text;
+   return;
+  }
+  const unit=document.createElement('small');unit.className='unit';unit.textContent='m';el.replaceChildren(text,unit);
+ };
+ ['lane0','left','right','lane3'].forEach((id,i)=>{if(valid&&distance)length($(id),f.laneY0?.[i],3,true);else setTextIfChanged($(id),valid?percent(f.lp[i]):'—')});
  // Cluster lane line type inside the own-lane cards: a short piece of the line (colour, solid/dashed) on the inner
  // edge of 차선 1 and 차선 2, so the two face each other like the lane. Hidden and undocumented codes draw nothing.
- [['laneLineLeft',1],['laneLineRight',2]].forEach(([id,i])=>{const code=valid?laneLineCode(f,i):undefined,style=LANE_LINE_CODES[code],el=$(id);el.hidden=!style||style.type==='hidden';if(el.hidden||el.dataset.code===String(code))return;
+ [['laneLineLeft',1],['laneLineRight',2]].forEach(([id,i])=>{const code=valid?laneLineCode(f,i):undefined,style=LANE_LINE_CODES[code],el=$(id);setHiddenIfChanged(el,!style||style.type==='hidden');if(el.hidden||el.dataset.code===String(code))return;
   el.dataset.code=code;el.dataset.type=style.type;el.style.setProperty('--lane',style.color);el.title=`${i===1?'왼쪽':'오른쪽'} 차선 · ${style.label} (${i===1?'LANELINE_LEFT':'LANELINE_RIGHT'} ${code})`;el.setAttribute('aria-label',`${i===1?'왼쪽':'오른쪽'} 차선 ${style.label}`)});
- ['edge0','edge1'].forEach((id,i)=>{if(valid)length($(id),distance?f.edgeY0?.[i]:f.es[i],3,distance);else $(id).textContent='—'});
+ ['edge0','edge1'].forEach((id,i)=>{if(valid)length($(id),distance?f.edgeY0?.[i]:f.es[i],3,distance);else setTextIfChanged($(id),'—')});
  renderRadarValues(f,valid,rawTargets,rawVisible);
  renderSteering(f);
- $('egoSpeed').textContent=frameAvailable(f)&&Number.isFinite(f.egoSpeedKph)?f.egoSpeedKph.toFixed(1):'—';
+ setTextIfChanged($('egoSpeed'),frameAvailable(f)&&Number.isFinite(f.egoSpeedKph)?f.egoSpeedKph.toFixed(1):'—');
  renderDriveHud(f,frameAvailable(f));
  renderFcwHud(f,frameAvailable(f));
- if(valid&&f.selected)length($('lead'),f.selected.x,1,false);else $('lead').textContent='앞차 미감지';$('lead').title=f.selected?(f.selected.radar?'레이더 사용':'비전 기반'):'';$('frame').textContent=frameAvailable(f)?'FRAME '+f.id:'FRAME —';
+ if(valid&&f.selected)length($('lead'),f.selected.x,1,false);else setTextIfChanged($('lead'),'앞차 미감지');
+ setAttrIfChanged($('lead'),'title',f.selected?(f.selected.radar?'레이더 사용':'비전 기반'):'');
+ setTextIfChanged($('frame'),frameAvailable(f)?'FRAME '+f.id:'FRAME —');
 }
 // Folded details keep their rows untouched. Open tables retain row/cell identity across model frames.
 function updateValueRows(body,values,empty,columns,colors=[]){
@@ -1393,7 +1424,8 @@ function renderRadarValues(f,valid,rawTargets,rawVisible){
  }
 }
 for(const id of ['radarRows','rawRows'])$(id).closest('details').addEventListener('toggle',event=>{if(event.currentTarget.open)render()});
-new ResizeObserver(render).observe(canvas);loadData().catch(e=>playbackError(e.message));requestAnimationFrame(tick);
+if(observeRoad)new ResizeObserver(()=>{roadWidth=roadHeight=0;render()}).observe(canvas);
+loadData().catch(e=>playbackError(e.message));requestAnimationFrame(tick);
 
 // The sticky video (phones) starts right below the app bar, whatever its wrapped height.
 const appBar=document.querySelector('.app-bar');

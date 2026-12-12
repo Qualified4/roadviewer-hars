@@ -1,3 +1,8 @@
+## 2.6.12
+
+- Playback skips rewriting unchanged values and avoids repeated layout reads to lower the rendering load.
+- The playback clock, overlay interpolation, update rate and graphics quality are unchanged.
+
 ## 2.6.11
 
 - Playback gradually corrects small timing differences between video and analysis to reduce pauses and jumps in lane and vehicle overlays.
