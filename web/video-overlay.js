@@ -109,13 +109,15 @@ let bsdHeight=.8;
   if(!stageSize)measureStage();const [w,h]=stageSize,dpr=overlayScale(w,h);
   if(layer.width!==Math.round(w*dpr)||layer.height!==Math.round(h*dpr)){layer.width=Math.round(w*dpr);layer.height=Math.round(h*dpr)}
   context.setTransform(dpr,0,0,dpr,0,0);context.clearRect(0,0,w,h);
-  layer.hidden=(!enabled&&!fade)||video.hidden;status.textContent='';
-  if(!enabled&&!fade)return;
-  if(video.hidden){status.textContent='영상이 있는 구간에서 표시됩니다.';return}
-  if(!available){status.textContent='이 구간에는 로그 데이터가 없습니다.';return}
-  if(videoSource==='wide'&&!frame.overlay?.wide){layer.hidden=true;status.textContent='와이드 카메라 보정·센서 정보가 없습니다. 이전 변환 데이터는 로그 재분석이 필요합니다.';return}
-  if(!frame.overlay){status.textContent='카메라 보정·센서 정보가 없어 겹쳐 표시할 수 없습니다.';return}
-  if(!video.videoWidth||!video.videoHeight)return;
+  const off=!enabled&&!fade,missingWide=!off&&!video.hidden&&available&&videoSource==='wide'&&!frame.overlay?.wide;
+  const hidden=off||video.hidden||missingWide;
+  if(layer.hidden!==hidden)layer.hidden=hidden;
+  const message=off?'':video.hidden?'영상이 있는 구간에서 표시됩니다.':
+   !available?'이 구간에는 로그 데이터가 없습니다.':
+   missingWide?'와이드 카메라 보정·센서 정보가 없습니다. 이전 변환 데이터는 로그 재분석이 필요합니다.':
+   !frame.overlay?'카메라 보정·센서 정보가 없어 겹쳐 표시할 수 없습니다.':'';
+  if(status.textContent!==message)status.textContent=message;
+  if(hidden||message||!video.videoWidth||!video.videoHeight)return;
   const ratio=Math.min(w/video.videoWidth,h/video.videoHeight),vw=video.videoWidth*ratio,vh=video.videoHeight*ratio,left=(w-vw)/2,top=(h-vh)/2;
   const xy=p=>[left+p[0]*vw,top+p[1]*vh];
   context.save();context.beginPath();context.rect(left,top,vw,vh);context.clip();
@@ -597,7 +599,6 @@ let bsdHeight=.8;
     else{context.save();context.globalAlpha=opacity;hudLabel(context,`${target.slot} · ${text}`,(corners[4][0]+corners[5][0])/2,Math.min(...corners.slice(4).map(p=>p[1]))-14,color,left+4,left+vw-4,true);context.restore()}
    }
   }
-  context.font='11px "Pretendard Variable", system-ui';context.textAlign='center';
   if(on('ccncTargets')){
    const boxes=ccncEntries.slice().sort((a,b)=>b.target.x-a.target.x);
    boxAnimating=boxes.some(entry=>entry.animated);
@@ -607,7 +608,7 @@ let bsdHeight=.8;
   // sees the near corner) is that car: only a short tick on the ground where it is, no marker of its own.
   const onCar=(target,kind)=>{const x=target.x-(kind==='model'?RADAR_TO_CAMERA:0),y=target.y??-target.yRel;
    return ccncEntries.some(({target:car,length,width})=>Number.isFinite(car.x)&&Number.isFinite(car.y)&&x>car.x-1&&x<car.x+length&&Math.abs(y-car.y)<width/2+.4)};
-  context.font='10px "Pretendard Variable", system-ui';
+  let markerFontSet=false;
   for(const marker of frame.overlay.markers){
    if(marker.kind==='ccnc')continue;
    let target,color='#81b5ff',shape='circle';
@@ -651,12 +652,13 @@ let bsdHeight=.8;
    if(height>0){const [gx,gy]=xy(marker.point);context.beginPath();context.moveTo(x,y);context.lineTo(gx,gy);context.stroke()}
    // Labels: small, beside the marker; radar and model points only with 감지점 라벨, liveTracks with their own switch.
    if(marker.kind==='raw'?on('liveTrackLabels'):on('pointLabels')){
-    const text=label(target);if(text){context.textAlign='left';context.lineWidth=3;context.strokeStyle='#000c';context.strokeText(text,x+9,y-3);context.fillStyle=color;context.fillText(text,x+9,y-3)}
+    const text=label(target);if(text){
+     if(!markerFontSet){context.font='10px "Pretendard Variable", system-ui';context.textAlign='left';markerFontSet=true}
+     context.lineWidth=3;context.strokeStyle='#000c';context.strokeText(text,x+9,y-3);context.fillStyle=color;context.fillText(text,x+9,y-3)}
    }
    context.globalAlpha=1;
   }
   context.restore();
-  status.textContent='';
  };
  heightButton.onclick=()=>{raised=!raised;heightButton.setAttribute('aria-pressed',String(raised));try{localStorage.setItem('roadviewer-overlay-height',String(raised))}catch{}moveHeight()};
  button.onclick=()=>{
