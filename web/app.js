@@ -40,7 +40,7 @@ function resetPicture(){
  if(videoFrameRequest!==null)v.cancelVideoFrameCallback?.(videoFrameRequest);
  videoFrameRequest=null;
 }
-function pauseVideo(){resetPicture();videoPauseRevision++;videoPlayPending=false;v.pause()}
+function pauseVideo(){resetPicture();videoPauseRevision++;v.pause()}
 function watchPicture(){
  if(!v.requestVideoFrameCallback||videoFrameRequest!==null||v.paused||v.seeking||v.ended||v.readyState<3)return;
  const epoch=videoFrameEpoch;
@@ -131,8 +131,14 @@ function syncVideo(seek=false){
  // Hold boundary frames; play() on ended media would rewind it to frame zero.
  if(hold||firstVideoFrame()||t>=data.duration){pauseVideo();return}
  if(playing&&seekPointer===null&&v.paused&&!videoPlayPending&&!v.seeking&&pendingVideoSeek===null&&!v.ended&&v.readyState>=3){
-  videoPlayPending=true;const pauseRevision=videoPauseRevision;
-  v.play().catch(e=>{if(pauseRevision===videoPauseRevision&&playing&&videoAvailable()&&!finalVideoFrame()){videoFailure('영상을 재생할 수 없습니다. '+e.message)}}).finally(()=>{if(pauseRevision!==videoPauseRevision)return;videoPlayPending=false;if(!playing||seekPointer!==null||!videoAvailable()||firstVideoFrame()||finalVideoFrame())pauseVideo()});
+  const request=videoPlayPending={revision:videoPauseRevision};
+  v.play().catch(e=>{
+   if(request.revision===videoPauseRevision&&playing&&videoAvailable()&&!finalVideoFrame())videoFailure('영상을 재생할 수 없습니다. '+e.message);
+  }).finally(()=>{
+   if(videoPlayPending!==request)return;
+   videoPlayPending=false;
+   if(!playing||seekPointer!==null||!videoAvailable()||firstVideoFrame()||finalVideoFrame())pauseVideo();
+  });
  }
  if(playing&&seekPointer===null&&pendingVideoSeek===null)watchPicture();
 }
@@ -609,7 +615,13 @@ function finishSeekDrag(){if(seekPointer===null)return;seekPointer=null;seekRele
 for(const event of ['pointerup','pointercancel'])window.addEventListener(event,e=>{if(e.pointerType!=='touch'&&e.pointerId===seekPointer)finishSeekDrag()});
 window.addEventListener('blur',finishSeekDrag);
 v.addEventListener('seeked',()=>{last=performance.now();if(data)syncVideo()});
-v.addEventListener('canplay',()=>{last=performance.now();if(playing&&data)syncVideo()});
+v.addEventListener('canplay',()=>{
+ last=performance.now();
+ // A quick pause/resume waits for the pending play to settle. Once the decoder is ready
+ // again after a seek or buffering, an interrupted request must not block the new one.
+ if(videoPlayPending&&videoPlayPending.revision!==videoPauseRevision)videoPlayPending=false;
+ if(playing&&data)syncVideo();
+});
 v.onloadedmetadata=()=>{if(!data||v.error)return;v.playbackRate=Number($('speed').value);setTime(t)};v.oncanplay=()=>{if(data?.video&&!v.error)startWholeVideo();if(data?.video&&!v.error&&videoReadyPending){videoReadyPending=false;storageRetries=0;setPlaybackState(true,'재생 준비 완료');if(resumeAfterVideo){resumeAfterVideo=false;playing=true;last=performance.now();playLabel(true);syncVideo(true)}}};v.onended=()=>{if(playing&&data?.video&&seekPointer===null&&pendingVideoSeek===null&&!v.seeking){setTime(Math.max(t,data.video.start+data.video.duration),false);last=performance.now();if(t>=data.duration){pause();playedToEnd()}}};v.onerror=videoError;  // the video can end a moment before the log's clock (after a pause, say): that is playing to the end too
 for(const id of ['range','rearView','lanes','edges','leads','radarCenter','radarLeft','radarRight','liveTracks','ccncTargets','ccncMotion','vehicleBoxes','ccncRoad','laneMarking','gapLevel','gapTarget','boxLabels','boxLabelsBelow','pointLabels','bsdLabels','targetLabels','bsdWalls','hideScc','trackLabels','yRelLabels','distanceLabels','liveTrackLabels','speedLabels','relativeSpeedLabels','hideLabels'])$(id).onchange=render;
 // Shortcuts: Space play/pause, ←/→ one frame, F full screen, PageUp/PageDown the previous/next playable segment.
