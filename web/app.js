@@ -33,7 +33,37 @@ function pause(){playing=false;pauseVideo();playLabel(false);renderTime()}
 let videoPlayPending=false,videoPauseRevision=0,videoSource=null,resumeAfterVideo=false;
 const failedVideos=new Set();
 let pendingVideoSeek=null,seekPointer=null,seekReleased=false;
-function pauseVideo(){videoPauseRevision++;v.pause()}
+// The video owns the clock while visible. Invalidate even callbacks already queued by the compositor.
+let videoFrameRequest=null,videoFrameEpoch=0,picture=null;
+function resetPicture(){
+ videoFrameEpoch++;picture=null;
+ if(videoFrameRequest!==null)v.cancelVideoFrameCallback?.(videoFrameRequest);
+ videoFrameRequest=null;
+}
+function pauseVideo(){resetPicture();videoPauseRevision++;v.pause()}
+function watchPicture(){
+ if(!v.requestVideoFrameCallback||videoFrameRequest!==null||v.paused||v.seeking||v.ended||v.readyState<3)return;
+ const epoch=videoFrameEpoch;
+ videoFrameRequest=v.requestVideoFrameCallback((_,meta)=>{
+  if(epoch!==videoFrameEpoch)return;
+  videoFrameRequest=null;
+  if(!playing||v.paused||v.seeking||v.readyState<3||pendingVideoSeek!==null)return;
+  if(Number.isFinite(meta.mediaTime))picture={time:meta.mediaTime,at:null,media:v.currentTime};
+  watchPicture();
+ });
+}
+function pictureTime(now){
+ const {start,duration,frames}=data.video;
+ if(!picture)return start+v.currentTime;
+ // Anchor to the first paint of this picture. The compositor's predicted display time can be
+ // several animation ticks ahead of the rAF timestamp, leaving no room to interpolate.
+ picture.at??=now;
+ // Travel at most one frame between presentations, and never advance on a stalled media clock.
+ const elapsed=Math.max(0,now-picture.at)*v.playbackRate/1000;
+ const step=frames>0?duration/frames:.05;
+ return start+picture.time+Math.min(step,elapsed,Math.max(0,v.currentTime-picture.media));
+}
+for(const event of ['seeking','waiting','emptied','ratechange'])v.addEventListener(event,resetPicture);
 const LOG_EDGE_TOLERANCE=.1;
 const LEADING_FILL=.25;  // as the vehicle data panel previews a leading sample (telemetry.js current())
 function recordingEndTolerance(cadence){
@@ -82,14 +112,15 @@ function syncVideo(seek=false){
  const duration=Number.isFinite(v.duration)?v.duration:data.video.duration;
  const target=Math.max(0,Math.min(hold?duration:t-data.video.start,duration-.001));
  // Keep only the latest requested position until the current asynchronous seek finishes.
- if(seek||wasHidden)pendingVideoSeek=target;
+ if(seek||wasHidden){resetPicture();pendingVideoSeek=target}
  // Releasing the seek bar goes straight to the final position, replacing a preview seek still in flight: with a
  // video read over the network (Google Drive) waiting for that one first would cost another round trip.
  const released=seekReleased;seekReleased=false;
  if(v.readyState>=1&&(!v.seeking||released)){
   const requested=pendingVideoSeek;pendingVideoSeek=null;
-  const next=requested??target,threshold=hold ? .002 : requested!==null ? .0005 : .35;
-  if(Math.abs(v.currentTime-next)>threshold)v.currentTime=next;
+  // Ordinary playback follows the presented picture. Only explicit seeks and held edges move the decoder.
+  const next=requested??target;
+  if((requested!==null||hold)&&Math.abs(v.currentTime-next)>(hold ? .002 : .0005))v.currentTime=next;
  }
  // Hold boundary frames; play() on ended media would rewind it to frame zero.
  if(hold||firstVideoFrame()||t>=data.duration){pauseVideo();return}
@@ -97,6 +128,7 @@ function syncVideo(seek=false){
   videoPlayPending=true;const pauseRevision=videoPauseRevision;
   v.play().catch(e=>{if(pauseRevision===videoPauseRevision&&playing&&videoAvailable()&&!finalVideoFrame()){videoFailure('영상을 재생할 수 없습니다. '+e.message)}}).finally(()=>{videoPlayPending=false;if(!playing||seekPointer!==null||!videoAvailable()||firstVideoFrame()||finalVideoFrame())pauseVideo()});
  }
+ if(playing&&seekPointer===null&&pendingVideoSeek===null)watchPicture();
 }
 function updateVideoBuffer(){
  const container=$('videoBuffered');container.replaceChildren();
@@ -174,9 +206,14 @@ function tick(now){
  now=Math.max(now,last);
  if(playing&&data){
   refreshPlaybackLease();
-  const waiting=seekPointer!==null||videoAvailable()&&!firstVideoFrame()&&!finalVideoFrame()&&(v.seeking||pendingVideoSeek!==null||v.readyState<3&&!v.ended);
+  const following=videoAvailable()&&!firstVideoFrame()&&!finalVideoFrame()&&!v.ended;
+  const waiting=seekPointer!==null||following&&(v.paused||v.seeking||pendingVideoSeek!==null||v.readyState<3);
   if(waiting)syncVideo();
-  else{const next=t+(now-last)/1000*Number($('speed').value);setTime(next>=data.duration-.001?data.duration:next,false,true);if(t>=data.duration){pause();playedToEnd()}}
+  else{
+   const next=following?pictureTime(now):t+(now-last)/1000*Number($('speed').value);
+   setTime(next>=data.duration-.001?data.duration:next,false,true);
+   if(t>=data.duration){pause();playedToEnd()}
+  }
  }else window.renderVideoOverlayMotion?.();
  last=now;requestAnimationFrame(tick);
 }
@@ -535,7 +572,7 @@ async function loadData(){const id=location.pathname.split('/').filter(Boolean).
  data=expandReplayData(await readReplayJson(res));showError('');document.body.classList.remove('replay-loading');renderRecordingName($('routeName'),data.route,recordingNameFiles).id='route';placeholderTitle();$('details').textContent=`${data.frames.length.toLocaleString()} 모델 프레임 · ${data.video?'영상 있음':'영상 없음'}`;$('seek').max=data.duration;$('end').textContent=clock(data.duration);const visibleWarnings=filterPlayerWarnings(data.warnings);$('warnings').textContent=visibleWarnings.join('\n');$('warnings').hidden=!visibleWarnings.length;$('noVideo').hidden=!!data.video;v.hidden=!data.video;renderFcwTimeline();t=0;const source=setupVideoSources();if(source){selectVideo(source)}else{videoSource=null;setPlaybackState(true,'재생 준비 완료')}updateVideoBuffer();setTime(0)}
 // Transport presses glow and fade instead of rippling ([data-glow], ripple.js); the keys light their buttons too.
 const flash=button=>window.rvGlow?.(button);
-$('play').onclick=toggle;$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);$('seek').oninput=()=>{setTime(Number($('seek').value));last=performance.now()};$('speed').onchange=()=>v.playbackRate=Number($('speed').value);
+$('play').onclick=toggle;$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);$('seek').oninput=()=>{setTime(Number($('seek').value));last=performance.now()};$('speed').onchange=()=>{resetPicture();v.playbackRate=Number($('speed').value)};
 // Mouse and pen drag the native slider. Touch is driven from touch events on the whole seek bar: the browser's default
 // (page scroll, the native slider, and the pointercancel an Android WebView sends when it claims the gesture) is
 // prevented, and the time follows the finger's x wherever it moves until the finger lifts.
@@ -738,6 +775,20 @@ function mixColor(a,b,k){
  const parse=c=>[1,3,5].map(i=>parseInt(c.slice(i,i+2),16)),[x,y]=[parse(a),parse(b)];
  return '#'+x.map((v,i)=>Math.round(v+(y[i]-v)*k).toString(16).padStart(2,'0')).join('');
 }
+// Model samples are nominally 50 ms apart. A skipped sample is a break even inside the 160 ms visibility window.
+function continuousSamples(a,b){
+ return a?.valid&&b?.valid&&b.t>a.t&&b.t-a.t<.08&&a.segment===b.segment&&a.segmentId===b.segmentId&&
+  (!Number.isInteger(a.id)||!Number.isInteger(b.id)||b.id===a.id||b.id===a.id+1);
+}
+function sameVehicle(a,b){
+ if(!a||!b||a.trackId!==b.trackId||a.source!==b.source||a.group!==b.group||a.radar!==b.radar)return false;
+ // CCNC has no track IDs. Require the same slot and detection class as well as close positions.
+ if(a.slot||b.slot){
+  if(!a.slot||a.slot!==b.slot||a.detect!==b.detect)return false;
+ }else if(!Number.isInteger(a.trackId)||a.trackId<0)return false;
+ const y=target=>Number.isFinite(target.y)?target.y:Number.isFinite(target.yRel)?-target.yRel:NaN;
+ return Number.isFinite(a.x)&&Number.isFinite(b.x)&&Math.abs(a.x-b.x)<=3&&Math.abs(y(a)-y(b))<=1;
+}
 function lerpBox(a,b,k){return a.map((p,i)=>p.map((v,j)=>v+(b[i][j]-v)*k))}
 function ccncBoxTransitions(frames,index,time){
  const current=frames[index];if(!current?.valid)return [];
@@ -750,7 +801,7 @@ function ccncBoxTransitions(frames,index,time){
   const marker=frame.overlay?.markers?.find(marker=>marker.kind==='ccnc'&&marker.index===targetIndex);
   return target&&marker?.box?.length===8?{target,marker}:null;
  };
- const connected=i=>i>0&&frames[i-1].valid&&frames[i].t-frames[i-1].t<=.15;
+ const connected=i=>continuousSamples(frames[i-1],frames[i]);
  const ease=value=>{const p=Math.max(0,Math.min(1,value));return p*p*(3-2*p)};
  // The cluster message has no ID, so cars are followed by position: from one sample to the next a car moves
  // a few metres at most (more across a dropout); a different slot may differ by up to a lane sideways.
@@ -829,7 +880,7 @@ function ccncBoxTransitions(frames,index,time){
    if(!fading){
     const before=time<frames[index].t?index-1:index,after=before+1;
     const a=before===index?entry:find(before,slot),b=after===index?entry:find(after,slot);
-    if(a&&b&&frames[after]&&connected(after)&&before>=0&&near(a,b,frames[after].t-frames[before].t)){
+    if(a&&b&&continuousSamples(frames[before],frames[after])&&sameVehicle(a.target,b.target)){
      const k=Math.max(0,Math.min(1,(time-frames[before].t)/(frames[after].t-frames[before].t)));
      if(k>0&&k<1){marker={...marker,box:lerpBox(a.marker.box,b.marker.box,k)};animated=true}
     }
@@ -1060,18 +1111,71 @@ function renderFcwHud(frame,available){
  el.setAttribute('aria-label',`${parts.title} (${parts.sub})`);
  placeFcwBanner();
 }
+// Interpolate only drawing coordinates. State, labels and the analysis panel stay on the nearest sample.
+function overlayAt(frame,index,time){
+ const other=data.frames[index+(time<frame.t?-1:1)];
+ if(time===frame.t||!(time<frame.t?continuousSamples(other,frame):continuousSamples(frame,other)))return frame;
+ const k=(time-frame.t)/(other.t-frame.t);
+ if(!(k>0&&k<1))return frame;
+ const a=frame.overlay,b=other.overlay;
+ if(!a||!b||a.wide!==b.wide)return frame;
+ const mix=(x,y)=>{
+  if(Array.isArray(x)){
+   if(!Array.isArray(y)||x.length!==y.length)return x;
+   return x.map((v,i)=>mix(v,y[i]));
+  }
+  return Number.isFinite(x)&&Number.isFinite(y)?x+(y-x)*k:x;
+ };
+ // Preserve the lazy geometry getters: disabled layers should cost nothing to project.
+ const overlay=Object.create(a);
+ const blend=key=>Object.defineProperty(overlay,key,{configurable:true,get(){
+  const value=mix(a[key],b[key]);
+  Object.defineProperty(overlay,key,{value});
+  return value;
+ }});
+ for(const key of ['lanes','edges','laneBands','edgeBands','path','pathX','pathProjection','pathSides','blindspotX','blindspotPaths','heightDirection'])blend(key);
+ // A new dash enters at the phase wrap, shifting the indices of the whole row.
+ if(Math.abs(laneDashPhase(frame)-laneDashPhase(other))<(LANE_DASH+LANE_GAP)/2)blend('laneDashBands');
+ const out={...frame,overlay,odometer:mix(frame.odometer,other.odometer)};
+ const road=frame.ccncRoad,nextRoad=other.ccncRoad;
+ const front=frame.ccncTargets?.find(c=>c.slot==='FF'),nextFront=other.ccncTargets?.find(c=>c.slot==='FF');
+ const sameFront=sameVehicle(front,nextFront);
+ if(sameFront&&ccncSmoothMotion())out.ccncTargets=frame.ccncTargets.map(c=>c===front?{...c,x:mix(c.x,nextFront.x)}:c);
+ if(sameFront&&[1,3].includes(road?.target)&&road.target===nextRoad?.target&&road.distance>0&&nextRoad.distance>0&&
+    road.distance<204.6&&nextRoad.distance<204.6&&Math.abs(road.distance-nextRoad.distance)<=3){
+  blend('targetLine');blend('targetSections');
+  out.ccncRoad={...road,distance:mix(road.distance,nextRoad.distance)};
+ }
+ const markers=(a.markers||[]).map(marker=>{
+  const {kind,index:i}=marker;
+  // Untracked model leads have no stable identity. CCNC boxes have their own motion setting and history.
+  const key={raw:'liveTracks',radar:'radarTargets',selected:'selected'}[kind];
+  if(!key||kind==='raw'&&!(frame.liveTracksValid&&other.liveTracksValid))return marker;
+  const selected=kind==='selected',target=selected?frame.selected:frame[key]?.[i];
+  const candidates=selected?[other.selected]:other[key];
+  const j=sameVehicle(target,candidates?.[i])?i:candidates?.findIndex(candidate=>sameVehicle(target,candidate))??-1;
+  if(j<0)return marker;
+  const next=b.markers?.find(m=>m.kind===kind&&m.index===j);
+  if(!next)return marker;
+  return {...marker,point:mix(marker.point,next.point),projection:mix(marker.projection,next.projection)};
+ });
+ Object.defineProperty(overlay,'markers',{value:markers});
+ return out;
+}
 let renderedFrame='',telemetryAt=-Infinity;
 function render(lazy){
  // Playback (lazy) updates the vehicle graphs at most 30 times a second, whatever the display rate.
  {const at=performance.now();if(lazy!==true||at-telemetryAt>=1000/30-1){telemetryAt=at;window.renderTelemetry?.()}}
- // Playback ticks at the display rate (60 Hz+) but model frames change at 20 Hz: redraw only on a new frame.
- const frameKey=data?`${idx}|${frameAvailable(data.frames[idx])}|${v.hidden}`:'';
- if(lazy===true&&frameKey===renderedFrame){window.renderVideoOverlayMotion?.();return;}
- renderedFrame=frameKey;
  if(!data)return;
- const f=data.frames[idx],valid=f.valid&&frameAvailable(f);
- window.renderVideoOverlay?.(f,frameAvailable(f));
- const rawVisible=frameAvailable(f)&&f.liveTracksValid;
+ const f=data.frames[idx],available=frameAvailable(f),valid=f.valid&&available;
+ const frameKey=`${idx}|${available}|${v.hidden}`,repeat=lazy===true&&frameKey===renderedFrame;
+ const smooth=valid&&!v.hidden&&$('videoOverlayToggle').getAttribute('aria-pressed')==='true';
+ if(smooth||!repeat)window.renderVideoOverlay?.(smooth?overlayAt(f,idx,t):f,available);
+ else window.renderVideoOverlayMotion?.();
+ // The road map, tables and HUD only need a redraw when the nearest model sample changes.
+ if(repeat)return;
+ renderedFrame=frameKey;
+ const rawVisible=available&&f.liveTracksValid;
  const rawTargets=rawVisible?(f.liveTracks||[]).filter(target=>!checked('hideScc')||String(target.source).toLowerCase()!=='scc'):[];
  if(document.fullscreenElement!==v.closest('.camera-panel')&&roadShown()){
  const w=canvas.clientWidth,h=canvas.clientHeight,dpr=devicePixelRatio||1;if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
