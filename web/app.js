@@ -34,9 +34,9 @@ let videoPlayPending=false,videoPauseRevision=0,videoSource=null,resumeAfterVide
 const failedVideos=new Set();
 let pendingVideoSeek=null,seekPointer=null,seekReleased=false;
 // The video owns the clock while visible. Invalidate even callbacks already queued by the compositor.
-let videoFrameRequest=null,videoFrameEpoch=0,picture=null;
+let videoFrameRequest=null,videoFrameEpoch=0,picture=null,pictureTick=null;
 function resetPicture(){
- videoFrameEpoch++;picture=null;
+ videoFrameEpoch++;picture=null;pictureTick=null;
  if(videoFrameRequest!==null)v.cancelVideoFrameCallback?.(videoFrameRequest);
  videoFrameRequest=null;
 }
@@ -48,26 +48,37 @@ function watchPicture(){
   if(epoch!==videoFrameEpoch)return;
   videoFrameRequest=null;
   if(!playing||v.paused||v.seeking||v.readyState<3||pendingVideoSeek!==null)return;
-  if(Number.isFinite(meta.mediaTime))picture={time:meta.mediaTime,at:null,media:v.currentTime};
+  if(Number.isFinite(meta.mediaTime))picture={time:meta.mediaTime,media:v.currentTime};
   watchPicture();
  });
 }
 function pictureTime(now){
  const {start,duration,frames}=data.video;
- const step=frames>0?duration/frames:.05;
- if(!picture){
-  // Until the first presentation after resume, count only time since the last ready tick.
-  // Bound prediction to one frame so a stalled decoder cannot let the log run ahead.
-  const media=start+v.currentTime;
-  if(!v.requestVideoFrameCallback)return media;
-  return Math.min(media+step,t+(now-last)*v.playbackRate/1000);
+ const current=v.currentTime,media=start+current;
+ if(!v.requestVideoFrameCallback)return media;
+ const step=frames>0&&duration>0?duration/frames:.05;
+ // A compositor timestamp can jump by two refresh periods even when these
+ // callbacks actually ran only one period apart. Measure between ready ticks.
+ const at=performance.now(),delta=pictureTick===null||!picture?now-last:at-pictureTick;
+ pictureTick=at;
+ const elapsed=Math.max(0,delta)*v.playbackRate/1000,next=t+elapsed;
+ // Explicit seeks already set t and invalidate the picture. Re-lock immediately after
+ // a genuine clock discontinuity, including a long suspension with no media progress.
+ if(Math.abs(media-next)>Math.max(.12,2*step))return media<t&&t-media<=step?t:media;
+ if(!picture&&Math.abs(media-t)<.0005)return Math.min(media+step,next);
+ // A callback can land on either side of a paint. Carry its presentation offset
+ // forward on the media clock, fading back to currentTime if callbacks dry up.
+ let target=media;
+ if(picture){
+  const age=Math.max(0,current-picture.media);
+  const weight=Math.max(0,1-age/(2*step));
+  target+=weight*Math.max(-step,Math.min(step,picture.time-picture.media));
  }
- // Anchor to the first paint of this picture. The compositor's predicted display time can be
- // several animation ticks ahead of the rAF timestamp, leaving no room to interpolate.
- picture.at??=now;
- // Travel at most one frame between presentations, and never advance on a stalled media clock.
- const elapsed=Math.max(0,now-picture.at)*v.playbackRate/1000;
- return start+picture.time+Math.min(step,elapsed,Math.max(0,v.currentTime-picture.media));
+ const error=target-next;
+ // Slew by at most 10% of this tick, independent of display rate. Bound prediction
+ // even if readyState hasn't yet caught up with a decoder stall.
+ const correction=Math.sign(error)*Math.min(Math.abs(error)*Math.min(1,elapsed/.15),elapsed*.1);
+ return Math.max(t,Math.min(media+step,next+correction));
 }
 for(const event of ['seeking','waiting','emptied','ratechange'])v.addEventListener(event,resetPicture);
 const LOG_EDGE_TOLERANCE=.1;
@@ -220,7 +231,7 @@ function tick(now){
   refreshPlaybackLease();
   const following=videoAvailable()&&!firstVideoFrame()&&!finalVideoFrame()&&!v.ended;
   const waiting=seekPointer!==null||following&&(v.paused||v.seeking||pendingVideoSeek!==null||v.readyState<3);
-  if(waiting)syncVideo();
+  if(waiting){if(pictureTick!==null||videoFrameRequest!==null)resetPicture();syncVideo()}
   else{
    const next=following?pictureTime(now):t+(now-last)/1000*Number($('speed').value);
    setTime(next>=data.duration-.001?data.duration:next,false,true);
@@ -1164,11 +1175,12 @@ function overlayAt(frame,index,time){
   blend('targetLine');blend('targetSections');
   out.ccncRoad={...road,distance:mix(road.distance,nextRoad.distance)};
  }
+ const rawVisible=frame.liveTracksValid&&other.liveTracksValid&&checked('liveTracks');
  const markers=(a.markers||[]).map(marker=>{
   const {kind,index:i}=marker;
   // Untracked model leads have no stable identity. CCNC boxes have their own motion setting and history.
   const key={raw:'liveTracks',radar:'radarTargets',selected:'selected'}[kind];
-  if(!key||kind==='raw'&&!(frame.liveTracksValid&&other.liveTracksValid))return marker;
+  if(!key||kind==='raw'&&!rawVisible)return marker;
   const selected=kind==='selected',target=selected?frame.selected:frame[key]?.[i];
   const candidates=selected?[other.selected]:other[key];
   const j=sameVehicle(target,candidates?.[i])?i:candidates?.findIndex(candidate=>sameVehicle(target,candidate))??-1;
@@ -1181,6 +1193,7 @@ function overlayAt(frame,index,time){
  return out;
 }
 let renderedFrame='',telemetryAt=-Infinity;
+let overlayTime=-Infinity,rawOverlay=null;
 function render(lazy){
  // Playback (lazy) updates the vehicle graphs at most 30 times a second, whatever the display rate.
  {const at=performance.now();if(lazy!==true||at-telemetryAt>=1000/30-1){telemetryAt=at;window.renderTelemetry?.()}}
@@ -1188,7 +1201,18 @@ function render(lazy){
  const f=data.frames[idx],available=frameAvailable(f),valid=f.valid&&available;
  const frameKey=`${idx}|${available}|${v.hidden}`,repeat=lazy===true&&frameKey===renderedFrame;
  const smooth=valid&&!v.hidden&&$('videoOverlayToggle').getAttribute('aria-pressed')==='true';
- if(smooth||!repeat)window.renderVideoOverlay?.(smooth?overlayAt(f,idx,t):f,available);
+ if(smooth){
+  // Paint every advancing pose. Skipping even one intermediate pose makes
+  // moving lane lines and vehicle markers hold, then jump on the next tick.
+  if(repeat&&t===overlayTime)return;
+  const pose=overlayAt(f,idx,t);
+  // Across a gap there is no second sample to blend with. Keep animations alive
+  // without repainting the whole unchanged scene on every tick.
+  if(repeat&&pose===rawOverlay){window.renderVideoOverlayMotion?.();return}
+  rawOverlay=pose===f?f:null;
+  window.renderVideoOverlay?.(pose,available);
+  overlayTime=t;
+ }else if(!repeat)window.renderVideoOverlay?.(f,available);
  else window.renderVideoOverlayMotion?.();
  // The road map, tables and HUD only need a redraw when the nearest model sample changes.
  if(repeat)return;

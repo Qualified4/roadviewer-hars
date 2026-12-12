@@ -1,3 +1,8 @@
+## 2.6.11
+
+- Playback gradually corrects small timing differences between video and analysis to reduce pauses and jumps in lane and vehicle overlays.
+- Moving overlays keep their intermediate positions while unchanged scenes require less repeated computation.
+
 ## 2.6.10
 
 - Playback follows the displayed video frame and pauses the analysis clock while the video buffers.
