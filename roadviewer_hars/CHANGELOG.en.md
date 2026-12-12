@@ -1,3 +1,8 @@
+## 2.6.10
+
+- Playback follows the displayed video frame and pauses the analysis clock while the video buffers.
+- Lane, path and vehicle overlays move more smoothly by interpolating drawing coordinates between consecutive samples. Tables and status indicators still use the nearest recorded sample.
+
 ## 2.6.9
 
 - Retry out-of-memory conversions: when publishing fails with `ENOMEM` or the conversion child is OOM-killed (SIGKILL/137), requeue it after 5 s and then 15 s, at most twice; the third failure is an error (success or a manual reconvert resets the count).
