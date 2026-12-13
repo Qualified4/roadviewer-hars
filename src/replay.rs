@@ -577,6 +577,221 @@ pub fn fcw_events(frames: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+fn sdi_cam_type(code: i64) -> Option<&'static str> {
+    match code {
+        0 => Some("fixed"),
+        1 => Some("signal"),
+        2..=4 => Some("section"),
+        7 => Some("mobile"),
+        8 => Some("box"),
+        19 => Some("rear"),
+        20 => Some("schoolZone"),
+        21 => Some("rearSignal"),
+        c if c > 0 => Some("camera"),
+        _ => None,
+    }
+}
+
+fn positive_kph(v: Option<&Value>) -> Option<u16> {
+    v.and_then(num)
+        .filter(|x| *x > 0.5 && *x <= 300.0)
+        .map(|x| x.round() as u16)
+}
+
+fn positive_f64(v: Option<&Value>, min: f64) -> Option<f64> {
+    v.and_then(num).filter(|x| *x > min)
+}
+
+fn can_avg_speed_at(rows: &[(u64, u16)], t: f64) -> Option<u16> {
+    let i = rows.partition_point(|&(stamp, _)| stamp as f64 <= t);
+    if i == 0 {
+        return None;
+    }
+    let (stamp, avg_kph) = rows[i - 1];
+    if t - stamp as f64 > 3e9 {
+        return None;
+    }
+    (1..=300).contains(&avg_kph).then_some(avg_kph)
+}
+
+pub fn road_limit(
+    navi: Option<&Value>,
+    carrot: Option<&Value>,
+    car: Option<&Value>,
+    can_avg_kph: Option<u16>,
+) -> Option<Value> {
+    let stock_limit = car
+        .and_then(|cs| positive_kph(cs.get("speedLimit")))
+        .or_else(|| car.and_then(|cs| positive_kph(cs.get("vehicleNaviSpeed"))));
+
+    // 1. External navi (carrotNavi.connected == true)
+    if let Some(n) = navi
+        && n["connected"] == true
+        && let Some(speed) = n.get("speed").filter(|v| v.is_object())
+    {
+        let sdi_type = speed["sdiType"].as_i64();
+        let sdi_present = speed["sdiPresent"] == true;
+        let section_present = speed["sectionPresent"] == true;
+        let section_active = speed["sectionActive"] == true;
+        let sdi_limit = positive_kph(speed.get("sdiSpeedLimitKph"));
+        let sec_limit = positive_kph(speed.get("sectionSpeedLimitKph"));
+        let sdi_dist = positive_f64(speed.get("sdiDistanceM"), 0.0);
+        let sec_dist = positive_f64(speed.get("sectionRemainingDistanceM"), 0.0);
+
+        if section_active
+            || (matches!(sdi_type, Some(2..=4))
+                && (section_present || sdi_present || sec_limit.is_some() || sdi_limit.is_some()))
+        {
+            let mut obj = serde_json::Map::new();
+            obj.insert("section".into(), json!(true));
+            if let Some(limit) = sec_limit.or(sdi_limit).or(stock_limit) {
+                obj.insert("limit".into(), json!(limit));
+            }
+            if let Some(avg) = positive_f64(speed.get("sectionAverageKph"), 0.5)
+                .or_else(|| positive_f64(speed.get("sectionOverallAverageKph"), 0.5))
+                .map(|v| r(v, 1))
+                .or_else(|| can_avg_kph.map(|v| v as f64))
+            {
+                obj.insert("avgKph".into(), json!(avg));
+            }
+            if let Some(d) = sec_dist
+                .or_else(|| sdi_dist.filter(|&v| v > 1.5))
+                .map(|v| v.round() as u32)
+            {
+                obj.insert("distM".into(), json!(d));
+            }
+            obj.insert("source".into(), json!("carrotNavi"));
+            return Some(Value::Object(obj));
+        }
+
+        if sdi_type == Some(20) && (sdi_present || sdi_limit.is_some() || sdi_dist.is_some()) {
+            let mut obj = serde_json::Map::new();
+            obj.insert("schoolZone".into(), json!(true));
+            obj.insert("limit".into(), json!(sdi_limit.unwrap_or(30)));
+            if let Some(d) = sdi_dist.filter(|&v| v > 1.5).map(|v| v.round() as u32) {
+                obj.insert("distM".into(), json!(d));
+            }
+            obj.insert("source".into(), json!("carrotNavi"));
+            return Some(Value::Object(obj));
+        }
+
+        if let Some(limit) = sdi_limit
+            && (sdi_present || sdi_dist.is_some() || sdi_type.is_some_and(|c| c > 0))
+        {
+            let mut obj = serde_json::Map::new();
+            obj.insert("limit".into(), json!(limit));
+            if let Some(d) = sdi_dist.map(|v| v.round() as u32) {
+                obj.insert("distM".into(), json!(d));
+            }
+            if let Some(cam) = sdi_type.and_then(sdi_cam_type) {
+                obj.insert("camType".into(), json!(cam));
+            }
+            obj.insert("source".into(), json!("carrotNavi"));
+            return Some(Value::Object(obj));
+        }
+    }
+
+    // 2. carrotMan (external navi relay; stock navi falls through to carState)
+    if let Some(cm) = carrot {
+        let spd_type = cm["xSpdType"].as_i64().unwrap_or(-1);
+        let spd_limit = positive_kph(cm.get("xSpdLimit"));
+        let spd_dist = positive_f64(cm.get("xSpdDist"), 0.0).map(|v| v.round() as u32);
+        let cm_section = matches!(spd_type, 2..=4);
+
+        if cm_section {
+            let mut obj = serde_json::Map::new();
+            obj.insert("section".into(), json!(true));
+            if let Some(limit) = spd_limit
+                .or(stock_limit)
+                .or_else(|| positive_kph(cm.get("nRoadLimitSpeed")))
+            {
+                obj.insert("limit".into(), json!(limit));
+            }
+            if let Some(avg) = can_avg_kph {
+                obj.insert("avgKph".into(), json!(avg as f64));
+            }
+            if let Some(d) = spd_dist.filter(|&v| v > 1) {
+                obj.insert("distM".into(), json!(d));
+            }
+            obj.insert("source".into(), json!("carrotMan"));
+            return Some(Value::Object(obj));
+        }
+
+        if spd_type == 20 {
+            let mut obj = serde_json::Map::new();
+            obj.insert("schoolZone".into(), json!(true));
+            obj.insert("limit".into(), json!(spd_limit.unwrap_or(30)));
+            if let Some(d) = spd_dist.filter(|&v| v > 1) {
+                obj.insert("distM".into(), json!(d));
+            }
+            obj.insert("source".into(), json!("carrotMan"));
+            return Some(Value::Object(obj));
+        }
+
+        if let Some(limit) = spd_limit
+            && (spd_dist.is_some() || spd_type > 0)
+        {
+            let mut obj = serde_json::Map::new();
+            obj.insert("limit".into(), json!(limit));
+            if let Some(d) = spd_dist {
+                obj.insert("distM".into(), json!(d));
+            }
+            if let Some(cam) = sdi_cam_type(spd_type) {
+                obj.insert("camType".into(), json!(cam));
+            }
+            obj.insert("source".into(), json!("carrotMan"));
+            return Some(Value::Object(obj));
+        }
+    }
+
+    // 3. Stock navi (carState + CAN 0x4B4 avg_kph)
+    if let Some(cs) = car {
+        let dist_raw = positive_f64(cs.get("speedLimitDistance"), 0.0);
+        let dist = dist_raw.filter(|&d| d > 1.5).map(|d| d.round() as u32);
+
+        if cs["vehicleNaviSectionActive"] == true {
+            let mut obj = serde_json::Map::new();
+            obj.insert("section".into(), json!(true));
+            if let Some(limit) = stock_limit {
+                obj.insert("limit".into(), json!(limit));
+            }
+            if let Some(avg) = can_avg_kph {
+                obj.insert("avgKph".into(), json!(avg as f64));
+            }
+            if let Some(d) = dist {
+                obj.insert("distM".into(), json!(d));
+            }
+            obj.insert("source".into(), json!("stockNavi"));
+            return Some(Value::Object(obj));
+        }
+
+        if cs["schoolZoneActive"] == true {
+            let mut obj = serde_json::Map::new();
+            obj.insert("schoolZone".into(), json!(true));
+            obj.insert("limit".into(), json!(stock_limit.unwrap_or(30)));
+            if let Some(d) = dist {
+                obj.insert("distM".into(), json!(d));
+            }
+            obj.insert("source".into(), json!("stockNavi"));
+            return Some(Value::Object(obj));
+        }
+
+        if let Some(limit) = positive_kph(cs.get("speedLimit"))
+            && (dist_raw.is_some() || cs["vehicleNaviActive"] == true)
+        {
+            let mut obj = serde_json::Map::new();
+            obj.insert("limit".into(), json!(limit));
+            if let Some(d) = dist {
+                obj.insert("distM".into(), json!(d));
+            }
+            obj.insert("source".into(), json!("stockNavi"));
+            return Some(Value::Object(obj));
+        }
+    }
+
+    None
+}
+
 pub fn frames(
     decoded: &Decoded,
     mut progress: impl FnMut(usize, usize),
@@ -634,6 +849,8 @@ pub fn frames(
         }
         signals.push((row.stamp, row.valid, value));
     }
+    let mut can_avg = decoded.can_range_avg_speed.clone();
+    can_avg.sort_by_key(|&(stamp, _)| stamp);
     let mut steering = Steering {
         torque: 0.,
         previous: None,
@@ -739,6 +956,9 @@ pub fn frames(
         let gap = held(&bars, stamp);
         let plan = view.past("longitudinalPlan", stamp, 150e6, false);
         let car = view.past("carState", stamp, 150e6, false);
+        let navi = view.past("carrotNavi", stamp, 2e9, false);
+        let carrot = view.past("carrotMan", stamp, 2e9, false);
+        let can_avg_kph = can_avg_speed_at(&can_avg, stamp);
         let sd = view.past("selfdriveState", stamp, 150e6, false);
         let onroad = view.past("onroadEvents", stamp, 150e6, false);
         let gap_target = plan
@@ -796,6 +1016,9 @@ pub fn frames(
                     frame["fcwAlert"] = Value::Object(alert);
                 }
             }
+        }
+        if let Some(rl) = road_limit(navi, carrot, car, can_avg_kph) {
+            frame["roadLimit"] = rl;
         }
         // Store HUD changes only. An explicit default clears the previous value after a gap.
         let hud = [
@@ -1071,5 +1294,135 @@ mod tests {
         );
         assert!(view.past("carState", 0., 10e9, true).is_some());
         assert!(view.past("carState", 2_000_000_000., 10e9, true).is_none());
+    }
+
+    #[test]
+    fn can_4b4_decodes_9bit_little_endian_avg_speed() {
+        // 21|9@1+ little-endian: value 74 shifted left by 21 bits
+        let raw_74 = (74u64 << 21).to_le_bytes();
+        assert_eq!(crate::logs::decode_can_4b4_avg_speed(&raw_74), Some(74));
+
+        // Max 9-bit value 511 (0x1ff) with surrounding bits set
+        let raw_max = (0xffff_ffff_ffff_ffffu64).to_le_bytes();
+        assert_eq!(crate::logs::decode_can_4b4_avg_speed(&raw_max), Some(511));
+
+        // Exact 0 with surrounding bits set outside [21..30)
+        let raw_zero = (!(0x1ffu64 << 21)).to_le_bytes();
+        assert_eq!(crate::logs::decode_can_4b4_avg_speed(&raw_zero), Some(0));
+
+        // 4-byte payload also works, < 4 bytes returns None
+        assert_eq!(
+            crate::logs::decode_can_4b4_avg_speed(&raw_74[..4]),
+            Some(74)
+        );
+        assert_eq!(crate::logs::decode_can_4b4_avg_speed(&raw_74[..3]), None);
+    }
+
+    #[test]
+    fn road_limit_section_hides_1m_and_falls_back_to_can_avg_speed() {
+        let car = json!({
+            "speedLimit": 80.0,
+            "speedLimitDistance": 1.0,
+            "vehicleNaviSectionActive": true,
+            "vehicleNaviActive": true,
+            "schoolZoneActive": false
+        });
+        let rl = road_limit(None, None, Some(&car), Some(74)).expect("section active");
+        assert_eq!(rl["section"], json!(true));
+        assert_eq!(rl["limit"], json!(80));
+        assert_eq!(rl["avgKph"], json!(74.0));
+        assert!(
+            rl.get("distM").is_none(),
+            "1m fixed distance must be omitted"
+        );
+        assert_eq!(rl["source"], json!("stockNavi"));
+
+        // 1.5m boundary also omitted
+        let car_edge = json!({
+            "speedLimit": 80.0,
+            "speedLimitDistance": 1.5,
+            "vehicleNaviSectionActive": true
+        });
+        let rl_edge = road_limit(None, None, Some(&car_edge), Some(78)).unwrap();
+        assert!(rl_edge.get("distM").is_none());
+    }
+
+    #[test]
+    fn road_limit_prioritizes_carrot_navi_then_carrot_man_then_stock() {
+        let navi = json!({
+            "connected": true,
+            "speed": {
+                "sectionActive": true,
+                "sectionSpeedLimitKph": 100,
+                "sectionAverageKph": 92.4,
+                "sectionRemainingDistanceM": 1450.2
+            }
+        });
+        let carrot = json!({
+            "xSpdType": 1,
+            "xSpdLimit": 70,
+            "xSpdDist": 300
+        });
+        let car = json!({
+            "speedLimit": 60.0,
+            "speedLimitDistance": 200.0,
+            "vehicleNaviActive": true
+        });
+
+        // External navi wins when connected
+        let r1 = road_limit(Some(&navi), Some(&carrot), Some(&car), Some(88)).unwrap();
+        assert_eq!(r1["source"], json!("carrotNavi"));
+        assert_eq!(r1["section"], json!(true));
+        assert_eq!(r1["limit"], json!(100));
+        assert_eq!(r1["avgKph"], json!(92.4));
+        assert_eq!(r1["distM"], json!(1450));
+
+        // Disconnected carrotNavi falls through to carrotMan
+        let mut disconnected = navi.clone();
+        disconnected["connected"] = json!(false);
+        let r2 = road_limit(Some(&disconnected), Some(&carrot), Some(&car), Some(88)).unwrap();
+        assert_eq!(r2["source"], json!("carrotMan"));
+        assert_eq!(r2["limit"], json!(70));
+        assert_eq!(r2["distM"], json!(300));
+        assert_eq!(r2["camType"], json!("signal"));
+
+        // No carrotNavi/carrotMan falls through to stockNavi
+        let r3 = road_limit(None, None, Some(&car), None).unwrap();
+        assert_eq!(r3["source"], json!("stockNavi"));
+        assert_eq!(r3["limit"], json!(60));
+        assert_eq!(r3["distM"], json!(200));
+    }
+
+    #[test]
+    fn road_limit_detects_school_zone_from_all_sources() {
+        // carState.schoolZoneActive without explicit speedLimit defaults to 30
+        let cs = json!({"schoolZoneActive": true, "speedLimit": 0.0, "speedLimitDistance": 1.0});
+        let r1 = road_limit(None, None, Some(&cs), None).unwrap();
+        assert_eq!(r1["schoolZone"], json!(true));
+        assert_eq!(r1["limit"], json!(30));
+        assert!(r1.get("distM").is_none());
+
+        // carrotMan xSpdType == 20
+        let cm = json!({"xSpdType": 20, "xSpdLimit": 30, "xSpdDist": 180});
+        let r2 = road_limit(None, Some(&cm), None, None).unwrap();
+        assert_eq!(r2["schoolZone"], json!(true));
+        assert_eq!(r2["limit"], json!(30));
+        assert_eq!(r2["distM"], json!(180));
+
+        // carrotNavi sdiType == 20
+        let navi = json!({
+            "connected": true,
+            "speed": {"sdiPresent": true, "sdiType": 20, "sdiSpeedLimitKph": 30, "sdiDistanceM": 210}
+        });
+        let r3 = road_limit(Some(&navi), None, None, None).unwrap();
+        assert_eq!(r3["schoolZone"], json!(true));
+        assert_eq!(r3["limit"], json!(30));
+        assert_eq!(r3["distM"], json!(210));
+        assert_eq!(r3["source"], json!("carrotNavi"));
+
+        // Idle frame returns None
+        let idle =
+            json!({"speedLimit": 0.0, "speedLimitDistance": 0.0, "vehicleNaviActive": false});
+        assert!(road_limit(None, None, Some(&idle), None).is_none());
     }
 }

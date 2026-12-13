@@ -782,7 +782,15 @@ select,.rv-choice-trigger{font-weight:500}
 .video-hud .ego-speed{height:auto;padding:0 2px;background:none;border:0;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}
 .video-hud .ego-speed,.recorded-time{color:#F2F4F6;text-shadow:0 0 1px rgba(0,0,0,.75),0 1px 3px rgba(0,0,0,.55)}
 .video-hud .ego-speed strong{color:#F2F4F6;font-weight:500}.video-hud .ego-speed span{color:rgba(242,244,246,.92)}
-@container(max-width:520px){.video-title{top:8px;left:8px;max-width:calc(100% - 150px)}.video-title h1{font-size:12.5px}.video-title .app-title-button{padding:0 10px 0 12px}.video-tools{top:auto;bottom:8px}.video-messages{bottom:calc(8px + var(--hud-h) + 6px)}}
+.road-limit-hud[hidden],.road-limit-sub[hidden]{display:none}
+.road-limit-hud{display:flex;flex-direction:column;align-items:center;gap:3px;margin-right:6px;flex:none;pointer-events:none;font-variant-numeric:tabular-nums}
+.road-limit-sign{display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background:#ECEEF2;border:3.5px solid #D64545;color:#15171A;font-size:15px;font-weight:800;line-height:1;letter-spacing:-.03em;box-sizing:border-box;text-shadow:none;box-shadow:none}
+.road-limit-hud[data-kind="school-zone"] .road-limit-sign{border-color:#C9933B}
+.road-limit-sub{padding:2px 7px;border-radius:999px;background:rgba(24,26,30,.88);border:1px solid rgba(255,255,255,.12);color:#ECEEF2;font-size:10.5px;font-weight:600;line-height:1.25;white-space:nowrap;letter-spacing:-.01em;text-shadow:none;box-shadow:none}
+.road-limit-hud[data-kind="school-zone"] .road-limit-sub{background:rgba(42,33,18,.9);border-color:rgba(201,147,59,.55);color:#F3D399}
+.road-limit-hud[data-over="true"] .road-limit-sub{background:rgba(155,44,44,.9);border-color:rgba(214,69,69,.6);color:#FDE8E8}
+.video-wrap.video-map-large .road-limit-hud{opacity:0;visibility:hidden}
+@container(max-width:520px){.video-title{top:8px;left:8px;max-width:calc(100% - 150px)}.video-title h1{font-size:12.5px}.video-title .app-title-button{padding:0 10px 0 12px}.video-tools{top:auto;bottom:8px}.video-messages{bottom:calc(8px + var(--hud-h) + 6px)}.video-hud:has(>#roadLimitHud:not([hidden])){right:6px;gap:3px}.video-hud:has(>#roadLimitHud:not([hidden])) .ego-speed{gap:2px;padding:0}.video-hud:has(>#roadLimitHud:not([hidden])) .ego-speed strong{width:auto;font-size:17px}.video-hud:has(>#roadLimitHud:not([hidden])) .ego-speed span{font-size:9px;padding-top:2px}.video-hud:has(>#roadLimitHud:not([hidden])) .steering-status{width:34px;height:34px}.video-hud:has(>#roadLimitHud:not([hidden])) .steering-status svg{left:-10px;width:54px;height:34px}.road-limit-hud{gap:2px;margin-right:2px}.road-limit-sign{width:28px;height:28px;border-width:2.5px;font-size:11px}.road-limit-sub{padding:1px 4px;font-size:9px;line-height:1.2}}
 /* Playing: those controls fade out until the video is touched (app.js); the speed, wheel and messages stay. */
 .video-title,.video-tools,.video-fullscreen,.video-map-grip{transition:opacity .18s var(--m2-standard,ease)}
 .replay-page.hud-idle :is(.video-title,.video-tools,.video-fullscreen,.video-map-grip){opacity:0;pointer-events:none;transition-duration:.3s}
@@ -1131,7 +1139,8 @@ button.fcw-jump{display:inline-flex;align-items:center;gap:5px;min-height:28px;p
 .video-map .video-map-canvas{position:absolute;inset:0}
 .video-map .video-map-canvas.is-held{left:auto;bottom:auto}
 .video-map .maplibregl-canvas{min-width:100%;min-height:100%}
-.video-map-open{position:absolute;inset:0;width:100%;background:none;border:0;border-radius:0;box-shadow:none;cursor:zoom-in;touch-action:none}
+.video-map:not(.is-large){pointer-events:none}
+.video-map-open{position:absolute;top:0;right:0;left:auto;bottom:auto;width:60%;height:60%;background:none;border:0;border-radius:0;box-shadow:none;cursor:zoom-in;touch-action:none;pointer-events:auto}
 .video-map .video-map-open:where(:enabled):is(:hover,:active){background:none;filter:none}
 .video-map.is-large{--vmap-bleed:0px;top:0;right:0;z-index:6;width:100%;height:100%}
 .video-map.is-large .video-map-surface{background:#0E1219}
@@ -1140,6 +1149,8 @@ button.fcw-jump{display:inline-flex;align-items:center;gap:5px;min-height:28px;p
 .video-map.is-large .maplibregl-canvas:active{cursor:grabbing}
 .video-map.no-room:not(.is-large){display:none}
 .video-map .video-map-grip{position:absolute;left:0;bottom:0;z-index:2;width:44px;height:44px;padding:10px;display:grid;place-items:end start;background:none;border:0;box-shadow:none;touch-action:none;cursor:nesw-resize}
+.video-map:not(.is-large) .video-map-grip{pointer-events:auto}
+.replay-page.hud-idle .video-map:not(.is-large) .video-map-grip{pointer-events:none}
 .video-map-grip::before{content:"";width:13px;height:13px;border-left:2px solid #F0F4F8;border-bottom:2px solid #F0F4F8;border-bottom-left-radius:5px;opacity:.72;filter:drop-shadow(0 1px 2px #000b);transition:opacity .15s}
 .video-map-grip:is(:hover,:active,:focus-visible)::before,.video-map.is-sizing .video-map-grip::before{opacity:1}
 .video-map .video-map-grip:focus-visible{outline-offset:-4px}

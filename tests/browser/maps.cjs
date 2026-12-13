@@ -110,9 +110,11 @@ async function assertMiniCorner(page,kind='vehicle'){
   const map=rvTestMini,car=map.project(map.getCenter()),speed=hud.querySelector('#egoSpeed'),unit=hud.querySelector('.ego-speed span');
   const speedBox=speed.getBoundingClientRect();
   hud.style.pointerEvents='auto';
+  mini.style.pointerEvents='auto';
   const stack=document.elementsFromPoint(speedBox.left+speedBox.width/2,speedBox.top+speedBox.height/2);
   hud.style.removeProperty('pointer-events');
-  const mapHit=stack.indexOf(mini.querySelector('.video-map-open'));
+  mini.style.removeProperty('pointer-events');
+  const mapHit=stack.findIndex(el=>mini.contains(el));
   return {top:mapBox.top-stageBox.top,right:stageBox.right-mapBox.right,margin:getComputedStyle(mini).margin,
    surfaceTop:surfaceBox.top-stageBox.top,surfaceRight:stageBox.right-surfaceBox.right,
    canvasTop:canvasBox.top-stageBox.top,canvasRight:stageBox.right-canvasBox.right,
@@ -1313,7 +1315,12 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
      &&canvas.clientWidth===box.clientWidth&&canvas.clientHeight===box.clientHeight&&Math.abs(map.getPadding().left-box.clientWidth*.4)<1
      &&Math.abs(map.getPadding().top-Math.min(box.clientHeight*.22,document.querySelector('.video-hud').offsetTop+document.querySelector('.video-hud').offsetHeight+12))<1;
    },tall);
-   await open.click();await page.waitForFunction(()=>!document.getElementById('videoMap').style.width&&!rvTestMini.isMoving());
+   // Collapsed minimap hit area is restricted to the top-right 60%×60%; bottom-left 40% fade passes through.
+   const hitBox=await mini.boundingBox();
+   await page.mouse.click(hitBox.x+hitBox.width*.22,hitBox.y+hitBox.height*.72);
+   assert.equal(await mini.evaluate(el=>el.classList.contains('is-large')),false,'clicking bottom-left 40% fade area does not expand minimap');
+   await page.mouse.click(hitBox.x+hitBox.width*.80,hitBox.y+hitBox.height*.45);
+   await page.waitForFunction(()=>document.getElementById('videoMap').classList.contains('is-large')&&!document.getElementById('videoMap').style.width&&!rvTestMini.isMoving());
    await assertMiniClose(page);
    await assertMiniCorner(page,'arrow');
    await assertMiniFade(page,mini);

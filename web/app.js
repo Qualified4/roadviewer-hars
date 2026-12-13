@@ -1102,13 +1102,15 @@ function sizeFcwAmbient(){
 // The banner stays centred on the stage. If the centred box would hit the corner minimap, it moves down to the first gap
 // below the minimap or the drive HUD instead of sliding sideways; with no such gap it stays on top (z-index above the map).
 function placeFcwBanner(){
- const el=$('videoFcw'),map=$('videoMap');
+ const el=$('videoFcw'),map=$('videoMap'),rl=$('roadLimitHud');
  if(!el||el.hidden)return;
  el.style.removeProperty('--fcw-top');
- if(!map||map.hidden||map.classList.contains('is-large')||map.classList.contains('no-room'))return;
+ const mapActive=map&&!map.hidden&&!map.classList.contains('is-large')&&!map.classList.contains('no-room');
+ const rlActive=rl&&!rl.hidden;
+ if(!mapActive&&!rlActive)return;
  const box=e=>{if(!e||e.hidden)return null;const r=e.getBoundingClientRect();return r.width>0&&r.height>0?r:null};
  const b=el.getBoundingClientRect(),stage=el.offsetParent.getBoundingClientRect();
- const obstacles=[box(map),box($('videoDriveHud'))].filter(r=>r&&r.right>b.left&&r.left<b.right);
+ const obstacles=[mapActive?box(map):null,rlActive?box(rl):null,box($('videoDriveHud'))].filter(r=>r&&r.right>b.left&&r.left<b.right);
  const clear=top=>top+b.height<=stage.bottom-8&&obstacles.every(r=>top>=r.bottom||top+b.height<=r.top);
  if(clear(b.top))return;
  const top=obstacles.map(r=>r.bottom+8).sort((x,y)=>x-y).find(clear);
@@ -1137,6 +1139,65 @@ function renderFcwTimeline(){
   jump.onclick=()=>{if(!data||loading)return;setTime(ev.start);last=performance.now()};
   summary.append(jump);
  }
+}
+const ROAD_CAM_LABELS={fixed:'고정',signal:'신호',mobile:'이동',box:'박스',rear:'후면',rearSignal:'후면신호'};
+let lastRoadLimitKey='hidden';
+function formatRoadLimitDist(m){
+ return m>=1000?(m/1000).toFixed(1)+'km':Math.round(m)+'m';
+}
+function renderRoadLimitHud(frame,available){
+ const el=$('roadLimitHud');
+ if(!el)return;
+ const rl=available&&frame&&typeof frame.roadLimit==='object'?frame.roadLimit:null;
+ let kind='',limitText='',sub='',over=false,label='';
+ if(rl){
+  const limit=Number.isFinite(rl.limit)&&rl.limit>0?Math.round(rl.limit):null;
+  const distM=Number.isFinite(rl.distM)&&rl.distM>1.5?Math.round(rl.distM):null;
+  if(rl.section===true){
+   kind='section';
+   limitText=limit?String(limit):'구간';
+   const avg=Number.isFinite(rl.avgKph)&&rl.avgKph>0?Math.round(rl.avgKph):null;
+   over=!!(limit&&avg&&avg>limit);
+   if(avg!=null&&distM!=null)sub=`평균 ${avg} · ${formatRoadLimitDist(distM)}`;
+   else if(avg!=null)sub=`평균 ${avg}`;
+   else if(distM!=null)sub=`구간 · ${formatRoadLimitDist(distM)}`;
+   else sub='구간단속';
+   label=`구간단속${limit?` 제한 ${limit}km/h`:''}${avg!=null?` 평균 ${avg}km/h`:''}${distM!=null?` 남은 거리 ${formatRoadLimitDist(distM)}`:''}`;
+  }else if(rl.schoolZone===true){
+   kind='school-zone';
+   const szLimit=limit??30;
+   limitText=String(szLimit);
+   sub='보호구역';
+   label=`어린이 보호구역 제한 ${szLimit}km/h`;
+  }else if(limit!=null){
+   kind='camera';
+   limitText=String(limit);
+   const cam=ROAD_CAM_LABELS[rl.camType]||'';
+   if(cam&&distM!=null)sub=`${cam} · ${formatRoadLimitDist(distM)}`;
+   else if(distM!=null)sub=formatRoadLimitDist(distM);
+   else if(cam)sub=cam;
+   else sub='단속';
+   label=`단속카메라 제한 ${limit}km/h${sub?` · ${sub}`:''}`;
+  }
+ }
+ const key=kind?`${kind}|${limitText}|${sub}|${over?1:0}`:'hidden';
+ if(key===lastRoadLimitKey)return;
+ lastRoadLimitKey=key;
+ if(!kind){
+  el.hidden=true;
+  delete el.dataset.kind;
+  delete el.dataset.over;
+  return;
+ }
+ el.hidden=false;
+ el.dataset.kind=kind;
+ if(over)el.dataset.over='true';else delete el.dataset.over;
+ $('roadLimitValue').textContent=limitText;
+ const subEl=$('roadLimitSub');
+ subEl.textContent=sub;
+ subEl.hidden=!sub;
+ el.setAttribute('aria-label',label);
+ if(!$('videoFcw')?.hidden)placeFcwBanner();
 }
 function renderFcwHud(frame,available){
  const el=$('videoFcw'),ambient=$('videoFcwAmbient');
@@ -1389,6 +1450,7 @@ function render(lazy){
  renderRadarValues(f,valid,rawTargets,rawVisible);
  renderSteering(f);
  setTextIfChanged($('egoSpeed'),frameAvailable(f)&&Number.isFinite(f.egoSpeedKph)?f.egoSpeedKph.toFixed(1):'—');
+ renderRoadLimitHud(f,frameAvailable(f));
  renderDriveHud(f,frameAvailable(f));
  renderFcwHud(f,frameAvailable(f));
  if(valid&&f.selected)length($('lead'),f.selected.x,1,false);else setTextIfChanged($('lead'),'앞차 미감지');
