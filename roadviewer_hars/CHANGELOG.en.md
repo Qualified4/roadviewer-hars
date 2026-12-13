@@ -1,3 +1,7 @@
+## 2.7.1
+
+- Adjusted optical centering of the circular speed-limit sign number and bottom distance/section-control badge text in the playback road-limit HUD.
+
 ## 2.7.0
 
 - Added speed camera, section-control (including CAN `0x4B4` average speed), and school zone indicators to the playback road-limit HUD.
