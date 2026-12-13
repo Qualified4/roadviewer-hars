@@ -1,3 +1,8 @@
+## 2.7.0
+
+- Added speed camera, section-control (including CAN `0x4B4` average speed), and school zone indicators to the playback road-limit HUD.
+- Shrunk the collapsed top-right minimap expand hit area to 60% to reduce accidental map expansion when interacting near the video corner.
+
 ## 2.6.12
 
 - Playback skips rewriting unchanged values and avoids repeated layout reads to lower the rendering load.

@@ -583,6 +583,8 @@ pub async fn prepare(
         let mut decoded = decoded;
         let _profile = crate::profile::Scope::new("frame_analysis");
         let (frames, _) = replay::frames(&decoded, |_, _| {})?;
+        decoded.can_range_avg_speed.clear();
+        decoded.can_range_avg_speed.shrink_to_fit();
         decoded.streams.retain(|kind, _| {
             matches!(
                 kind.as_str(),

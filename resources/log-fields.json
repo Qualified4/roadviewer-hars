@@ -31,7 +31,14 @@
     "rightBlinker": null,
     "leftBlindspot": null,
     "rightBlindspot": null,
-    "stockFcw": null
+    "stockFcw": null,
+    "speedLimit": null,
+    "speedLimitDistance": null,
+    "schoolZoneActive": null,
+    "vehicleNaviActive": null,
+    "vehicleNaviSectionActive": null,
+    "vehicleNaviSpeed": null,
+    "speedBumpDistance": null
   },
   "carControl": {
     "actuators": {
@@ -211,5 +218,23 @@
     "timestampEof": null,
     "segmentId": null,
     "len": null
+  },
+  "carrotNavi": {
+    "connected": null,
+    "speed": {
+      "sdiPresent": null,
+      "sdiType": null,
+      "sdiDistanceM": null,
+      "sdiSpeedLimitKph": null,
+      "sdiBlockType": null,
+      "sectionPresent": null,
+      "sectionActive": null,
+      "sectionSpeedLimitKph": null,
+      "sectionAverageKph": null,
+      "sectionOverallAverageKph": null,
+      "sectionRemainingDistanceM": null,
+      "sectionRemainingTimeSec": null,
+      "sectionProgress": null
+    }
   }
 }

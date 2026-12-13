@@ -39,11 +39,24 @@ pub struct Sample {
 pub struct Decoded {
     pub counts: BTreeMap<String, u64>,
     pub streams: BTreeMap<String, Vec<Sample>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub can_range_avg_speed: Vec<(u64, u16)>,
     pub bytes: u64,
     #[serde(default)]
     pub starts: crate::track::Starts,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncated: Option<Truncation>,
+}
+
+/// Extract `POS_RANGE_AVG_SPEED` (`21|9@1+` little-endian 9-bit unsigned km/h) from CAN `0x4B4`.
+pub fn decode_can_4b4_avg_speed(dat: &[u8]) -> Option<u16> {
+    if dat.len() < 4 {
+        return None;
+    }
+    let mut buf = [0u8; 8];
+    let n = dat.len().min(8);
+    buf[..n].copy_from_slice(&dat[..n]);
+    Some(((u64::from_le_bytes(buf) >> 21) & 0x1ff) as u16)
 }
 
 #[derive(Default)]
@@ -226,6 +239,22 @@ pub fn decode_reader<R: Read>(source: R, limit: u64) -> anyhow::Result<Decoded> 
         let kind = field.get_proto().get_name()?.to_str()?.to_owned();
         *result.counts.entry(kind.clone()).or_default() += 1;
         result.starts.note(&kind, event.get_log_mono_time());
+        if kind == "can" {
+            if let Ok(log_capnp::event::Can(Ok(messages))) = event.which() {
+                let stamp = event.get_log_mono_time();
+                for msg in messages.iter() {
+                    if msg.get_address() == 0x4B4
+                        && msg.get_src() == 0
+                        && let Ok(dat) = msg.get_dat()
+                        && let Some(avg_kph) = decode_can_4b4_avg_speed(dat)
+                    {
+                        result.can_range_avg_speed.push((stamp, avg_kph));
+                    }
+                }
+            }
+            completed_messages += 1;
+            continue;
+        }
         if matches!(
             kind.as_str(),
             "modelV2"
@@ -248,6 +277,7 @@ pub fn decode_reader<R: Read>(source: R, limit: u64) -> anyhow::Result<Decoded> 
                 | "gpsLocationExternal"
                 | "gpsLocation"
                 | "carrotMan"
+                | "carrotNavi"
                 | "clocks"
                 | "initData"
                 | "deviceState"
