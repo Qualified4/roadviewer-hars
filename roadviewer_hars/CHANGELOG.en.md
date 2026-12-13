@@ -1,3 +1,7 @@
+## 2.7.2
+
+- Fixed a `store.records` `RwLock` deadlock where the conversion `superseded` watcher future remained pinned past `tokio::select!`, blocking `publish()`, cancellation saves, and subsequent library/storage API reads.
+
 ## 2.7.1
 
 - Adjusted optical centering of the circular speed-limit sign number and bottom distance/section-control badge text in the playback road-limit HUD.

@@ -1081,6 +1081,37 @@ impl Jobs {
         previous: Option<std::path::PathBuf>,
         previous_nas: Option<crate::prepared::NasLocation>,
     ) -> anyhow::Result<()> {
+        let worker = std::env::current_exe()?;
+        self.convert_with_worker(
+            record,
+            generation,
+            cancel,
+            folder,
+            staging,
+            label,
+            inputs,
+            target,
+            previous,
+            previous_nas,
+            worker,
+        )
+        .await
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn convert_with_worker(
+        &self,
+        record: &str,
+        generation: &str,
+        cancel: Arc<Notify>,
+        folder: &std::path::Path,
+        staging: &std::path::Path,
+        label: String,
+        inputs: Option<&crate::media_read::Inputs>,
+        target: Option<crate::prepared::NasLocation>,
+        previous: Option<std::path::PathBuf>,
+        previous_nas: Option<crate::prepared::NasLocation>,
+        worker: std::path::PathBuf,
+    ) -> anyhow::Result<()> {
         if let Some(message) = inputs.and_then(|i| i.deferred) {
             // Converting without the archived files would replace a good result with one lacking its videos;
             // `deferred` marks it for requeueing once the archive answers (the archiver's requeue_deferred).
@@ -1114,7 +1145,10 @@ impl Jobs {
             600
         };
         // Added input changes the generation and invalidates the current conversion.
-        let superseded = async {
+        // Created fresh per `tokio::select!` (never pinned across branches) so any pending
+        // `store.records.read()` waiter is dropped before `save_cancellation`, `keep_previous`,
+        // or `publish` acquires `store.records.write()`.
+        let superseded = || async {
             loop {
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 if self
@@ -1127,8 +1161,6 @@ impl Jobs {
                 }
             }
         };
-        tokio::pin!(superseded);
-        let worker = std::env::current_exe()?;
         #[cfg(unix)]
         let mut command = {
             let mut c = Command::new("nice");
@@ -1173,7 +1205,7 @@ impl Jobs {
         let permit = tokio::select! {
             biased;
             _ = cancel.notified() => return self.save_cancellation(record, generation).await,
-            _ = &mut superseded => return Ok(()),
+            _ = superseded() => return Ok(()),
             permit = self.admit(record, log_bytes, || measure(gate.clone())) => permit,
         };
         // The time limit counts from admission: waiting for memory is not converting.
@@ -1248,7 +1280,7 @@ impl Jobs {
                     return Err(error);
                 }
             },
-            _=&mut superseded=>{
+            _=superseded()=>{
                 stop(&mut child)?;
                 child.wait().await?;
                 let _=tokio::fs::remove_dir_all(&staging).await;
@@ -2428,5 +2460,158 @@ mod tests {
             generation,
             "front"
         ));
+    }
+
+    #[tokio::test]
+    async fn convert_cancel_while_records_locked_does_not_deadlock() {
+        let (_fixture, jobs) = open_jobs().await;
+        let (record, generation) = (id(), id());
+        let folder = jobs.store.root.join(&record);
+        let staging = folder.join(format!(".convert-{generation}"));
+        std::fs::create_dir_all(&staging).unwrap();
+        jobs.store
+            .save_meta(json!({
+                "id": record,
+                "status": "processing",
+                "conversion_id": generation,
+            }))
+            .await
+            .unwrap();
+
+        // Hold the single initial ramp slot so `convert` parks in the admission `select!`.
+        let held = jobs
+            .admit("other", None, async || Some(64 * 1024 * MIB))
+            .await;
+        let cancel = Arc::new(Notify::new());
+        let task = tokio::spawn({
+            let jobs = jobs.clone();
+            let record = record.clone();
+            let generation = generation.clone();
+            let cancel = cancel.clone();
+            let folder = folder.clone();
+            let staging = staging.clone();
+            async move {
+                jobs.convert(
+                    &record,
+                    &generation,
+                    cancel,
+                    &folder,
+                    &staging,
+                    "test".into(),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+            }
+        });
+
+        // Hold `records` write lock across the 250ms `superseded` poll so its `records.read()`
+        // future parks in the RwLock waiter queue before `cancel` wins the `select!`.
+        let write_guard = jobs.store.records.write().await;
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        cancel.notify_one();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(write_guard);
+
+        let result = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("convert cancel deadlocked store.records")
+            .unwrap();
+        result.unwrap();
+        let meta = tokio::time::timeout(Duration::from_secs(2), jobs.store.meta(&record))
+            .await
+            .expect("store.records read deadlocked after convert cancel")
+            .unwrap();
+        assert_eq!(meta["status"], "unconverted");
+        assert_eq!(meta["auto_excluded"], true);
+        drop(held);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn convert_publish_while_records_locked_does_not_deadlock() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (fixture, jobs) = open_jobs().await;
+        let (record, generation) = (id(), id());
+        let folder = jobs.store.root.join(&record);
+        let staging = folder.join(format!(".convert-{generation}"));
+        std::fs::create_dir_all(&staging).unwrap();
+        jobs.store
+            .save_meta(json!({
+                "id": record,
+                "status": "processing",
+                "conversion_id": generation,
+            }))
+            .await
+            .unwrap();
+
+        let started = fixture.path().join("worker.started");
+        let finish = fixture.path().join("worker.finish");
+        let worker = fixture.path().join("fake-worker.sh");
+        std::fs::write(
+            &worker,
+            format!(
+                "#!/bin/sh\n: > '{}'\nwhile [ ! -f '{}' ]; do sleep 0.02; done\nprintf '{{\"duration\":1.0,\"videos\":{{}},\"warnings\":[]}}\\n' > \"$3/summary.json\"\n",
+                started.display(),
+                finish.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cancel = Arc::new(Notify::new());
+        let task = tokio::spawn({
+            let jobs = jobs.clone();
+            let record = record.clone();
+            let generation = generation.clone();
+            let folder = folder.clone();
+            let staging = staging.clone();
+            async move {
+                jobs.convert_with_worker(
+                    &record,
+                    &generation,
+                    cancel,
+                    &folder,
+                    &staging,
+                    "test".into(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    worker,
+                )
+                .await
+            }
+        });
+
+        let wait_started = tokio::time::timeout(Duration::from_secs(2), async {
+            while !started.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(wait_started.is_ok(), "fake worker did not start");
+
+        // Hold `records` write lock across the 250ms `superseded` poll while the worker exits
+        // and `convert` advances to `publish()`.
+        let write_guard = jobs.store.records.write().await;
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        std::fs::write(&finish, b"").unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        drop(write_guard);
+
+        let result = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("convert publish deadlocked store.records")
+            .unwrap();
+        result.unwrap();
+        let meta = tokio::time::timeout(Duration::from_secs(2), jobs.store.meta(&record))
+            .await
+            .expect("store.records read deadlocked after convert publish")
+            .unwrap();
+        assert_eq!(meta["status"], "ready");
     }
 }
