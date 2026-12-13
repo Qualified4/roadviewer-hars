@@ -38,6 +38,7 @@ const dataPayload={
   makeFrame(8,6,77.5,{section:true,limit:80,avgKph:74,distM:1200,source:'carrotNavi'}),
   makeFrame(10,7,28.0,{schoolZone:true,limit:30,source:'stockNavi'}),
   makeFrame(12,8,78.0,{section:true,limit:80,avgKph:74,source:'stockNavi'},{fcw:true,fcwAlert:{text1:'브레이크!',text2:'추돌 위험',type:'fcw',status:'critical'}}),
+  makeFrame(14,9,96.0,{limit:100,distM:400,camType:'fixed',source:'carrotNavi'}),
  ]
 };
 
@@ -99,17 +100,21 @@ const overlaps=(a,b)=>!!(a&&b&&a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a
    assert.equal(await val.textContent(),'70',`${vp.name}: camera limit`);
    assert.equal(await sub.textContent(),'고정 · 320m',`${vp.name}: camera sub`);
 
-   // Style invariants: tabular-nums, no text-shadow, no neon box-shadow
+   // Style invariants: tabular-nums, no text-shadow, no neon box-shadow, Pretendard SemiBold (600)
    const style=await page.evaluate(()=>{
     const sign=getComputedStyle(document.getElementById('roadLimitSign'));
+    const valStyle=getComputedStyle(document.getElementById('roadLimitValue'));
     const pill=getComputedStyle(document.getElementById('roadLimitSub'));
     const wrap=getComputedStyle(document.getElementById('roadLimitHud'));
-    return {tnum:wrap.fontVariantNumeric,signShadow:sign.textShadow,signBox:sign.boxShadow,pillShadow:pill.textShadow};
+    return {tnum:wrap.fontVariantNumeric,signShadow:sign.textShadow,signBox:sign.boxShadow,pillShadow:pill.textShadow,signWeight:sign.fontWeight,valWeight:valStyle.fontWeight,signDigits:document.getElementById('roadLimitSign').dataset.digits||null};
    });
    assert.match(style.tnum,/tabular-nums/,`${vp.name}: tabular-nums enabled`);
    assert.equal(style.signShadow,'none',`${vp.name}: no text-shadow on sign`);
    assert.equal(style.signBox,'none',`${vp.name}: no box-shadow/glow on sign`);
    assert.equal(style.pillShadow,'none',`${vp.name}: no text-shadow on pill`);
+   assert.equal(style.signWeight,'600',`${vp.name}: sign font-weight is SemiBold 600`);
+   assert.equal(style.valWeight,'600',`${vp.name}: sign value inherits font-weight 600`);
+   assert.equal(style.signDigits,null,`${vp.name}: 2-digit limit has no data-digits=3`);
 
    // Frame 2 (t=4): section speed normal
    await page.evaluate(()=>setTime(4));
@@ -143,6 +148,16 @@ const overlaps=(a,b)=>!!(a&&b&&a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a
    assert.equal(await hud.getAttribute('data-kind'),'school-zone',`${vp.name}: school-zone kind`);
    assert.equal(await val.textContent(),'30',`${vp.name}: school-zone limit`);
    assert.equal(await sub.textContent(),'보호구역',`${vp.name}: school-zone sub`);
+
+   // Frame 8 (t=14): 3-digit limit (100) sets data-digits="3" and shrinks font-size
+   await page.evaluate(()=>setTime(14));
+   const d3=await page.evaluate(()=>{
+    const sign=document.getElementById('roadLimitSign');
+    return {digits:sign.dataset.digits||null,fs:parseFloat(getComputedStyle(sign).fontSize),text:document.getElementById('roadLimitValue').textContent};
+   });
+   assert.equal(d3.text,'100',`${vp.name}: 3-digit limit text`);
+   assert.equal(d3.digits,'3',`${vp.name}: 3-digit sets data-digits=3`);
+   assert(d3.fs<=(vp.mobile?10.5:15.5),`${vp.name}: 3-digit font-size shrunk (got ${d3.fs})`);
 
    // Overlap check at t=4 (with recordedTime visible) and t=12 (with FCW banner visible)
    for(const tSec of [4,12]){

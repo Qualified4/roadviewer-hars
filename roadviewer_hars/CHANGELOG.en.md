@@ -1,3 +1,7 @@
+## 2.7.3
+
+- Adjusted the circular road speed-limit sign in the playback HUD to Pretendard Variable SemiBold (`600`) with refined digit size and thicker red border, and added a dedicated shrink rule for 3-digit limits (`100`/`110`) to keep clear inner margin.
+
 ## 2.7.2
 
 - Fixed a `store.records` `RwLock` deadlock where the conversion `superseded` watcher future remained pinned past `tokio::select!`, blocking `publish()`, cancellation saves, and subsequent library/storage API reads.
