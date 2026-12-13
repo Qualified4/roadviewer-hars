@@ -1187,11 +1187,17 @@ function renderRoadLimitHud(frame,available){
   el.hidden=true;
   delete el.dataset.kind;
   delete el.dataset.over;
+  delete $('roadLimitSign')?.dataset.digits;
   return;
  }
  el.hidden=false;
  el.dataset.kind=kind;
  if(over)el.dataset.over='true';else delete el.dataset.over;
+ const signEl=$('roadLimitSign');
+ if(signEl){
+  if(limitText.length>=3)signEl.dataset.digits='3';
+  else delete signEl.dataset.digits;
+ }
  $('roadLimitValue').textContent=limitText;
  const subEl=$('roadLimitSub');
  subEl.textContent=sub;
