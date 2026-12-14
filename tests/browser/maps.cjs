@@ -326,6 +326,61 @@ async function assertVehicleGpsReplay(page,points,native){
 const assertMiniClose=(page,label='paused close')=>assertMiniTransition(page,{expand:false,label});
 const assertMiniOpen=(page,label='paused open')=>assertMiniTransition(page,{expand:true,label});
 
+// A DPR 3 phone: the small map rests at a drawing buffer of at most 2x, moves at 1.5x and always returns to 2x.
+async function assertMiniPixelRatio(page){
+ const run=action=>page.evaluate(async action=>{
+  const mini=document.getElementById('videoMap'),toggle=document.getElementById('videoMiniMap'),map=rvTestMini,canvas=map.getCanvas();
+  const nextFrame=()=>new Promise(requestAnimationFrame);
+  const read=()=>({ratio:Math.round(canvas.width/canvas.clientWidth*100)/100,moving:!!mini.style.width,resizes:rvNativeResizes});
+  const press=()=>mini.querySelector('.video-map-'+(mini.classList.contains('is-large')?'close':'open')).click();
+  const show=on=>{toggle.checked=on;toggle.dispatchEvent(new Event('change'))};
+  const before=read(),moving=[],deadline=performance.now()+5000;
+  let interrupted=action==='toggle';
+  press();
+  while(performance.now()<deadline){
+   const frame=read();
+   if(!frame.moving&&interrupted)break;
+   if(frame.moving)moving.push(frame);
+   if(!interrupted&&map.getPitch()>1&&map.getPitch()<55){interrupted=true;if(action==='reverse')press();else{show(false);await nextFrame();show(true)}}
+   await nextFrame();
+  }
+  await nextFrame();await nextFrame();
+  return {before,moving,after:read(),large:mini.classList.contains('is-large')};
+ },action);
+ for(const [action,large] of [['toggle',true],['toggle',false],['reverse',false],['hide',false]]){
+  const result=await run(action),info=JSON.stringify({action,...result});
+  assert(result.before.ratio===2&&result.after.ratio===2,'the resting small map draws at 2x on a 3x screen '+info);
+  assert(result.moving.length&&result.moving.every(frame=>frame.ratio===1.5),'the moving small map draws at 1.5x '+info);
+  assert(result.moving.every(frame=>frame.resizes===result.before.resizes+1)&&result.after.resizes===result.before.resizes+2,
+   'the size and the pixel ratio change in one resize at each boundary '+info);
+  assert.equal(result.large,large,info);
+ }
+ console.log('PASS: the small map draws at 1.5x while it moves and at 2x at rest');
+}
+// The car is sent to the map's worker only when its place or angle changes; a new style still receives it.
+async function assertMiniCarUpdates(page){
+ const result=await page.evaluate(async()=>{
+  const map=rvTestMini,source=map.getSource('rv-car'),setData=source.setData,seek=document.getElementById('seek');
+  const frames=async count=>{for(let i=0;i<count;i++){map.fire('move');await new Promise(requestAnimationFrame)}};
+  let sent=0;
+  await frames(3);
+  source.setData=function(data){sent++;return setData.call(this,data)};
+  try{
+   await frames(10);const still=sent;
+   seek.value='20';seek.dispatchEvent(new Event('input'));await frames(10);
+   return {still,moved:sent-still,at:(await source.getData()).features[0].geometry.coordinates};
+  }finally{source.setData=setData}
+ });
+ assert.equal(result.still,0,'a still car is not sent again '+JSON.stringify(result));
+ assert(result.moved>=1,'a seek sends the car '+JSON.stringify(result));
+ await page.evaluate(()=>{window.rvOldCar=rvTestMini.getSource('rv-car');document.getElementById('videoMiniMapGrey').click()});
+ await page.waitForFunction(async at=>{
+  const source=rvTestMini.getSource('rv-car');if(!source||source===window.rvOldCar)return false;
+  const car=(await source.getData()).features[0];
+  return car&&car.geometry.coordinates.every((value,i)=>Math.abs(value-at[i])<1e-9);
+ },result.at);
+ console.log('PASS: the small map skips unchanged car positions and fills a new style');
+}
 async function assertExpandedFade(page,mini){
  const probe=await page.addStyleTag({content:`
   #videoStage{background:#000}
@@ -1408,6 +1463,22 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    await page.locator('#mapTab').click();
    await page.locator('#routeMapView .map-car-body').waitFor();
    await assertVehicleGpsReplay(page,vehicleGps,false);
+   assert.deepEqual(errors,[]);
+   await context.close();
+  }
+  if(PARTS.includes('native')||(PARTS.includes('main')&&SCHEMES.includes('dark'))){
+   const context=await browser.newContext({viewport:{width:412,height:915},deviceScaleFactor:3,hasTouch:true,isMobile:true,colorScheme:'dark'});
+   if(!REAL)await context.route(OFM+'**',stubTiles);
+   await context.route('**/api/logs/'+withVideo+'/video**',route=>route.fulfill({body:video,contentType:'video/mp4'}));
+   const page=await context.newPage(),errors=[];page.on('pageerror',error=>errors.push(error.message));
+   await context.addInitScript(hookMaps);
+   await page.goto(base+'view/'+withVideo+'/');await page.locator('#play:enabled').waitFor();
+   await page.locator('#overlayHeightSettings').tap();await page.getByLabel('영상 위 작은 지도').check();await page.locator('#overlayHeightClose').tap();
+   await page.waitForFunction(()=>window.rvTestMini?.getSource('openmaptiles')&&rvTestMini.hasImage('rv-vehicle'));
+   await page.locator('#seek').evaluate(el=>{el.value='14';el.dispatchEvent(new Event('input'))});await waitSeek(page,14,.02);
+   await settleLayout(page);
+   await assertMiniPixelRatio(page);
+   await assertMiniCarUpdates(page);
    assert.deepEqual(errors,[]);
    await context.close();
   }

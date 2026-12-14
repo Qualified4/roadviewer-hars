@@ -1740,6 +1740,8 @@
    box.classList.add('is-held');box.style.width=width+'px';box.style.height=height+'px';
    resizeMini();
   }
+  // The moving map draws into a lighter buffer. At rest it uses the same cap as the other maps.
+  const miniPixelRatio=()=>Math.min(window.devicePixelRatio||1,small?.held?1.5:2);
   function releaseCanvas(){
    const box=small.map.getContainer();
    small.held=null;box.classList.remove('is-held');box.style.width='';box.style.height='';
@@ -1803,6 +1805,13 @@
     lat+distance*Math.cos(direction)]);
    return Math.atan2(ahead.x-here.x,here.y-ahead.y)/radians;
   }
+  function drawCarPosition([lon,lat],bearing){
+   // Every setData sends the source to the worker and lays its symbol out again. A new style has a new, empty source.
+   const source=small.map.getSource('rv-car'),last=small.car;
+   if(!source||(last?.source===source&&last.lon===lon&&last.lat===lat&&last.bearing===bearing))return;
+   small.car={source,lon,lat,bearing};
+   miniData('car',[feature('Point',[lon,lat],{bearing})]);
+  }
   function followMini(pos,dt=0,now=performance.now()){
    const {map}=small,zoom=zoomAt(replayHeading.speed);
    small.zoom=dt===null||small.zoom===undefined?zoom:lerp(small.zoom,zoom,1-Math.exp(-dt/.6));
@@ -1819,7 +1828,7 @@
      if(at.lng!==center[0]||at.lat!==center[1])map.jumpTo({center});
     }
    }
-   miniData('car',[feature('Point',lngLat(pos),{bearing:miniCarAngle(pos)})]);
+   drawCarPosition(lngLat(pos),miniCarAngle(pos));
    updateMiniMask();small.dirty=false;
   }
   function centreMini(duration){
@@ -1847,6 +1856,7 @@
     else map=new gl.Map({
      container:slot,style:miniStyle(null,true),center:lngLat(initial),pitch:56,
      zoom:zoomAt(initial.speed*3.6),attributionControl:false,trackResize:false,
+     pixelRatio:miniPixelRatio(),
      dragPan:false,dragRotate:false,boxZoom:false,touchZoomRotate:false,touchPitch:false,
      scrollZoom:false,doubleClickZoom:false,keyboard:false,renderWorldCopies:false,
     });
@@ -1932,8 +1942,11 @@
   function resizeMini(){
    if(!small||mini.hidden)return false;
    const box=small.map.getContainer(),width=box.clientWidth,height=box.clientHeight;
-   if(!width||!height||(small.width===width&&small.height===height))return false;
-   small.width=width;small.height=height;small.map.resize();
+   const {map}=small,ratio=miniPixelRatio(),sharpness=!!map.setPixelRatio&&map.getPixelRatio()!==ratio;
+   if(!width||!height||(!sharpness&&small.width===width&&small.height===height))return false;
+   small.width=width;small.height=height;
+   // setPixelRatio also resizes the map to its container.
+   if(sharpness)map.setPixelRatio(ratio);else map.resize();
    return true;
   }
   const resizeWatch=new ResizeObserver(entries=>{
