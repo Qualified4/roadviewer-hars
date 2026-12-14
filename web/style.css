@@ -825,11 +825,12 @@ select,.rv-choice-trigger{font-weight:500}
 .replay-page.hud-idle .video-gap{translate:0 calc(-1 * var(--gap-cover,0px))}
 .video-wrap.video-map-large .video-gap{opacity:0}
 /* The robot face: nothing but its own pixels over the picture. face-overlay.js sets --face-top, the first free place
-   under the controls. */
-#miciFace{position:absolute;top:0;left:12px;z-index:3;width:calc(clamp(116px,27cqw,300px)*var(--face-fit,1));height:auto;aspect-ratio:536/240;background:none;pointer-events:none;translate:0 var(--face-top,12px);transition:translate .3s var(--m2-standard,ease)}
+   down the middle. The clock there is not avoided: it stays readable over the face. */
+#miciFace{position:absolute;top:0;left:50%;z-index:3;width:calc(clamp(104px,27cqw,300px)*var(--face-fit,1));height:auto;aspect-ratio:536/240;background:none;pointer-events:none;translate:-50% var(--face-top,12px);transition:translate .3s var(--m2-standard,ease)}
 #miciFace[hidden]{display:none}
 #miciFace.no-room,.video-wrap.video-map-large #miciFace{visibility:hidden}
-@container(max-width:520px){#miciFace{left:8px}}
+.camera-panel:fullscreen #miciFace{top:env(safe-area-inset-top)}
+.camera-panel.is-turned:fullscreen #miciFace{top:env(safe-area-inset-right)}
 @media(prefers-reduced-motion:reduce){#miciFace{transition:none}}
 .recorded-time{
  position:absolute;top:8px;left:50%;

@@ -1,5 +1,5 @@
 'use strict';
-// The device's robot face over the top left of the picture, drawn by the device's own code (mici_face.wasm) from the
+// The device's robot face over the top centre of the picture, drawn by the device's own code (mici_face.wasm) from the
 // 20 Hz inputs of the log (data.faceSignals, src/face.rs). Logs converted before that have none, and show no face.
 (()=>{
  const el=id=>document.getElementById(id);
@@ -77,11 +77,12 @@
   shown=time;
   try{player.show(time)}catch(error){stop(error)}
  }
- // The first free place down the left side. Layout boxes, not screen boxes: full screen can be turned a quarter turn.
+ // The first free place down the middle, over the clock but clear of everything else. Layout boxes, not screen boxes:
+ // full screen can be turned a quarter turn.
  function place(){
   if(canvas.hidden)return;
   canvas.style.removeProperty('--face-fit');
-  const idle=page.classList.contains('hud-idle'),left=canvas.offsetLeft,full=[canvas.offsetWidth,canvas.offsetHeight];
+  const idle=page.classList.contains('hud-idle'),base=canvas.offsetTop,middle=stage.clientWidth/2,full=[canvas.offsetWidth,canvas.offsetHeight];
   const box=(element,centred=false)=>{
    if(!element||element.hidden||!element.offsetWidth)return null;
    const x=element.offsetLeft-(centred?element.offsetWidth/2:0);
@@ -92,28 +93,30 @@
   if(gear){const style=getComputedStyle(drive),px=name=>parseFloat(style.getPropertyValue(name))||0;gear.top-=px('--gap-cover')+(idle?0:px('--hud-h')+8)}
   const around=[
    idle?null:box(stage.querySelector('.video-title')),idle?null:box(stage.querySelector('.video-tools')),
-   box(el('recordedTime'),true),box(el('videoFcw'),true),box(stage.querySelector('.video-hud')),
+   box(el('videoFcw'),true),box(stage.querySelector('.video-hud')),
    map.classList.contains('no-room')?null:box(map),gear,
   ].filter(Boolean);
-  const edge=left,gap=edge<12?4:8,bottom=stage.clientHeight-edge;
-  // A phone's picture has no full-size place left while both the controls and a collision warning are up.
-  let top;
-  for(const fit of [1,.75]){
-   const right=left+full[0]*fit,height=full[1]*fit,near=around.filter(b=>b.right>left&&b.left<right);
-   top=[edge,...near.map(b=>Math.ceil(b.bottom+gap))].sort((a,b)=>a-b)
-    .find(top=>top+height<=bottom&&near.every(b=>top>=b.bottom||top+height<=b.top));
-   if(top===undefined)continue;
-   if(fit<1)canvas.style.setProperty('--face-fit',String(fit));
-   canvas.style.setProperty('--face-top',top+'px');break;
+  const edge=stage.clientWidth>520?12:8,gap=edge<12?4:8,bottom=stage.clientHeight-edge;
+  // Full size if that stays in the upper half, else smaller beside the map, else wherever the largest fits.
+  const places=[1,.75,.6].map(fit=>{
+   const left=middle-full[0]*fit/2,right=middle+full[0]*fit/2,height=full[1]*fit,near=around.filter(b=>b.right>left&&b.left<right);
+   const top=[base+edge,...near.map(b=>Math.ceil(b.bottom+gap))].sort((a,b)=>a-b)
+    .find(top=>top>=base+edge&&top+height<=bottom&&near.every(b=>top>=b.bottom||top+height<=b.top));
+   return {fit,top,height};
+  }).filter(place=>place.top!==undefined);
+  const best=places.find(place=>place.top+place.height<=stage.clientHeight/2)??places[0];
+  if(best){
+   if(best.fit<1)canvas.style.setProperty('--face-fit',String(best.fit));
+   canvas.style.setProperty('--face-top',best.top-base+'px');
   }
-  canvas.classList.toggle('no-room',top===undefined);
+  canvas.classList.toggle('no-room',!best);
   resize();
  }
  show.addEventListener('change',render);
  // What appears, goes or changes size around the face moves it.
  const changes=new MutationObserver(place);
  changes.observe(page,{attributes:true,attributeFilter:['class']});
- for(const id of ['videoFcw','recordedTime','videoDriveHud','videoMap']){const e=el(id);if(e)changes.observe(e,{attributes:true,attributeFilter:['hidden','class','style']})}
+ for(const id of ['videoFcw','videoDriveHud','videoMap']){const e=el(id);if(e)changes.observe(e,{attributes:true,attributeFilter:['hidden','class','style']})}
  const sizes=new ResizeObserver(place);
  for(const e of [stage,stage.querySelector('.video-title'),stage.querySelector('.video-hud'),el('videoDriveHud')])if(e)sizes.observe(e);
  if(typeof onPageDispose==='function')onPageDispose(()=>{disposed=true;player?.free();worker?.terminate();player=null});
