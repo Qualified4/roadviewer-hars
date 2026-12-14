@@ -2,7 +2,7 @@
 
 [한국어](README.md) · English
 
-> **This repository is Road Viewer 2.x, rebuilt in Rust.** The current version is **2.7.3**.
+> **This repository is Road Viewer 2.x, rebuilt in Rust.** The current version is **2.8.0**.
 >
 > It succeeds the Python [Road Viewer 1.x](https://github.com/Qualified4/roadviewer-ha), whose repository no longer receives new features. The Home Assistant app store and sidebar show it as **Road Viewer**. It is a separate app with a different slug, so the 1.x app is not updated to it automatically. To move from 1.x, see [cutover and rollback](docs/hars/CUTOVER.md) (Korean). Unverified environments and remaining risks are listed in the [implementation and validation status](docs/hars/STATUS.md) (Korean).
 >
@@ -137,6 +137,8 @@ Display mode, layout, display selections, graph order and collapsed sections are
 ### Current UI details
 
 Open the ⚙ settings beside the **겹쳐 보기** overlay switch over the video to adjust individual box/BSD/TARGET labels, dimensions, and opacity. The ground-anchor and estimated-size explanation is inside this dialog.
+
+The robot face of the device screen appears at the top left of the video without a background. It is recomputed from the 20 Hz signals in the log with the same code the device runs (WASM); turn it off with **로봇 얼굴 표시** in the ⚙ settings. Logs converted before this feature show no face until they are converted again. The traffic light scene can appear slightly more often than on the device, and the eGPU state is the one at the start of recording.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/roadviewer-overlay-settings-dark.png"><img src="docs/images/roadviewer-overlay-settings.png" alt="Camera overlay settings" width="530"></picture>
 

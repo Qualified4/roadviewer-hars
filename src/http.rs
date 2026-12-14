@@ -804,6 +804,7 @@ fn bundle_parts(name: &str) -> Option<(&'static [&'static str], &'static str, &'
                 "choices",
                 "video-overlay",
                 "camera-info",
+                "face-overlay",
                 "telemetry",
                 "bookmarks",
                 "map-previews",
@@ -2131,6 +2132,39 @@ async fn download_camera(
             .insert(h::CACHE_CONTROL, "no-store".parse().unwrap());
     }
     Ok(response)
+}
+
+#[cfg(test)]
+mod asset_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn robot_face_module_is_served_as_wasm_under_the_asset_cache_policy() {
+        let root = tempfile::tempdir().unwrap();
+        let web = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web");
+        let app = App::open(root.path().to_path_buf(), web.clone(), false, 512)
+            .await
+            .unwrap();
+        for (uri, cache) in [
+            (
+                concat!("/assets/mici_face.wasm?v=", env!("CARGO_PKG_VERSION")),
+                "public, max-age=31536000",
+            ),
+            ("/assets/mici_face.wasm", "no-cache"),
+        ] {
+            let response = ingress(app.clone())
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            assert_eq!(response.headers()[h::CONTENT_TYPE], "application/wasm");
+            assert_eq!(response.headers()[h::CACHE_CONTROL], cache, "{uri}");
+            let body = axum::body::to_bytes(response.into_body(), 4 << 20)
+                .await
+                .unwrap();
+            assert!(body == std::fs::read(web.join("mici_face.wasm")).unwrap());
+        }
+    }
 }
 
 #[cfg(test)]

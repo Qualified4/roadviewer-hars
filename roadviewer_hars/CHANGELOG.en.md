@@ -1,3 +1,8 @@
+## 2.8.0
+
+- The replay video now shows the device's robot face at the top left without a background. It is recomputed from the 20 Hz signals in the log with the same code the device runs (WASM); turn it off with **로봇 얼굴 표시** (Show robot face) in the overlay ⚙ settings.
+- Logs converted by earlier versions must be converted again to show the robot face.
+
 ## 2.7.3
 
 - Adjusted the circular road speed-limit sign in the playback HUD to Pretendard Variable SemiBold (`600`) with refined digit size and thicker red border, and added a dedicated shrink rule for 3-digit limits (`100`/`110`) to keep clear inner margin.

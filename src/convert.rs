@@ -579,27 +579,29 @@ pub async fn prepare(
     // Inspect cameras before allocating the frame tree. Native processes no
     // longer overlap the largest render allocation in the process-tree RSS.
     progress("log_analysis", 0.);
-    let (mut decoded, mut frames) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let mut decoded = decoded;
-        let _profile = crate::profile::Scope::new("frame_analysis");
-        let (frames, _) = replay::frames(&decoded, |_, _| {})?;
-        decoded.can_range_avg_speed.clear();
-        decoded.can_range_avg_speed.shrink_to_fit();
-        decoded.streams.retain(|kind, _| {
-            matches!(
-                kind.as_str(),
-                "carState"
-                    | "carControl"
-                    | "carOutput"
-                    | "controlsState"
-                    | "gpsLocationExternal"
-                    | "gpsLocation"
-                    | "carrotMan"
-            )
-        });
-        Ok((decoded, frames))
-    })
-    .await??;
+    let (mut decoded, mut frames, face_signals) =
+        tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            let mut decoded = decoded;
+            let _profile = crate::profile::Scope::new("frame_analysis");
+            let (frames, _) = replay::frames(&decoded, |_, _| {})?;
+            let face_signals = crate::face::signals(&decoded);
+            decoded.can_range_avg_speed.clear();
+            decoded.can_range_avg_speed.shrink_to_fit();
+            decoded.streams.retain(|kind, _| {
+                matches!(
+                    kind.as_str(),
+                    "carState"
+                        | "carControl"
+                        | "carOutput"
+                        | "controlsState"
+                        | "gpsLocationExternal"
+                        | "gpsLocation"
+                        | "carrotMan"
+                )
+            });
+            Ok((decoded, frames, face_signals))
+        })
+        .await??;
     progress("log_analysis", 100.);
 
     // A carried entry's start counts from the published conversion's start, which its log start
@@ -665,6 +667,7 @@ pub async fn prepare(
         if !fcw_events.is_empty() {data["fcwEvents"]=json!(fcw_events);}
         if gear_available {data["gearAvailable"]=json!(true);}
         if ev_mode_available {data["evModeAvailable"]=json!(true);}
+        if let Some(face) = face_signals {data["faceSignals"]=face.replay(telemetry_origin);}
         replay::compact(&mut data);
         {let _p=crate::profile::Scope::new("replay_save");logs::write_gzip(&target.join("data.json.gz"),&data)?;}
         Ok(summary)

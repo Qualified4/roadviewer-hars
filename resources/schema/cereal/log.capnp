@@ -164,6 +164,12 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     systemReady @127;
     impactDetected @128;
     impactDashcamReboot @129;
+    teslaTrafficStopWarning @130;
+    teslaTrafficStopTakeover @131;
+    pandaCanFault @132;
+    stockSccFault @133;
+    # Rust only, after the ccnc-hda1 events (cda210086 ends at @133).
+    jetlinkLost @134;
 
     soundsUnavailableDEPRECATED @47;
   }

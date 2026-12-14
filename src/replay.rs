@@ -35,7 +35,7 @@ impl<'a> View<'a> {
                 .collect(),
         )
     }
-    fn rows(&self, k: &str) -> &[&'a Sample] {
+    pub(crate) fn rows(&self, k: &str) -> &[&'a Sample] {
         self.0.get(k).map(Vec::as_slice).unwrap_or(&[])
     }
     pub fn past(&self, k: &str, t: f64, age: f64, leading: bool) -> Option<&'a Value> {

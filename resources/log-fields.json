@@ -38,7 +38,16 @@
     "vehicleNaviActive": null,
     "vehicleNaviSectionActive": null,
     "vehicleNaviSpeed": null,
-    "speedBumpDistance": null
+    "speedBumpDistance": null,
+    "canValid": null,
+    "vCruise": null,
+    "vCruiseCluster": null,
+    "yawRate": null,
+    "vehicleNaviCameraPoints": {
+      "distance": null
+    },
+    "naviTunnel": null,
+    "parkingProximity": null
   },
   "carControl": {
     "actuators": {
@@ -102,7 +111,11 @@
     "alertType": null,
     "alertText1": null,
     "alertText2": null,
-    "alertStatus": null
+    "alertStatus": null,
+    "enabled": null,
+    "engageable": null,
+    "alertSound": null,
+    "personality": null
   },
   "liveParameters": {
     "roll": null
@@ -115,7 +128,8 @@
     "calStatus": null,
     "rpyCalib": null,
     "height": null,
-    "wideFromDeviceEuler": null
+    "wideFromDeviceEuler": null,
+    "calPerc": null
   },
   "modelV2": {
     "frameId": null,
@@ -142,6 +156,9 @@
       "y": null,
       "v": null,
       "prob": null
+    },
+    "meta": {
+      "laneChangeState": null
     }
   },
   "radarState": {
@@ -171,7 +188,8 @@
       "vRel": null,
       "radar": null,
       "radarTrackId": null,
-      "modelProb": null
+      "modelProb": null,
+      "vLat": null
     },
     "leadsRight": {
       "status": null,
@@ -180,7 +198,8 @@
       "vRel": null,
       "radar": null,
       "radarTrackId": null,
-      "modelProb": null
+      "modelProb": null,
+      "vLat": null
     }
   },
   "liveTracks": {
@@ -191,16 +210,35 @@
       "trackId": null,
       "measured": null,
       "radarSource": null,
-      "trackState": null
+      "trackState": null,
+      "yvRel": null
+    },
+    "errors": {
+      "canError": null,
+      "radarFault": null,
+      "wrongConfig": null,
+      "radarUnavailableTemporary": null
+    },
+    "hasDisplayData": null,
+    "displayPoints": {
+      "dRel": null,
+      "yRel": null,
+      "vRel": null,
+      "yvRel": null,
+      "trackId": null,
+      "measured": null
     }
   },
   "longitudinalPlan": {
     "desiredDistance": null,
     "myDrivingMode": null,
-    "fcw": null
+    "fcw": null,
+    "signalObservationColor": null,
+    "signalDetectionSuspended": null
   },
   "onroadEvents": {
-    "name": null
+    "name": null,
+    "noEntry": null
   },
   "qRoadEncodeIdx": {
     "frameId": null,
@@ -235,6 +273,51 @@
       "sectionRemainingDistanceM": null,
       "sectionRemainingTimeSec": null,
       "sectionProgress": null
+    }
+  },
+  "driverMonitoringState": {
+    "alertLevel": null,
+    "activePolicy": null,
+    "isRHD": null,
+    "lockout": null,
+    "lockoutRecoveryPercent": null,
+    "visionPolicyState": {
+      "awarenessPercent": null,
+      "faceDetected": null,
+      "distractedTypes": {
+        "pose": null,
+        "eye": null,
+        "phone": null
+      },
+      "pose": {
+        "yaw": null,
+        "pitch": null
+      }
+    },
+    "wheeltouchPolicyState": {
+      "awarenessPercent": null
+    }
+  },
+  "livePose": {
+    "accelerationDevice": {
+      "z": null,
+      "valid": null
+    },
+    "angularVelocityDevice": {
+      "y": null,
+      "valid": null
+    }
+  },
+  "driverStateV2": {
+    "leftDriverData": {
+      "faceProb": null,
+      "faceOrientation": null,
+      "faceOrientationStd": null
+    },
+    "rightDriverData": {
+      "faceProb": null,
+      "faceOrientation": null,
+      "faceOrientationStd": null
     }
   }
 }
