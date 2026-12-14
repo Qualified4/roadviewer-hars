@@ -1,3 +1,8 @@
+## 2.8.2
+
+- Moved the robot face to the top center of the replay video. It may overlap the drive clock; it moves down or shrinks to stay clear of the title, driving HUD, collision warning, and small map.
+- Logs do not need to be converted again for this change.
+
 ## 2.8.1
 
 - Reduced dropped video and overlay frames on phones while the robot face is shown. The face is now drawn on a separate thread (Web Worker), and repeated glyph tinting and page layout work on every frame is gone. The face's resolution and drawing rate are unchanged.
