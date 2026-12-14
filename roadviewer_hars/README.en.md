@@ -6,7 +6,7 @@
 >
 > [Implementation and validation status](https://github.com/Qualified4/roadviewer-hars/blob/main/docs/hars/STATUS.md) · [Side-by-side install, cutover and rollback](https://github.com/Qualified4/roadviewer-hars/blob/main/docs/hars/CUTOVER.md) · [Real HAOS validation](https://github.com/Qualified4/roadviewer-hars/blob/main/docs/hars/HAOS-VALIDATION.md) (Korean)
 
-Current version: **2.7.3**
+Current version: **2.8.0**
 
 Replay and analyze openpilot logs with front/wide camera video inside Home Assistant.
 
@@ -21,6 +21,7 @@ Select the segment's `rlog.zst` with whichever videos you need (`qcamera.ts`, hi
 - Synchronized video, road view and vehicle graphs, up to 4× speed
 - Front/wide camera switching and calibrated camera overlays, with a default quality per connection (small qcamera on mobile data, high-quality front on Wi-Fi/wired) and an option to keep the last chosen quality
 - Lanes, model paths, radar points, LF/FF/RF boxes, blind spots and turn signals
+- The device's robot face at the top left of the video (can be turned off in ⚙ settings; logs converted earlier need converting again)
 - Compact app bar (start time · 구간 k (i/N), view and ⋯ menus) and a floating playback bar (segment strip, automatic-control/takeover track, bookmark markers)
 - Automatic, side-by-side and stacked layouts with adjustable width; Auto/Light/Dark display mode (the video area stays dark)
 - 24 selectable/reorderable graphs and camera installation information

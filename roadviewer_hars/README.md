@@ -6,7 +6,7 @@
 >
 > [구현·검증 현황](https://github.com/Qualified4/roadviewer-hars/blob/main/docs/hars/STATUS.md) · [병행 설치·전환·롤백 절차](https://github.com/Qualified4/roadviewer-hars/blob/main/docs/hars/CUTOVER.md) · [실제 HAOS 검증](https://github.com/Qualified4/roadviewer-hars/blob/main/docs/hars/HAOS-VALIDATION.md)
 
-현재 버전: **2.7.3**
+현재 버전: **2.8.0**
 
 openpilot 로그와 전방·와이드 카메라 영상을 Home Assistant 안에서 함께 재생하고 분석하는 앱입니다.
 
@@ -21,6 +21,7 @@ openpilot 로그와 전방·와이드 카메라 영상을 Home Assistant 안에�
 - 영상·주행 상황·차량 정보 그래프의 동기 재생과 최대 4배속
 - 전방·와이드 영상 전환과 카메라별 보정 기반 겹쳐보기, 연결별 기본 화질(모바일 데이터는 저용량 qcamera, 와이파이·유선은 고화질 전방), **마지막으로 고른 화질 유지** 옵션
 - 차선·모델 경로·레이더 감지점, LF·FF·RF 박스와 BSD·방향지시등 표시
+- 영상 왼쪽 위에 기기 화면의 로봇 얼굴 표시(⚙ 설정에서 끄기, 이전에 변환한 로그는 다시 변환 필요)
 - 간결한 앱 바(출발 시각 · 구간 k (i/N), 보기·⋯ 메뉴)와 하단에 떠 있는 재생 바(구간 띠, 자동 제어·운전자 개입 트랙, 북마크 마커)
 - 자동·좌우·상하 배치와 화면 폭 조절, 자동·라이트·다크 화면 모드(영상 영역은 항상 어두움)
 - 그래프 24종의 선택·순서 변경·초기화와 카메라 설치 정보 확인
