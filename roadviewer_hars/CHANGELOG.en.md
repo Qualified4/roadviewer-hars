@@ -1,3 +1,8 @@
+## 2.8.3
+
+- Fixed the robot face being pushed down onto the lanes at the bottom of the video on phones while the small map or a speed limit sign was shown. It now always stays at the top center, and moves to right below the collision warning only while that warning is at the top.
+- Logs do not need to be converted again for this change.
+
 ## 2.8.2
 
 - Moved the robot face to the top center of the replay video. It may overlap the drive clock; it moves down or shrinks to stay clear of the title, driving HUD, collision warning, and small map.

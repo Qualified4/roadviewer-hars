@@ -1,4 +1,4 @@
-// The robot face over the video: the real WASM face on a transparent canvas, its switch, jumps, and its place among the HUD.
+// The robot face over the video: the real WASM face on a transparent canvas, its switch, jumps, and its place at the top centre.
 const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('playwright');
 const {settleLayout:settle}=require('./browser-helpers.cjs');
 
@@ -104,7 +104,8 @@ const record=page=>page.evaluate(async()=>{
  }
 });
 const takeCalls=page=>page.evaluate(()=>window.faceCalls.splice(0));
-async function assertClear(page,label){
+// At the top centre whatever else is there; only the collision banner, while it is at the top too, has the face right below it.
+async function assertPlace(page,label){
  // The face glides to its new place.
  await settle(page);
  const boxes=await page.evaluate(()=>{
@@ -114,16 +115,17 @@ async function assertClear(page,label){
    if(s.display==='none'||s.visibility==='hidden'||Number(s.opacity)===0||!b.width||!b.height)return null;
    return {left:b.left,right:b.right,top:b.top,bottom:b.bottom};
   };
-  // Not the clock: the face may lie over it.
   const others=['.video-title','#videoFcw','.video-hud','#roadLimitHud','.ego-speed','#steeringStatus','#videoMap','#videoDriveHud','#videoGearRow','#videoEv','.video-tools','.video-fullscreen'];
   return {stage:seen('#videoStage'),face:seen('#miciFace'),clock:seen('#recordedTime'),others:Object.fromEntries(others.map(q=>[q,seen(q)]))};
  });
- const {stage,face,others}=boxes;
+ const {stage,face,others}=boxes,fcw=others['#videoFcw'];
  assert(face,`${label}: the face is shown`);
  assert(face.left>=stage.left&&face.right<=stage.right&&face.top>=stage.top&&face.bottom<=stage.bottom,`${label}: inside the picture ${JSON.stringify(boxes)}`);
  const centre=b=>(b.left+b.right)/2;
  assert(Math.abs(centre(face)-centre(stage))<=2,`${label}: centred, stage ${centre(stage)} face ${centre(face)}`);
- for(const [name,b] of Object.entries(others))if(b)assert(!(face.left<b.right&&face.right>b.left&&face.top<b.bottom&&face.bottom>b.top),`${label}: overlaps ${name} ${JSON.stringify({face,b})}`);
+ if(fcw)assert(face.top>=fcw.bottom||face.bottom<=fcw.top,`${label}: clear of the banner ${JSON.stringify({face,fcw})}`);
+ if(fcw&&fcw.top-stage.top<(stage.bottom-stage.top)/2)assert(face.top-fcw.bottom<=5,`${label}: right below the banner ${JSON.stringify({face,fcw})}`);
+ else assert(face.top-stage.top>=7.5&&face.top-stage.top<=10.5,`${label}: at the top edge ${JSON.stringify(boxes)}`);
  return boxes;
 }
 
@@ -148,34 +150,31 @@ async function assertClear(page,label){
    assert.equal(picture.width,Math.round(picture.css[0]*(vp.scale||1)),`${vp.name}: sharp on a dense screen`);
    assert.deepEqual([picture.background,picture.border,picture.shadow,picture.filter],['rgba(0, 0, 0, 0)','0px','none','none'],`${vp.name}: no box, border or glow`);
 
-   // Paused: the segment title is up, and the face is under it where the two would meet.
-   const paused=await assertClear(page,`${vp.name} paused`);
+   // Paused: the title, the clock and a speed-limit sign are up, and the face stays at the top.
+   const paused=await assertPlace(page,`${vp.name} paused`);
    assert(paused.others['.video-title']&&paused.others['#videoGearRow']&&paused.others['#roadLimitHud']&&paused.clock,`${vp.name}: the HUD is up ${JSON.stringify(paused.others)}`);
-   if(vp.mobile)assert(paused.face.top>=paused.others['.video-title'].bottom,`${vp.name}: under the title`);
    await page.evaluate(()=>setTime(12));
-   assert((await assertClear(page,`${vp.name} FCW`)).others['#videoFcw'],`${vp.name}: the FCW banner is up`);
+   assert((await assertPlace(page,`${vp.name} FCW`)).others['#videoFcw'],`${vp.name}: the FCW banner is up`);
 
-   // Controls gone: up to the top edge, over the clock. Back: down again.
+   // Controls gone and back: the same place.
    const controls=idle=>page.evaluate(idle=>{document.getElementById('play').dataset.playing=String(idle);document.body.classList.toggle('hud-idle',idle)},idle);
    await page.evaluate(()=>setTime(4));await controls(true);await page.waitForTimeout(400);
-   const idle=await assertClear(page,`${vp.name} idle`);
+   const idle=await assertPlace(page,`${vp.name} idle`);
    assert.equal(idle.others['.video-title'],null,`${vp.name}: title faded`);
-   const atTop=(boxes,label)=>assert(boxes.face.top-boxes.stage.top<=12.5&&boxes.clock&&boxes.face.top<boxes.clock.bottom,`${vp.name} ${label}: at the top edge ${JSON.stringify(boxes)}`);
-   if(vp.mobile){
-    // A speed-limit sign reaches the middle of a phone's picture: right under it, and back up once it is gone.
-    assert(idle.face.top-idle.others['.video-hud'].bottom<=5,`${vp.name}: right under the sign ${JSON.stringify(idle)}`);
-    await page.evaluate(()=>{document.getElementById('roadLimitHud').hidden=true});
-    atTop(await assertClear(page,`${vp.name} idle without sign`),'without sign');
-    await page.evaluate(()=>{document.getElementById('roadLimitHud').hidden=false});
-   }else atTop(idle,'idle');
-   await page.evaluate(()=>setTime(12));await assertClear(page,`${vp.name} idle FCW`);
+   await page.evaluate(()=>setTime(12));await assertPlace(page,`${vp.name} idle FCW`);
    // The small map takes the top right.
    await page.evaluate(()=>{const m=document.getElementById('videoMap');document.getElementById('videoStage').classList.add('has-video-map');m.hidden=false;m.classList.remove('is-large','no-room');setTime(4)});
-   const mapped=await assertClear(page,`${vp.name} idle map`);
+   const mapped=await assertPlace(page,`${vp.name} idle map`);
    assert(mapped.others['#videoMap'],`${vp.name}: the map is up`);
-   if(!vp.mobile)atTop(mapped,'beside the map');
+   await page.evaluate(()=>setTime(12));
+   assert((await assertPlace(page,`${vp.name} idle map FCW`)).others['#videoFcw'],`${vp.name}: the banner is up beside the map`);
+   await page.evaluate(()=>setTime(4));
    await controls(false);await page.waitForTimeout(400);
-   await assertClear(page,`${vp.name} controls and map`);
+   // The map's box fades out but reaches the middle of a phone's picture: it once pushed the face down onto the lane.
+   const full=await assertPlace(page,`${vp.name} controls, map and sign`);
+   assert(full.others['#videoMap']&&full.others['#roadLimitHud'],`${vp.name}: map and sign are up`);
+   assert(full.face.top-full.stage.top<=24,`${vp.name}: not pushed down by the map or the sign ${JSON.stringify(full)}`);
+   console.log(`${vp.name} map+sign: face top ${full.face.top-full.stage.top}px, centre ${(full.face.left+full.face.right)/2-full.stage.left} of ${full.stage.right-full.stage.left}px, stage height ${full.stage.bottom-full.stage.top}px`);
    assert.deepEqual(errors,[],vp.name);
    await page.close();
   }
