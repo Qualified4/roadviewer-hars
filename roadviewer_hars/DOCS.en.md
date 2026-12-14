@@ -270,7 +270,7 @@ LF/FF/RF display is enabled by default, with saved selections respected. Their m
 
 <img src="../docs/images/roadviewer-overlay-settings.png" alt="Overlay settings with ground-anchored box explanation" width="530">
 
-The robot face of the device screen appears at the top left of the video without a background. It is recomputed from the 20 Hz signals in the log with the same code the device runs (WASM); turn it off with **로봇 얼굴 표시** in the ⚙ settings. Logs converted before this feature show no face until they are converted again. The traffic light scene can appear slightly more often than on the device, and the eGPU state is the one at the start of recording.
+The robot face of the device screen appears at the top centre of the video without a background. It is recomputed from the 20 Hz signals in the log with the same code the device runs (WASM); turn it off with **로봇 얼굴 표시** in the ⚙ settings. Logs converted before this feature show no face until they are converted again. The traffic light scene can appear slightly more often than on the device, and the eGPU state is the one at the start of recording.
 
 TARGET uses the configured path width (default 1.86m), with softly fading ends. Its video trail length follows smoothed actual deceleration `carState.aEgo`, reaching 8m at 3m/s² over the available lane geometry. It is not measured brake force. No acceleration data means no braking trail.
 
