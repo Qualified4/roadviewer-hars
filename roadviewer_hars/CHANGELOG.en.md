@@ -1,3 +1,8 @@
+## 2.8.1
+
+- Reduced dropped video and overlay frames on phones while the robot face is shown. The face is now drawn on a separate thread (Web Worker), and repeated glyph tinting and page layout work on every frame is gone. The face's resolution and drawing rate are unchanged.
+- Logs do not need to be converted again for this improvement.
+
 ## 2.8.0
 
 - The replay video now shows the device's robot face at the top left without a background. It is recomputed from the 20 Hz signals in the log with the same code the device runs (WASM); turn it off with **로봇 얼굴 표시** (Show robot face) in the overlay ⚙ settings.

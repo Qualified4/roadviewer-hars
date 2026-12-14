@@ -14,8 +14,8 @@ function faceSignals(){
  Object.assign(samples[FCW_TO*HZ],{fcw:false,events:0});
  return {hz:HZ,mono:MONO,t:0,samples};
 }
-function frame(i){
- const t=i/2,fcw=t>=FCW_FROM&&t<=FCW_TO;
+function frame(i,hz=2){
+ const t=i/hz,fcw=t>=FCW_FROM&&t<=FCW_TO;
  return {
   t,id:i+1,egoSpeedKph:72,valid:true,gearShifter:'drive',gearStep:5,evModeActive:true,evModeValid:true,
   steering:{angle:-1.4,pressed:false,active:true,torque:.1,scale:1,color:[0,255,0],state:'active',lane:true,critical:false},
@@ -35,11 +35,13 @@ const payload={
  frames:Array.from({length:DURATION*2+1},(_,i)=>frame(i)),
 };
 
-async function open(browser,vp,data,preferences){
+async function open(browser,vp,data,{preferences,onPage=false}={}){
  const page=await browser.newPage({viewport:{width:vp.width,height:vp.height},timezoneId:'Asia/Seoul',isMobile:!!vp.mobile,hasTouch:!!vp.mobile,deviceScaleFactor:vp.scale||1});
  const errors=[],requested=[];
  page.on('pageerror',e=>errors.push(e.message));
  page.on('console',m=>{if(/robot face/.test(m.text()))errors.push(m.text())});
+ // A browser whose workers cannot draw: the same player runs on the page, where the calls to the engine can be watched.
+ if(onPage)await page.addInitScript(()=>{delete HTMLCanvasElement.prototype.transferControlToOffscreen});
  if(preferences)await page.addInitScript(p=>localStorage.setItem('roadviewer-display-preferences',p),preferences);
  await page.route('https://rv.test/**',route=>{
   const p=new URL(route.request().url()).pathname;
@@ -65,9 +67,28 @@ async function open(browser,vp,data,preferences){
  await settle(page);
  return {page,errors,requested};
 }
-const waitForFace=page=>page.waitForFunction(()=>!document.getElementById('miciFace').hidden);
+// The worker draws a moment after the page asks: shown means its picture has arrived.
+const waitForFace=page=>page.waitForFunction(()=>{
+ const c=document.getElementById('miciFace');if(c.hidden||!c.width||!c.height)return false;
+ const copy=new OffscreenCanvas(c.width,c.height).getContext('2d');copy.drawImage(c,0,0);
+ return copy.getImageData(0,0,c.width,c.height).data.some((v,i)=>i%4===3&&v);
+});
+// The face's pixels, the same two looks apart: nothing is on its way any more.
+const steadyPicture=async page=>{
+ let last;
+ for(let i=0;i<40;i++){
+  const now=await page.evaluate(()=>{
+   const c=document.getElementById('miciFace'),copy=new OffscreenCanvas(c.width,c.height).getContext('2d');copy.drawImage(c,0,0);
+   return [c.width,c.height,...copy.getImageData(0,0,c.width,c.height).data].join();
+  });
+  if(now===last)return now;
+  last=now;await page.waitForTimeout(150);
+ }
+ throw new Error('the face never settled');
+};
 const pixels=page=>page.evaluate(()=>{
- const c=document.getElementById('miciFace'),{data,width,height}=c.getContext('2d').getImageData(0,0,c.width,c.height);
+ const c=document.getElementById('miciFace'),copy=new OffscreenCanvas(c.width,c.height).getContext('2d');copy.drawImage(c,0,0);
+ const {data,width,height}=copy.getImageData(0,0,c.width,c.height);
  const alpha=(x,y)=>data[(y*width+x)*4+3];let drawn=0,opaqueBlack=0;
  for(let i=0;i<data.length;i+=4){if(data[i+3])drawn++;if(data[i+3]===255&&data[i]+data[i+1]+data[i+2]===0)opaqueBlack++}
  const style=getComputedStyle(c);
@@ -115,6 +136,8 @@ async function assertClear(page,label){
    await waitForFace(page);
    assert(requested.some(p=>p==='/assets/mici_face.wasm'),`${vp.name}: the real module is loaded`);
 
+   assert(page.workers().some(w=>w.url().includes('/assets/mici-face-player.js')),`${vp.name}: drawn off the page's thread`);
+
    const picture=await pixels(page);
    assert.deepEqual(picture.corners,[0,0,0,0],`${vp.name}: transparent corners`);
    assert(picture.drawn>picture.width*picture.height*.01,`${vp.name}: the face is drawn ${JSON.stringify(picture)}`);
@@ -145,8 +168,8 @@ async function assertClear(page,label){
    await page.close();
   }
 
-  const vp={width:1440,height:810},{page,errors}=await open(browser,vp,{...payload,faceSignals:faceSignals()});
-  await waitForFace(page);await record(page);
+  const vp={width:1440,height:810},{page,errors}=await open(browser,vp,{...payload,faceSignals:faceSignals()},{onPage:true});
+  await waitForFace(page);await record(page);assert.equal(page.workers().length,0);
 
   // A jump starts over and runs the ten seconds before it, in order, up to the new time.
   await page.evaluate(()=>setTime(12));
@@ -197,9 +220,36 @@ async function assertClear(page,label){
   await waitForFace(page);
   assert((await pixels(page)).drawn>0,'drawn again at once');
   assert.deepEqual(errors,[]);
+
+  // The worker shows the very same pictures, through jumps either way, the switch, and playing.
+  const worker=await open(browser,vp,{...payload,frames:Array.from({length:DURATION*HZ+1},(_,i)=>frame(i,HZ)),faceSignals:faceSignals()});
+  await waitForFace(worker.page);
+  const pictures=new Set;
+  for(const time of [12,5,12,3.33,9,12.2]){
+   await page.evaluate(time=>setTime(time),time);await worker.page.evaluate(time=>setTime(time),time);
+   const picture=await steadyPicture(worker.page);pictures.add(picture);
+   assert(picture===await steadyPicture(page),`the worker and the page draw the same face at ${time} s`);
+  }
+  assert(pictures.size>=4,'the face changes with the log');
+  await worker.page.evaluate(()=>{const show=document.getElementById('miciFaceShow');show.click();setTime(4);show.click()});
+  await page.evaluate(()=>setTime(4));
+  assert(await steadyPicture(worker.page)===await steadyPicture(page),'switched back on, it shows the new time');
+  const playing=await worker.page.evaluate(async()=>{
+   const face=document.getElementById('miciFace'),copy=new OffscreenCanvas(face.width,face.height).getContext('2d',{willReadFrequently:true});
+   let styles=0;const watch=new MutationObserver(records=>styles+=records.length);
+   for(const id of ['videoFcw','videoDriveHud','videoMap'])watch.observe(document.getElementById(id),{attributes:true,attributeFilter:['hidden','class','style']});
+   setTime(5);toggle();const from=t,seen=new Set;let frames=0;
+   await new Promise(resolve=>{const look=()=>{
+    if(t>from){frames++;copy.clearRect(0,0,face.width,face.height);copy.drawImage(face,0,0);let sum=0;const {data}=copy.getImageData(0,0,face.width,face.height);for(let i=0;i<data.length;i+=4)sum=(sum*31+data[i]+data[i+3]*7)|0;seen.add(sum)}
+    if(t>=from+1||frames>600)resolve();else requestAnimationFrame(look)};look()});
+   pause();watch.disconnect();return {frames,styles,seen:seen.size};
+  });
+  assert(playing.seen>=5,`the worker's face moves while playing ${JSON.stringify(playing)}`);
+  assert(playing.styles<HZ/2,`what surrounds the face is not rewritten with every sample, each write lays the page out again ${JSON.stringify(playing)}`);
+  assert.deepEqual(worker.errors,[]);await worker.page.close();
   await page.close();
 
-  const off=await open(browser,vp,{...payload,faceSignals:faceSignals()},saved);
+  const off=await open(browser,vp,{...payload,faceSignals:faceSignals()},{preferences:saved});
   assert.equal(await off.page.locator('#miciFaceShow').isChecked(),false,'the choice is kept');
   assert.equal(await off.page.locator('#miciFace').isHidden(),true);
   assert(!off.requested.includes('/assets/mici_face.wasm'),'not fetched while off');
@@ -211,6 +261,6 @@ async function assertClear(page,label){
   assert.equal(await old.page.locator('#miciFace').isHidden(),true,'no inputs, no face');
   assert(!old.requested.includes('/assets/mici_face.wasm'),'nothing to fetch');
   assert.deepEqual(old.errors,[]);await old.page.close();
-  console.log('mici_face.cjs: real WASM face, transparency, jumps, playback, switch and 3 viewports passed');
+  console.log('mici_face.cjs: real WASM face, transparency, jumps, playback, worker, switch and 3 viewports passed');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exit(1)});
