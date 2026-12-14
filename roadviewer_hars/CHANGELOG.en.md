@@ -1,3 +1,8 @@
+## 2.8.4
+
+- Reduced the drawing work while the small map over the video opens and closes. On high-resolution screens the map now draws at 2x at most, and at 1.5x while its size is changing. The car is not sent to the map again when its position and direction have not changed.
+- Logs do not need to be converted again for this change.
+
 ## 2.8.3
 
 - Fixed the robot face being pushed down onto the lanes at the bottom of the video on phones while the small map or a speed limit sign was shown. It now always stays at the top center, and moves to right below the collision warning only while that warning is at the top.
