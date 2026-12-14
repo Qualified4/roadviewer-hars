@@ -7,7 +7,7 @@ const FONTS = [
 const RAD = Math.PI / 180;
 const css = c => `rgba(${c & 255},${(c >>> 8) & 255},${(c >>> 16) & 255},${(c >>> 24) / 255})`;
 const surface = (w, h) => {
-  const canvas = document.createElement('canvas');
+  const canvas = globalThis.OffscreenCanvas ? new OffscreenCanvas(w, h) : document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   return canvas.getContext('2d');
@@ -22,7 +22,7 @@ export async function loadMiciFace(url = new URL('./mici_face.wasm', import.meta
 }
 
 export class MiciFace {
-  #x; #ctx; #wasm; #face; #textures = new Map(); #next = 1;
+  #x; #ctx; #wasm; #face; #textures = new Map(); #tinted = new Map(); #next = 1;
   #scratch = surface(64, 64);
   #decoder = new TextDecoder();
   #encoder = new TextEncoder();
@@ -74,6 +74,22 @@ export class MiciFace {
       s.canvas.height = Math.max(s.canvas.height, h);
     }
     return s;
+  }
+
+  // A frame draws the same few masks many times over in one colour. Few colours are live at once; a fade makes new ones.
+  #tint(id, texture, sx, sy, sw, sh, tint) {
+    const key = [id, sx, sy, sw, sh, tint & 0xffffff].join();
+    let canvas = this.#tinted.get(key);
+    if (!canvas) {
+      if (this.#tinted.size >= 16) this.#tinted.delete(this.#tinted.keys().next().value);
+      const s = surface(Math.ceil(sw), Math.ceil(sh));
+      s.drawImage(texture, sx, sy, sw, sh, 0, 0, sw, sh);
+      s.globalCompositeOperation = 'source-in';
+      s.fillStyle = css(tint | 0xff000000);
+      s.fillRect(0, 0, s.canvas.width, s.canvas.height);
+      this.#tinted.set(key, canvas = s.canvas);
+    }
+    return canvas;
   }
 
   #imports() {
@@ -167,15 +183,7 @@ export class MiciFace {
           ctx.drawImage(texture, sx, sy, sw, sh, -ox, -oy, dw, dh);
         } else {
           // the masks are white: their alpha, in the tint's colour
-          const [w, h] = [Math.ceil(sw), Math.ceil(sh)];
-          const s = this.#buffer(w, h);
-          s.globalCompositeOperation = 'copy';
-          s.drawImage(texture, sx, sy, sw, sh, 0, 0, sw, sh);
-          s.globalCompositeOperation = 'source-in';
-          s.fillStyle = css(tint | 0xff000000);
-          s.fillRect(0, 0, w, h);
-          s.globalCompositeOperation = 'source-over';
-          ctx.drawImage(s.canvas, 0, 0, sw, sh, -ox, -oy, dw, dh);
+          ctx.drawImage(this.#tint(id, texture, sx, sy, sw, sh, tint), 0, 0, sw, sh, -ox, -oy, dw, dh);
         }
         ctx.restore();
       },

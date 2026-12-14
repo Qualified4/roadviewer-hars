@@ -1210,7 +1210,8 @@ function renderFcwHud(frame,available){
  const el=$('videoFcw'),ambient=$('videoFcwAmbient');
  const span=available?fcwSpanAt(frame.t):null;
  const active=available&&(frame.fcw===true||!!span);
- el.hidden=!active;
+ // Writing the same value again still wakes the robot face's observer, which would lay the page out every frame.
+ if(el.hidden!==!active)el.hidden=!active;
  if(ambient){
   if(active)sizeFcwAmbient();
   ambient.classList.toggle('is-active',active);
