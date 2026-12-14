@@ -138,6 +138,8 @@ Display mode, layout, display selections, graph order and collapsed sections are
 
 Open the ⚙ settings beside the **겹쳐 보기** overlay switch over the video to adjust individual box/BSD/TARGET labels, dimensions, and opacity. The ground-anchor and estimated-size explanation is inside this dialog.
 
+The robot face of the device screen appears at the top left of the video without a background. It is recomputed from the 20 Hz signals in the log with the same code the device runs (WASM); turn it off with **로봇 얼굴 표시** in the ⚙ settings. Logs converted before this feature show no face until they are converted again. The traffic light scene can appear slightly more often than on the device, and the eGPU state is the one at the start of recording.
+
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/roadviewer-overlay-settings-dark.png"><img src="docs/images/roadviewer-overlay-settings.png" alt="Camera overlay settings" width="530"></picture>
 
 Lane probability and lateral y[0] distance share the same layout alongside road-edge and lead information.

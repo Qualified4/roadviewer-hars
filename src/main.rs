@@ -181,6 +181,9 @@ async fn run() -> anyhow::Result<()> {
             let mut data = serde_json::json!({"frames":frames,"counts":decoded.counts,"origin":origin});
             data["track"]=roadviewer_hars::track::collect(&decoded,origin);
             data["start"]=decoded.starts.summary();
+            if let Some(face) = roadviewer_hars::face::signals(&decoded) {
+                data["faceSignals"] = face.replay(origin);
+            }
             roadviewer_hars::replay::compact(&mut data);
             logs::write_gzip(&output, &data)?;
             let mut summary = serde_json::json!({"model_frames":data["frames"].as_array().map(Vec::len),"replay_v":data["replayV"]});

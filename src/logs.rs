@@ -283,12 +283,18 @@ pub fn decode_reader<R: Read>(source: R, limit: u64) -> anyhow::Result<Decoded> 
                 | "deviceState"
                 | "roadCameraState"
                 | "wideRoadCameraState"
+                | "driverMonitoringState"
+                | "driverStateV2"
+                | "livePose"
         ) {
             let mut value =
                 to_json(reader.get(field)?, SPECS.get(&kind), 0).context("decode event fields")?;
             result
                 .starts
                 .add(&kind, event.get_log_mono_time(), event.get_valid(), &value);
+            if kind == "liveTracks" {
+                crate::face::reduce_tracks(&mut value);
+            }
             if kind == "sendcan" {
                 if let Some(messages) = value.as_array_mut() {
                     messages.retain(|m| {

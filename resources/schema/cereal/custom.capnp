@@ -49,6 +49,17 @@ struct CarrotMan @0x81c2f05a394cf4af {
 	positionMonoTime @34 : UInt64; # time of the fused/predicted position
 	positionSource @35 :Text;
 	positionHeadingValid @36 :Bool;
+	# Rust-only diagnostics, numbered after the ccnc-hda1 fields (cda210086 ends at @36).
+	naviOwner @37 : Text;
+	naviSessionId @38 : Text;
+	naviSequence @39 : UInt64;
+	naviOwnerAgeMs @40 : Int32;
+	naviSafetyAgeMs @41 : Int32;
+	naviLifecycle @42 : Text;
+	naviControlAllowed @43 : Bool;
+	naviSafetyRejection @44 : Text;
+	decelProvider @45 : Text;
+	decelReason @46 : Text;
 }
 
 struct CarrotNaviState @0xaedffd8f31e7b55d {

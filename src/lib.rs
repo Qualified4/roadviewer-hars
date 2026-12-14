@@ -5,6 +5,7 @@ pub mod body_limit;
 pub mod convert;
 pub mod diagnostics;
 pub mod error;
+pub mod face;
 pub mod fault;
 pub mod ha;
 pub mod ha_events;

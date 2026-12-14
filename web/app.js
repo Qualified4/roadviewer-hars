@@ -221,6 +221,7 @@ function setTime(time,seekVideo=true,lazy=false){
  render(lazy);
  if(advancing){renderTransportTime(lazy);renderRecordedTime()}
  window.renderBookmarks?.();
+ window.renderMiciFace?.();
 }
 function renderTransportTime(lazy){
  const seek=$('seek'),width=`${data.duration>0?(t/data.duration*100).toFixed(3):0}%`;
