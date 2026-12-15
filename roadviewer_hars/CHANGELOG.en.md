@@ -1,3 +1,9 @@
+## 2.8.6
+
+- Updated the robot face to the latest build. While slowing down, the big number now steps down by 1 and changes after a 10-sample debounce.
+- Fixed the glass blur of the top controls (title, tools, full-screen button) switching off during their fade and snapping back at the end.
+- Logs do not need to be converted again for this change.
+
 ## 2.8.5
 
 - Moved the drive clock on the replay screen from the top centre to the top left corner, so it no longer sits near the robot face. While the controls are shown, the clock stays behind the title button.
