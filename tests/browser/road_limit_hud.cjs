@@ -100,6 +100,35 @@ const overlaps=(a,b)=>!!(a&&b&&a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a
    assert.equal(await val.textContent(),'70',`${vp.name}: camera limit`);
    assert.equal(await sub.textContent(),'고정 · 320m',`${vp.name}: camera sub`);
 
+   // Keep the camera label constant while varying only the speed digits.
+   const samples=await page.evaluate(async()=>{
+    await document.fonts.ready;
+    const speed=document.querySelector('#egoSpeed'),original=speed.textContent;
+    const box=q=>document.querySelector(q).getBoundingClientRect().toJSON();
+    const range=document.createRange();
+    const rows=['0.0','9.8','95.8','102.3','199.9','888.8'].map(value=>{
+     speed.textContent=value;
+     range.selectNodeContents(speed);
+     return {value,sign:box('.road-limit-sign'),hud:box('#roadLimitHud'),speed:box('.ego-speed'),
+      digits:box('#egoSpeed'),text:range.getBoundingClientRect().toJSON(),unit:box('.ego-speed span'),
+      steer:box('#steeringStatus'),clock:box('#recordedTime')};
+    });
+    speed.textContent=original;
+    return rows;
+   });
+   const xs=samples.map(row=>row.sign.x);
+   console.log(vp.name,'speed/sign x',samples.map(row=>[row.value,row.sign.x]));
+   assert(Math.max(...xs)-Math.min(...xs)<=0.5,`${vp.name}: sign drift ${xs}`);
+   for(const row of samples){
+    const label=`${vp.name} ${row.value} km/h`;
+    assert.equal(row.speed.width,samples[0].speed.width,`${label}: stable speed width`);
+    assert(row.text.left>=row.digits.left-0.5&&row.text.right<=row.digits.right+0.5,`${label}: digits fit`);
+    assert(row.hud.right<=row.text.left&&row.text.right<=row.unit.left,`${label}: sign, speed and unit separated`);
+    for(const other of [row.steer,row.clock]){
+     assert(!overlaps(row.speed,other)&&!overlaps(row.hud,other),`${label}: clear of steering and clock`);
+    }
+   }
+
    // Style invariants: tabular-nums, no text-shadow, no neon box-shadow, Pretendard SemiBold (600)
    const style=await page.evaluate(()=>{
     const sign=getComputedStyle(document.getElementById('roadLimitSign'));
