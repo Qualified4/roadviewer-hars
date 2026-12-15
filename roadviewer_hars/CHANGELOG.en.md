@@ -1,3 +1,9 @@
+## 2.8.9
+
+- Updated the robot face to the latest `openpilot-mici-face` WASM build (`64b5409c3`). The BSD lines keep their existing shape, position, and brightness, while the left and right lines now appear (0.30 s) and disappear (0.24 s) independently with easing and a light fade.
+- Seeking or pausing playback resets the BSD line animation state.
+- Previously converted logs do not need to be converted again.
+
 ## 2.8.8
 
 - Updated the robot face to the latest `openpilot-mici-face` WASM build (`4d4150457`). EMO-style liveliness Phases 1-3 add aperiodic blinking with blink cuts, state-dependent breathing, lingering moods, restrained squash and stretch (7% or less), staggered motion, subtle physics coupling, and seven rare gestures.
