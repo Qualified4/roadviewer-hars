@@ -1,3 +1,7 @@
+## 2.8.10
+
+- Fixed the speed limit sign shifting sideways during playback when the number of digits in the vehicle speed changed.
+
 ## 2.8.9
 
 - Updated the robot face to the latest `openpilot-mici-face` WASM build (`64b5409c3`). The BSD lines keep their existing shape, position, and brightness, while the left and right lines now appear (0.30 s) and disappear (0.24 s) independently with easing and a light fade.
