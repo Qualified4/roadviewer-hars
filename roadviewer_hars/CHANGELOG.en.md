@@ -1,3 +1,9 @@
+## 2.8.8
+
+- Updated the robot face to the latest `openpilot-mici-face` WASM build (`4d4150457`). EMO-style liveliness Phases 1-3 add aperiodic blinking with blink cuts, state-dependent breathing, lingering moods, restrained squash and stretch (7% or less), staggered motion, subtle physics coupling, and seven rare gestures.
+- The face now sighs symmetrically over speed bumps and glances toward the driver or passenger side following driver monitoring (DM).
+- Previously converted logs do not need to be converted again.
+
 ## 2.8.7
 
 - Updated the robot face to the latest `openpilot-mici-face` WASM build (`bafd8a1d2`). The large digits now follow consistent display rules, and the face smiles faintly during calm driving.
