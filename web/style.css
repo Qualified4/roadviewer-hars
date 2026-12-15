@@ -795,8 +795,16 @@ select,.rv-choice-trigger{font-weight:500}
 .video-wrap.video-map-large .road-limit-hud{opacity:0;visibility:hidden}
 @container(max-width:520px){.video-title{top:8px;left:8px;max-width:calc(100% - 150px)}.video-title h1{font-size:12.5px}.video-title .app-title-button{padding:0 10px 0 12px}.video-tools{top:auto;bottom:8px}.video-messages{bottom:calc(8px + var(--hud-h) + 6px)}.video-hud:has(>#roadLimitHud:not([hidden])){right:6px;gap:3px}.video-hud:has(>#roadLimitHud:not([hidden])) .ego-speed{gap:2px;padding:0}.video-hud:has(>#roadLimitHud:not([hidden])) .ego-speed strong{width:auto;font-size:17px}.video-hud:has(>#roadLimitHud:not([hidden])) .ego-speed span{font-size:9px;padding-top:2px}.video-hud:has(>#roadLimitHud:not([hidden])) .steering-status{width:34px;height:34px}.video-hud:has(>#roadLimitHud:not([hidden])) .steering-status svg{left:-10px;width:54px;height:34px}.road-limit-hud{gap:2px;margin-right:2px}.road-limit-sign{width:28px;height:28px;border-width:3.5px;font-size:13px}.road-limit-sign[data-digits="3"]{font-size:10px}.road-limit-sub{padding:3px 5px 2px;font-size:9px;line-height:1}@supports (text-box:trim-both cap alphabetic){.road-limit-sub{padding-top:3px;padding-bottom:3px}}}
 /* Playing: those controls fade out until the video is touched (app.js); the speed, wheel and messages stay. */
-.video-title,.video-tools,.video-fullscreen,.video-map-grip{transition:opacity .18s var(--m2-standard,ease)}
-.replay-page.hud-idle :is(.video-title,.video-tools,.video-fullscreen,.video-map-grip){opacity:0;pointer-events:none;transition-duration:.3s}
+/* The controls fade without opacity on a glass box or anything around it: Chromium turns the backdrop blur off while that
+   opacity is below 1, so the clock and face behind the title showed sharp through the glass for the whole fade and snapped
+   back behind the blur when it ended. The glass fades its own fill, blur and shadow; only what sits on it fades by opacity. */
+.video-map-grip{transition:opacity .18s var(--m2-standard,ease)}
+:is(.video-title,.video-tools) :is(.glass,.app-title-button,.icon-button,.rv-choice-trigger),.video-fullscreen{transition:color .18s var(--m2-standard,ease),background-color .18s var(--m2-standard,ease),box-shadow .18s var(--m2-standard,ease),-webkit-backdrop-filter .18s var(--m2-standard,ease),backdrop-filter .18s var(--m2-standard,ease)}
+:is(:is(.video-title,.video-tools) :is(.glass,.app-title-button,.icon-button,.rv-choice-trigger),.video-fullscreen)>*,:is(:is(.video-title,.video-tools) :is(.glass,.app-title-button,.icon-button,.rv-choice-trigger),.video-fullscreen)::before,:is(:is(.video-title,.video-tools) :is(.glass,.app-title-button,.icon-button,.rv-choice-trigger),.video-fullscreen)::after{transition:opacity .18s var(--m2-standard,ease)}
+.replay-page.hud-idle :is(.video-title,.video-tools,.video-fullscreen,.video-map-grip){pointer-events:none}
+.replay-page.hud-idle .video-map-grip{opacity:0;transition-duration:.3s}
+.replay-page.hud-idle #videoStage :is(:is(.video-title,.video-tools) :is(.glass,.app-title-button,.icon-button,.rv-choice-trigger),.video-fullscreen){color:transparent;background-color:transparent;box-shadow:none;-webkit-backdrop-filter:blur(0px) saturate(100%) brightness(1);backdrop-filter:blur(0px) saturate(100%) brightness(1);transition-duration:.3s}
+.replay-page.hud-idle #videoStage :is(:is(.video-title,.video-tools) :is(.glass,.app-title-button,.icon-button,.rv-choice-trigger),.video-fullscreen)>*,.replay-page.hud-idle #videoStage :is(:is(.video-title,.video-tools) :is(.glass,.app-title-button,.icon-button,.rv-choice-trigger),.video-fullscreen)::before,.replay-page.hud-idle #videoStage :is(:is(.video-title,.video-tools) :is(.glass,.app-title-button,.icon-button,.rv-choice-trigger),.video-fullscreen)::after{opacity:0;transition-duration:.3s}
 /* The gap bars and gear row stack above the bottom-left controls. With the controls idle, the two rows
    settle into the corner. --gap-cover lifts them when the transport bar covers the bottom of the picture. */
 .video-gap{--hud-h:36px;--gear-size:clamp(16.5px,1.875cqw,19.5px);--drive-hud-shadow:0 0 3px rgba(0,0,0,.55);position:absolute;left:12px;bottom:12px;z-index:3;display:flex;flex-direction:column;align-items:flex-start;gap:4px;border-radius:999px;pointer-events:none;translate:0 calc(-1 * (var(--hud-h) + 8px + var(--gap-cover,0px)));transition:translate .3s var(--m2-standard,ease),opacity .18s var(--m2-standard,ease)}
@@ -881,7 +889,7 @@ button.fcw-jump{display:inline-flex;align-items:center;gap:5px;min-height:28px;p
 .replay-page.bar-folded .camera-panel:not(:fullscreen) .video-wrap{width:min(100%,calc(var(--video-room-folded,calc(100dvh - var(--transport-height,150px) - 60px)) * var(--video-ar,1.594)))}
 /* Loading: the message sits in the middle of the bar, which keeps its controls' height (app.js sizeTransport). */
 .replay-page .playback:has(#playbackControls[hidden]){display:flex;flex-direction:column;justify-content:center}
-@media(prefers-reduced-motion:reduce){.replay-page .app-bar,.video-title,.video-tools,.video-fullscreen,.video-map-grip{transition:none}}
+@media(prefers-reduced-motion:reduce){.replay-page .app-bar,.video-map-grip,:is(:is(.video-title,.video-tools) :is(.glass,.app-title-button,.icon-button,.rv-choice-trigger),.video-fullscreen),:is(:is(.video-title,.video-tools) :is(.glass,.app-title-button,.icon-button,.rv-choice-trigger),.video-fullscreen)>*,:is(:is(.video-title,.video-tools) :is(.glass,.app-title-button,.icon-button,.rv-choice-trigger),.video-fullscreen)::before,:is(:is(.video-title,.video-tools) :is(.glass,.app-title-button,.icon-button,.rv-choice-trigger),.video-fullscreen)::after{transition:none}}
 /* Short phone screens (app.js): the sticky video has an explicit height so it can shrink to 60% while scrolling the analysis
    (letterboxed, controls keep their corners), and the transport folds into one row: play · seek · time. */
 /* Stacked: the card keeps the full video height in the page and sticks once it has slid 40% under the app bar; the video
@@ -920,7 +928,8 @@ button.fcw-jump{display:inline-flex;align-items:center;gap:5px;min-height:28px;p
 .video-title .log-neighbors{display:contents}
 .video-title #previousLog{order:-1}.video-title #nextLog{order:1}
 .replay-page .video-title .log-neighbors .icon-button{flex:none;display:inline-grid;place-items:center;width:var(--hud-h);min-width:var(--hud-h);height:var(--hud-h);min-height:var(--hud-h);padding:0;border-radius:50%;background:var(--glass-bg);border:1px solid var(--glass-border);-webkit-backdrop-filter:var(--glass-filter);backdrop-filter:var(--glass-filter);box-shadow:var(--glass-shadow);color:var(--hud-text)}
-.replay-page .video-title .log-neighbors .icon-button:disabled{opacity:.4}
+/* Dim the arrow, not the glass: opacity on the glass turns its blur off (see the fade below). */
+.video-title .icon-button:disabled{opacity:1}.video-title .icon-button:disabled>*{opacity:.4}
 .video-title .neighbor-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @container(max-width:520px){.video-title .title-start{display:none}.video-title{max-width:calc(100% - 120px)}}
 /* One frame only: the video is its own rounded frame, so the camera card around it has no card surface (a narrowed video

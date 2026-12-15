@@ -112,7 +112,10 @@ async function assertPlace(page,label){
   const seen=q=>{
    const e=document.querySelector(q);if(!e)return null;
    const s=getComputedStyle(e),b=e.getBoundingClientRect();
-   if(s.display==='none'||s.visibility==='hidden'||Number(s.opacity)===0||!b.width||!b.height)return null;
+   // The controls fade their glass and what is on it, not themselves (see assertFade).
+   const glass=[e,...e.querySelectorAll('*')].filter(g=>g.matches('.glass,.app-title-button,.icon-button,.rv-choice-trigger')&&g.getClientRects().length);
+   const faded=glass.length&&glass.every(g=>getComputedStyle(g).backgroundColor==='rgba(0, 0, 0, 0)'&&[...g.children].every(c=>getComputedStyle(c).opacity==='0'));
+   if(s.display==='none'||s.visibility==='hidden'||Number(s.opacity)===0||faded||!b.width||!b.height)return null;
    return {left:b.left,right:b.right,top:b.top,bottom:b.bottom};
   };
   const others=['.video-title','#videoFcw','.video-hud','#roadLimitHud','.ego-speed','#steeringStatus','#videoMap','#videoDriveHud','#videoGearRow','#videoEv','.video-tools','.video-fullscreen'];
@@ -132,6 +135,46 @@ async function assertPlace(page,label){
  if(fcw&&fcw.top-stage.top<(stage.bottom-stage.top)/2)assert(face.top-fcw.bottom<=5,`${label}: right below the banner ${JSON.stringify({face,fcw})}`);
  else assert(face.top-stage.top>=7.5&&face.top-stage.top<=10.5,`${label}: at the top edge ${JSON.stringify(boxes)}`);
  return boxes;
+}
+
+// The controls fade in and out over the clock and the face. Each frame of either fade: nothing moves, the title stays in
+// front of both, and its glass keeps blurring what is behind it. An opacity below 1 on the glass or around it turns
+// Chromium's backdrop blur off, so the clock showed sharp through the title for the whole fade and snapped behind the blur
+// at its end: the controls seemed to jump back when they appeared.
+async function assertFade(page,label){
+ const look=()=>page.evaluate(()=>{
+  // Inside the picture: the page around it slides as the bar above folds away.
+  const q=s=>document.querySelector(s),o=q('#videoStage').getBoundingClientRect(),box=s=>{const b=(typeof s==='string'?q(s):s).getBoundingClientRect();return {x:b.left-o.left,y:b.top-o.top,w:b.width,h:b.height}};
+  const clock=box('#recordedTime'),cover=g=>Math.max(0,Math.min(g.x+g.w,clock.x+clock.w)-Math.max(g.x,clock.x))*Math.max(0,Math.min(g.y+g.h,clock.y+clock.h)-Math.max(g.y,clock.y));
+  const glass=[...document.querySelectorAll('.video-title :is(.app-title-button,.icon-button)')].filter(g=>g.getClientRects().length);
+  const blurCut=glass.some(g=>{for(let e=g;e!==q('#videoStage');e=e.parentElement){const s=getComputedStyle(e);if(s.opacity!=='1'||s.filter!=='none'||(s.maskImage||'none')!=='none'||(s.clipPath||'none')!=='none')return true}return false});
+  const top=glass.map(g=>[cover(box(g)),g]).sort((a,b)=>b[0]-a[0])[0];
+  const z=s=>Number(getComputedStyle(q(s)).zIndex);
+  return {title:box('.video-title'),clock,face:box('#miciFace'),z:{title:z('.video-title'),clock:z('#recordedTime'),face:z('#miciFace')},
+   blurCut,blur:glass.map(g=>getComputedStyle(g).backdropFilter),cover:top[0]};
+ });
+ const before=await look();
+ assert(before.cover>=64,`${label}: the title covers the clock ${JSON.stringify(before)}`);
+ for(const idle of [true,false]){
+  const way=idle?'out':'in';
+  const count=await page.evaluate(idle=>{
+   document.getElementById('play').dataset.playing=String(idle);document.body.classList.toggle('hud-idle',idle);
+   window.fade=document.getAnimations().filter(a=>a instanceof CSSTransition);
+   for(const a of window.fade)a.pause();
+   return window.fade.length;
+  },idle);
+  assert(count>0,`${label} ${way}: the controls fade`);
+  for(const p of [0,.25,.5,.75,1]){
+   await page.evaluate(p=>{for(const a of window.fade)a.currentTime=p*a.effect.getComputedTiming().duration},p);
+   const now=await look(),at=`${label} fade ${way} ${p*100}%`;
+   for(const k of ['title','clock','face'])assert.deepEqual(now[k],before[k],`${at}: the ${k} stays put`);
+   assert(now.z.title>now.z.clock&&now.z.title>now.z.face,`${at}: the title is in front of the clock and the face ${JSON.stringify(now.z)}`);
+   assert.equal(now.blurCut,false,`${at}: nothing on or around the title's glass cuts its blur off`);
+   assert(now.blur.every(b=>b!=='none'),`${at}: the glass blurs ${now.blur}`);
+  }
+  await page.evaluate(()=>{for(const a of window.fade)a.finish();delete window.fade});
+ }
+ assert.deepEqual(await look(),before,`${label}: back where it was`);
 }
 
 (async()=>{
@@ -158,6 +201,7 @@ async function assertPlace(page,label){
    // Paused: the title, the clock and a speed-limit sign are up, and the face stays at the top.
    const paused=await assertPlace(page,`${vp.name} paused`);
    assert(paused.others['.video-title']&&paused.others['#videoGearRow']&&paused.others['#roadLimitHud']&&paused.clock,`${vp.name}: the HUD is up ${JSON.stringify(paused.others)}`);
+   await assertFade(page,vp.name);
    await page.evaluate(()=>setTime(12));
    assert((await assertPlace(page,`${vp.name} FCW`)).others['#videoFcw'],`${vp.name}: the FCW banner is up`);
 

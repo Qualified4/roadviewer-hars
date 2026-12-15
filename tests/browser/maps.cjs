@@ -147,8 +147,11 @@ function setHudPlaying(page,playing){
 }
 function assertReplayHud(page,shown){
  return page.waitForFunction(shown=>['.video-title','.video-tools','.video-fullscreen','.video-map-grip'].every(selector=>{
-  const style=getComputedStyle(document.querySelector(selector));
-  return style.opacity===(shown?'1':'0')&&(style.pointerEvents!=='none')===shown;
+  const e=document.querySelector(selector),style=getComputedStyle(e);
+  // The glass controls fade their glass and what is on it, not themselves: opacity would turn their blur off.
+  const glass=[e,...e.querySelectorAll('*')].filter(g=>g.matches('.glass,.app-title-button,.icon-button,.rv-choice-trigger')&&g.getClientRects().length);
+  const gone=glass.length?glass.every(g=>getComputedStyle(g).backgroundColor==='rgba(0, 0, 0, 0)'&&[...g.children].every(c=>getComputedStyle(c).opacity==='0')):style.opacity==='0';
+  return style.opacity==='1'===(shown||glass.length>0)&&gone===!shown&&(style.pointerEvents!=='none')===shown;
  }),shown);
 }
 async function assertMiniTransition(page,{expand,reverse=false,playing=false,retarget=false,label}){
