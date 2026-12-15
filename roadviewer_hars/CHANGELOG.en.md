@@ -1,3 +1,10 @@
+## 2.8.7
+
+- Updated the robot face to the latest `openpilot-mici-face` WASM build (`bafd8a1d2`). The large digits now follow consistent display rules, and the face smiles faintly during calm driving.
+- Refined seven expressions for average-speed zones and the reactions to fixed speed cameras and speed bumps. The face shakes its head when Auto Hold is denied and squints in bright light at tunnel exits.
+- Rounded the corners of the `> <` eyes and restored 4cc.
+- Previously converted logs do not need to be converted again.
+
 ## 2.8.6
 
 - Updated the robot face to the latest build. While slowing down, the big number now steps down by 1 and changes after a 10-sample debounce.
