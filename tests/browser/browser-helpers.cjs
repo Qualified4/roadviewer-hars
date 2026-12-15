@@ -60,17 +60,18 @@ async function assertRecordedTimeLayout(page){
  const layout=await page.evaluate(()=>{
   const time=document.getElementById('recordedTime'),stage=time.parentElement;
   const box=time.getBoundingClientRect(),picture=stage.getBoundingClientRect();
-  const turned=!!stage.closest('.is-turned'),center=r=>turned?r.top+r.height/2:r.left+r.width/2;
-  const localTop=turned?picture.right-box.right:box.top-picture.top;
+  const turned=!!stage.closest('.is-turned');
+  const localTop=turned?picture.right-box.right:box.top-picture.top,localLeft=turned?box.top-picture.top:box.left-picture.left;
   const style=getComputedStyle(time),speed=getComputedStyle(stage.querySelector('.ego-speed'));
   const controls=['.video-title','.video-tools','.video-fullscreen'].map(sel=>Number(getComputedStyle(stage.querySelector(sel)).zIndex));
   const canvas=Number(getComputedStyle(stage.querySelector('#videoOverlay')).zIndex)||0;
-  return {offset:center(box)-center(picture),localTop,top:parseFloat(style.top),fullscreen:!!document.fullscreenElement,
+  return {localLeft,left:parseFloat(style.left),width:picture.width,localTop,top:parseFloat(style.top),fullscreen:!!document.fullscreenElement,
    text:time.textContent,zIndex:Number(style.zIndex),controls,canvas,pointerEvents:style.pointerEvents,numeric:style.fontVariantNumeric,
    background:style.backgroundColor,image:style.backgroundImage,border:style.borderWidth,boxShadow:style.boxShadow,
    backdrop:style.backdropFilter,stroke:style.webkitTextStrokeWidth,shadow:style.textShadow,speedShadow:speed.textShadow,color:style.color,speedColor:speed.color};
  });
- assert(Math.abs(layout.offset)<1,'recorded time is horizontally centered '+JSON.stringify(layout));
+ assert(Math.abs(layout.localLeft-layout.left)<1,'recorded time follows the local left inset '+JSON.stringify(layout));
+ if(!layout.fullscreen)assert(Math.abs(layout.left-(layout.width<=520?8:12))<1,'recorded time sits in the top left corner '+JSON.stringify(layout));
  assert(Math.abs(layout.localTop-layout.top)<1,'recorded time follows the local top inset');
  if(!layout.fullscreen)assert(Math.abs(layout.top-8)<1,'recorded time is 8px below the picture top');
  assert.match(layout.text,/^\d{2}:\d{2}:\d{2}$/);

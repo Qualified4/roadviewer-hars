@@ -832,14 +832,16 @@ select,.rv-choice-trigger{font-weight:500}
 .camera-panel:fullscreen #miciFace{top:env(safe-area-inset-top)}
 .camera-panel.is-turned:fullscreen #miciFace{top:env(safe-area-inset-right)}
 @media(prefers-reduced-motion:reduce){#miciFace{transition:none}}
+/* The clock sits in the top left corner, behind the title while the controls are up. */
 .recorded-time{
- position:absolute;top:8px;left:50%;
- z-index:4;transform:translateX(-50%);padding:4px 8px;
+ position:absolute;top:8px;left:12px;
+ z-index:4;padding:4px 8px;
  font-size:12px;font-weight:600;line-height:16px;letter-spacing:.025em;font-variant-numeric:tabular-nums;
  white-space:nowrap;pointer-events:none
 }
-.camera-panel:fullscreen .recorded-time{top:calc(8px + env(safe-area-inset-top))}
-.camera-panel.is-turned:fullscreen .recorded-time{top:calc(8px + env(safe-area-inset-right))}
+@container(max-width:520px){.recorded-time{left:8px}}
+.camera-panel:fullscreen .recorded-time{top:calc(8px + env(safe-area-inset-top));left:calc(12px + env(safe-area-inset-left))}
+.camera-panel.is-turned:fullscreen .recorded-time{top:calc(8px + env(safe-area-inset-right));left:calc(12px + env(safe-area-inset-top))}
 .video-wrap:is(.video-map-large,:has(>.video-fcw:not([hidden]))) .recorded-time{visibility:hidden}
 /* RVL FCW 4-edge (360°) ambient + top-centre warning banner (#ef4444 / #620e18). */
 @keyframes rv-fcw-enter{from{opacity:.65}to{opacity:1}}

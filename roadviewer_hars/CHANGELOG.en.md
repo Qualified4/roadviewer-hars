@@ -1,3 +1,8 @@
+## 2.8.5
+
+- Moved the drive clock on the replay screen from the top centre to the top left corner, so it no longer sits near the robot face. While the controls are shown, the clock stays behind the title button.
+- Logs do not need to be converted again for this change.
+
 ## 2.8.4
 
 - Reduced the drawing work while the small map over the video opens and closes. On high-resolution screens the map now draws at 2x at most, and at 1.5x while its size is changing. The car is not sent to the map again when its position and direction have not changed.

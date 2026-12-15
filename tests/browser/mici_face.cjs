@@ -118,8 +118,13 @@ async function assertPlace(page,label){
   const others=['.video-title','#videoFcw','.video-hud','#roadLimitHud','.ego-speed','#steeringStatus','#videoMap','#videoDriveHud','#videoGearRow','#videoEv','.video-tools','.video-fullscreen'];
   return {stage:seen('#videoStage'),face:seen('#miciFace'),clock:seen('#recordedTime'),others:Object.fromEntries(others.map(q=>[q,seen(q)]))};
  });
- const {stage,face,others}=boxes,fcw=others['#videoFcw'];
+ const {stage,face,clock,others}=boxes,fcw=others['#videoFcw'];
  assert(face,`${label}: the face is shown`);
+ const apart=(a,b)=>a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top;
+ if(clock){
+  assert(clock.left-stage.left<=14&&clock.top-stage.top<=10,`${label}: the clock is in the top left corner ${JSON.stringify(boxes)}`);
+  assert(apart(clock,face)&&(!fcw||apart(clock,fcw)),`${label}: the clock is clear of the face and the banner ${JSON.stringify(boxes)}`);
+ }
  assert(face.left>=stage.left&&face.right<=stage.right&&face.top>=stage.top&&face.bottom<=stage.bottom,`${label}: inside the picture ${JSON.stringify(boxes)}`);
  const centre=b=>(b.left+b.right)/2;
  assert(Math.abs(centre(face)-centre(stage))<=2,`${label}: centred, stage ${centre(stage)} face ${centre(face)}`);
