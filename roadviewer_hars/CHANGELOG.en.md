@@ -1,3 +1,7 @@
+## 2.8.11
+
+- Updated the robot face to the latest `openpilot-mici-face` WASM build (`32b4b0d79`). It adds the ATC stop/deceleration gate, keeps the target and set speed paired while stopped, detects speed bumps from the IMU alone outside guided sections, and makes the left and right BSD lines symmetric. Previously converted logs do not need to be converted again.
+
 ## 2.8.10
 
 - Fixed the speed limit sign shifting sideways during playback when the number of digits in the vehicle speed changed.
