@@ -1,3 +1,8 @@
+## 2.8.17
+
+- The `mici-face` overlay now handles school zones separately, using `schoolZoneActive` in `hda` mode.
+- Takeover alerts (`UserPrompt` or `Full+SteerRequired`) once again show the instruction and reason on separate lines. Both changes apply to newly converted or reconverted logs.
+
 ## 2.8.16
 
 - Use number keys during playback to change speed. Press `1` for 1×, `2` for 2×, `3` for 4×, `4` for 0.5×, or `5` for 0.25×. Shortcuts are disabled in input fields and when holding Ctrl, Alt, or Meta.
