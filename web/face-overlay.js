@@ -5,6 +5,15 @@
  const el=id=>document.getElementById(id);
  // In the app document.body is a stand-in for the page's root, which an observer refuses.
  const stage=el('videoStage'),canvas=el('miciFace'),show=el('miciFaceShow');
+ const panel=el('miciPrompt');
+ let currentPrompt=null;
+ function displayPrompt(prompt){
+  if(prompt===currentPrompt)return;
+  currentPrompt=prompt;
+  panel.hidden=!prompt;
+  panel.firstElementChild.textContent=prompt?.title||'';
+  panel.lastElementChild.textContent=prompt?.reason||'';
+ }
  let replay=null,track=null,player=null,loading=null,failed=false,disposed=false,worker=null;
  let shown=NaN,size='';  // the log time and the canvas size last given to the player
 
@@ -51,7 +60,7 @@
    player=made;replay=null;render();
   }).catch(stop);
  }
- function stop(error){failed=true;canvas.hidden=true;console.warn('robot face unavailable',error)}
+ function stop(error){failed=true;canvas.hidden=true;displayPrompt(null);console.warn('robot face unavailable',error)}
  function resize(){
   const scale=window.devicePixelRatio||1,width=Math.round(canvas.offsetWidth*scale),height=Math.round(canvas.offsetHeight*scale);
   if(!player||!width||!height||size===(size=width+'x'+height))return;
@@ -67,11 +76,14 @@
   // Samples start and stop within a few frames of the log's ends.
   const on=!!track&&show.checked&&!failed&&i>=-track.hz/2&&i<track.samples.length+track.hz/2;
   if(!on||!player){
+   displayPrompt(null);
    if(!canvas.hidden){canvas.hidden=true;if(!failed)player.clear()}
    shown=NaN;if(on)load();
    return;
   }
   if(canvas.hidden){canvas.hidden=false;place()}
+  // Prompt ranges are independent of animation preroll and end immediately on Critical.
+  displayPrompt(track.prompts?.find(p=>p.start<=i&&i<p.end)??null);
   const time=Math.max(t,track.t);
   if(time===shown)return;
   shown=time;
@@ -83,7 +95,9 @@
   if(canvas.hidden)return;
   const banner=el('videoFcw'),edge=stage.clientWidth>520?10:8;
   const below=banner.offsetHeight&&banner.offsetTop<stage.clientHeight/2?banner.offsetTop+banner.offsetHeight+4-canvas.offsetTop:0;
-  canvas.style.setProperty('--face-top',Math.max(edge,below)+'px');
+  const top=Math.max(edge,below);
+  canvas.style.setProperty('--face-top',top+'px');
+  panel.style.setProperty('--face-top',top+canvas.offsetHeight+'px');
   resize();
  }
  show.addEventListener('change',render);

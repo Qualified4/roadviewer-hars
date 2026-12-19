@@ -25,13 +25,41 @@ pub struct FaceSignals {
     start_ns: u64,
     /// The first sample in full, then the changed fields of each later one.
     samples: Vec<Value>,
+    prompts: Vec<Prompt>,
+}
+
+// Live text belongs to the display, outside the animation state. Sample ranges are half-open.
+#[derive(serde::Serialize)]
+struct Prompt {
+    start: usize,
+    end: usize,
+    title: String,
+    reason: String,
+}
+
+fn prompt(ss: &Value) -> Option<(&str, &str)> {
+    let status = ss["alertStatus"].as_str()?;
+    let size = ss["alertSize"].as_str()?;
+    if !matches!(size, "small" | "mid" | "full")
+        || !(status == "userPrompt"
+            || (status == "normal" && size == "full" && ss["alertHudVisual"] == "steerRequired"))
+    {
+        return None;
+    }
+    let title = ss["alertText1"].as_str().unwrap_or_default().trim();
+    let reason = ss["alertText2"].as_str().unwrap_or_default().trim();
+    match (title, reason) {
+        ("", "") => None,
+        ("", reason) => Some((reason, "")),
+        lines => Some(lines),
+    }
 }
 
 impl FaceSignals {
     /// `origin` is the log clock, in seconds, at replay time zero.
     pub fn replay(self, origin: f64) -> Value {
         let mono = self.start_ns as f64 / 1e9;
-        json!({"hz":HZ,"mono":r(mono, 6),"t":r(mono - origin, 6),"samples":self.samples})
+        json!({"hz":HZ,"mono":r(mono, 6),"t":r(mono - origin, 6),"samples":self.samples,"prompts":self.prompts})
     }
 }
 
@@ -306,6 +334,7 @@ pub fn signals(decoded: &Decoded) -> Option<FaceSignals> {
     let empty = Value::Null;
     let mut ids = TrackIds::default();
     let mut started_ns = None;
+    let mut prompts: Vec<Prompt> = Vec::new();
     let mut previous = Map::new();
     let mut samples = Vec::with_capacity(((end_ns - start_ns) / STEP_NS + 1) as usize);
     let mut now = start_ns;
@@ -388,10 +417,8 @@ pub fn signals(decoded: &Decoded) -> Option<FaceSignals> {
                 && v.fract() == 0.
         });
         set("camera_limit", json!(limit.unwrap_or(0.) as i32));
-        set(
-            "section_hold",
-            json!(car_fresh && section && distance.is_some_and(|d| d <= 1.)),
-        );
+        let section_hold = car_fresh && section && distance.is_some_and(|d| d <= 1.);
+        set("section_hold", json!(section_hold));
         set(
             "navi_posted",
             json!(num(&cs["vehicleNaviSpeed"]).unwrap_or(0.) as i32),
@@ -570,6 +597,8 @@ pub fn signals(decoded: &Decoded) -> Option<FaceSignals> {
         });
         let cmv = cm.map_or(&empty, |row| &row.value);
         let source = match cmv["desiredSource"].as_str() {
+            // The HDA target stays unchanged even when school speed control is off.
+            Some("hda") if car_fresh && cs["schoolZoneActive"] == true && !section_hold => "School",
             Some("hda" | "hda_section") => "Hda",
             Some("atc") => "Atc",
             Some("vturn") => "Vturn",
@@ -619,6 +648,24 @@ pub fn signals(decoded: &Decoded) -> Option<FaceSignals> {
                 .or(started_ns)
                 .unwrap_or(now)
         });
+        // Keep the latest message across frames, but never across an ignition cycle.
+        if let Some(start) = started_ns
+            && selfdrive.last().is_some_and(|row| row.stamp >= start)
+            && let Some((title, reason)) = prompt(ss)
+        {
+            let i = samples.len();
+            match prompts.last_mut() {
+                Some(last) if last.end == i && last.title == title && last.reason == reason => {
+                    last.end += 1;
+                }
+                _ => prompts.push(Prompt {
+                    start: i,
+                    end: i + 1,
+                    title: title.into(),
+                    reason: reason.into(),
+                }),
+            }
+        }
         set("started", json!(started));
         set(
             "started_time",
@@ -663,7 +710,11 @@ pub fn signals(decoded: &Decoded) -> Option<FaceSignals> {
         previous = s;
         now += STEP_NS;
     }
-    Some(FaceSignals { start_ns, samples })
+    Some(FaceSignals {
+        start_ns,
+        samples,
+        prompts,
+    })
 }
 
 #[cfg(test)]
@@ -712,6 +763,86 @@ mod tests {
                 car.set_v_ego(i as f32);
             });
         }
+    }
+
+    #[test]
+    fn school_display_keeps_the_hda_target_and_respects_section_hold() {
+        let decoded = log(|emit| {
+            for (i, source) in ["hda", "hda_section", "hda", "hda", "hda", "school", "atc"]
+                .iter()
+                .enumerate()
+            {
+                let stamp = START + i as u64 * STEP_NS;
+                emit(stamp, &|event| {
+                    let mut car = event.init_car_state();
+                    car.set_can_valid(i != 3);
+                    car.set_school_zone_active(i != 4);
+                    car.set_vehicle_navi_section_active(i == 2);
+                    car.set_speed_limit_distance(1.);
+                });
+                emit(stamp, &|event| {
+                    let mut man = event.init_carrot_man();
+                    man.set_desired_source(*source);
+                    man.set_desired_speed(53);
+                });
+            }
+        });
+        let frames = unfold(signals(&decoded).unwrap());
+        assert_eq!(frames[0]["desired_speed"], 53);
+        assert_eq!(frames[2]["section_hold"], true);
+        assert_eq!(
+            frames
+                .iter()
+                .map(|f| f["source"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["School", "Hda", "Hda", "Hda", "Hda", "School", "Atc"]
+        );
+    }
+
+    #[test]
+    fn prompts_stop_at_critical_and_do_not_survive_restart() {
+        use crate::car_capnp::car_control::h_u_d_control::VisualAlert;
+        use log_capnp::selfdrive_state::{AlertSize, AlertStatus};
+        let decoded = log(|emit| {
+            car_for(emit, 500);
+            for i in [0, 8, 9] {
+                emit(START + i * STEP_NS, &|event| {
+                    let mut ds = event.init_device_state();
+                    ds.set_started(i != 8);
+                    ds.set_started_mono_time(START + i * STEP_NS);
+                });
+            }
+            for i in [0, 3, 4, 5, 6, 7] {
+                emit(START + i * STEP_NS, &|event| {
+                    let mut ss = event.init_selfdrive_state();
+                    ss.set_alert_status(match i {
+                        3 | 4 => AlertStatus::Normal,
+                        5 => AlertStatus::Critical,
+                        _ => AlertStatus::UserPrompt,
+                    });
+                    ss.set_alert_size(match i {
+                        0 => AlertSize::Mid,
+                        6 => AlertSize::None,
+                        _ => AlertSize::Full,
+                    });
+                    if i == 3 || i == 5 {
+                        ss.set_alert_hud_visual(VisualAlert::SteerRequired);
+                    }
+                    ss.set_alert_text1(if i == 3 { " " } else { " 수동 조작 " });
+                    ss.set_alert_text2(" 위치 오류 ");
+                });
+            }
+        });
+        let replay = signals(&decoded).unwrap().replay(5.);
+        assert_eq!(
+            replay["prompts"],
+            json!([
+                {"start":0,"end":3,"title":"수동 조작","reason":"위치 오류"},
+                {"start":3,"end":4,"title":"위치 오류","reason":""},
+                {"start":7,"end":8,"title":"수동 조작","reason":"위치 오류"}
+            ])
+        );
+        assert_eq!(replay["samples"][5]["critical"], true);
     }
 
     #[test]

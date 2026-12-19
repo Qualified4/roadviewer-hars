@@ -12,7 +12,7 @@ function faceSignals(){
   gear:'Drive',v_ego:20,a_ego:0,set_kph:80,v_cruise:80,steering_deg:0,events:0,pass_obs:Array(8).fill(none),live_pose:null,yaw_rate:0});
  Object.assign(samples[FCW_FROM*HZ],{fcw:true,events:1});
  Object.assign(samples[FCW_TO*HZ],{fcw:false,events:0});
- return {hz:HZ,mono:MONO,t:0,samples};
+ return {hz:HZ,mono:MONO,t:0,samples,prompts:[{start:5*HZ,end:6*HZ,title:'수동 조작',reason:'위치 오류'}]};
 }
 function frame(i,hz=2){
  const t=i/hz,fcw=t>=FCW_FROM&&t<=FCW_TO;
@@ -202,6 +202,16 @@ async function assertFade(page,label){
    const paused=await assertPlace(page,`${vp.name} paused`);
    assert(paused.others['.video-title']&&paused.others['#videoGearRow']&&paused.others['#roadLimitHud']&&paused.clock,`${vp.name}: the HUD is up ${JSON.stringify(paused.others)}`);
    await assertFade(page,vp.name);
+   const prompt=page.locator('#miciPrompt');
+   await page.evaluate(()=>setTime(5));
+   assert.deepEqual(await prompt.locator('>*').allTextContents(),['수동 조작','위치 오류']);
+   assert(await prompt.isVisible());
+   await page.evaluate(()=>setTime(6));
+   assert(await prompt.isHidden());
+   await page.evaluate(()=>setTime(5.5));
+   assert(await prompt.isVisible());
+   await page.evaluate(()=>setTime(4));
+   assert(await prompt.isHidden());
    await page.evaluate(()=>setTime(12));
    assert((await assertPlace(page,`${vp.name} FCW`)).others['#videoFcw'],`${vp.name}: the FCW banner is up`);
 
