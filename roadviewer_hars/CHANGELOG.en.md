@@ -1,3 +1,9 @@
+## 2.8.18
+
+- Updated the playback overlay’s `mici-face` engine to match openpilot `0d17dd274`. Previously converted logs play without reconversion.
+- Fixed 13 transition issues. The face keeps the lane change direction, follows the latest state during rapid engagement changes, hides decorations immediately for urgent alerts, and retains the displayed number when switching from a speed camera to a school zone. Brief flickers in stop, traffic light and caution signals no longer change the expression.
+- Added variations for nine scenes including calm driving, following a lead vehicle, stopping, holding still, drowsiness, setting off, greeting, eye contact and waiting.
+
 ## 2.8.17
 
 - The `mici-face` overlay now handles school zones separately, using `schoolZoneActive` in `hda` mode.
