@@ -36,6 +36,11 @@ export class MiciFace {
 
   /** Steps to `now` (logMonoTime in seconds) with one `Signals` object; returns the scene number. */
   step(now, signals) {
+    // src/face.rs keeps the original log codes. The engine dropped Jetlink (4)
+    // and moved camera failure from 5 to 4. Use its generic fallback for Jetlink.
+    if (signals.device_reason === 4 || signals.device_reason === 5) {
+      signals = { ...signals, device_reason: signals.device_reason === 5 ? 4 : 255 };
+    }
     const bytes = this.#encoder.encode(JSON.stringify(signals));
     const at = this.#x.face_json(this.#face, bytes.length);
     new Uint8Array(this.#x.memory.buffer, at, bytes.length).set(bytes);
