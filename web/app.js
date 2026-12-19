@@ -979,7 +979,7 @@ function paintTargetLine(ctx,a,b,color,glow=false){
 }
 function ccncTargetColor(target){return target?.slot==='FF'?'#8deeff':'#4aaaff'}
 function hudLabel(ctx,text,x,y,color,left=4,right=ctx.canvas.clientWidth||ctx.canvas.width,background=true){
- ctx.save();const opacity=ctx.globalAlpha;ctx.font='600 11px Inter, "Pretendard Variable", system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.shadowBlur=0;
+ ctx.save();const opacity=ctx.globalAlpha;ctx.font='600 11px "Pretendard Variable", system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.shadowBlur=0;
  const width=ctx.measureText(text).width+18,height=23;
  x=Math.max(left+width/2,Math.min(right-width/2,x));y=Math.max(height/2+4,y);
  if(background){ctx.beginPath();ctx.roundRect(x-width/2,y-height/2,width,height,5);ctx.globalAlpha=.7*opacity;ctx.fillStyle='#071b2d';ctx.fill();
@@ -1315,7 +1315,7 @@ function render(lazy){
  const range=Number($('range').value),rear=checked('rearView')?({25:5,50:10,80:20}[range]||0):0,bottom=h-48,scale=(h-78)/(range+rear),lateral=Number($('lateralRange').value),manualLateral=Number.isFinite(lateral)&&lateral>0,cx=manualLateral?(38+w-12)/2:w/2,cy=bottom-rear*scale;
  const lateralScale=manualLateral?(w-50)/(2*lateral):scale;
  const X=y=>cx+y*lateralScale,Y=x=>cy-x*scale;
- ctx.font='11px Inter, "Pretendard Variable", system-ui';ctx.lineWidth=1;ctx.strokeStyle=mapInk('grid');ctx.fillStyle=mapInk('text');
+ ctx.font='11px "Pretendard Variable", system-ui';ctx.lineWidth=1;ctx.strokeStyle=mapInk('grid');ctx.fillStyle=mapInk('text');
  if(rear){ctx.fillStyle=mapInk('rear');ctx.fillRect(38,cy,w-50,bottom-cy);ctx.fillStyle=mapInk('text')}
  for(const x of [...Array.from({length:rear/5},(_,i)=>-rear+i*5),...Array.from({length:Math.floor(range/10)+1},(_,i)=>i*10)]){ctx.beginPath();ctx.moveTo(38,Y(x));ctx.lineTo(w-12,Y(x));ctx.stroke();ctx.fillText(x+' m',5,Y(x)+4)}
  for(let y=manualLateral?-lateral:-Math.floor((w/2-40)/scale/5)*5;y<=(manualLateral?lateral:(w/2-20)/scale);y+=5){ctx.beginPath();ctx.moveTo(X(y),24);ctx.lineTo(X(y),bottom);ctx.stroke();ctx.textAlign='center';ctx.fillText(y,X(y),h-13)}ctx.textAlign='left';ctx.fillText('전방 x ↑',12,16);ctx.textAlign='right';ctx.fillText('좌우 y → (m)',w-10,16);ctx.textAlign='left';

@@ -1,27 +1,9 @@
 // The mici face on a Canvas2D. No bundler: `import { loadMiciFace } from './mici-face.js'`.
 const FONTS = [
-  size => `800 ${size}px Inter, "Pretendard Variable", sans-serif`,
-  size => `700 ${size}px "Pretendard Variable", sans-serif`,
-  size => `600 ${size}px "Pretendard Variable", sans-serif`,
+  size => `800 ${size}px Inter, Pretendard, sans-serif`,
+  size => `700 ${size}px Pretendard, sans-serif`,
+  size => `600 ${size}px Pretendard, sans-serif`,
 ];
-// A worker has its own FontFaceSet and cannot see the page's @font-face rules.
-// Load before the first measureText; a missing font should still allow playback.
-export async function prepareFaceFonts() {
-  if (globalThis.document) {
-    await Promise.allSettled(FONTS.map(font => document.fonts.load(font(16), '0가')));
-  } else if (globalThis.fonts && globalThis.FontFace) {
-    const load = async (family, file, weight) => {
-      const url = new URL('./fonts/' + file, import.meta.url);
-      const face = new FontFace(family, `url("${url}")`, { weight });
-      fonts.add(await face.load());
-    };
-    await Promise.allSettled([
-      load('Inter', 'inter-latin-wght-normal.woff2', '100 900'),
-      load('Pretendard Variable', 'PretendardVariable-1.3.9.woff2?v=1.3.9', '45 920'),
-    ]);
-  }
-}
-
 const RAD = Math.PI / 180;
 const css = c => `rgba(${c & 255},${(c >>> 8) & 255},${(c >>> 16) & 255},${(c >>> 24) / 255})`;
 const surface = (w, h) => {

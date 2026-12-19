@@ -62,7 +62,6 @@ if(typeof document==='undefined'){
  const take={
   async load(message){
    module=message.module;library=await import('./mici-face.js'+location.search);
-   await library.prepareFaceFonts();
    new library.MiciFace(module,new OffscreenCanvas(1,1)).free();
    postMessage({type:'ready'});
   },
