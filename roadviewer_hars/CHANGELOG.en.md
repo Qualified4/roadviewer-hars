@@ -1,3 +1,7 @@
+## 2.8.13
+
+- Aligned typography with openpilot (mici). Lightweight Inter and JetBrains Mono 500 files are bundled for offline use. The main UI and the `mici-face` worker use the same fonts via the worker’s `FontFace` loader. Time, frame numbers, and telemetry values use monospaced type.
+
 ## 2.8.12
 
 - Updated the robot face to the latest `openpilot-mici-face` WASM (`2f9725e3c`). The greeting appears once and is suppressed while the hazard lights are on or the vehicle is in reverse. We revised the animation when deceleration ends and fixed small digits lingering in the lower left when the target changes or deceleration resumes. The lemon shape now stays intact as the eyes shrink or transition. Backward-compatible `device_reason` mapping lets you play existing logs without reconverting them.
