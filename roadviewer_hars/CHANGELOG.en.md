@@ -1,3 +1,7 @@
+## 2.8.15
+
+- Updated the robot face to the latest `openpilot-mici-face` WASM (`0df477883`). A connected eGPU is shown as a mint dot and an eGPU error as an amber `GPU!`. On an eGPU error the face looks troubled, with half-lowered eyelids. The spiral eyes shown for system faults and impacts now turn half a rotation apart and fade out smoothly. Previously converted logs do not need to be converted again.
+
 ## 2.8.14
 
 - Reverted the Inter and JetBrains Mono changes introduced in 2.8.13 and restored the default Pretendard Variable font configuration from 2.8.12.
