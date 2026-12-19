@@ -1,3 +1,7 @@
+## 2.8.14
+
+- Reverted the Inter and JetBrains Mono changes introduced in 2.8.13 and restored the default Pretendard Variable font configuration from 2.8.12.
+
 ## 2.8.13
 
 - Aligned typography with openpilot (mici). Lightweight Inter and JetBrains Mono 500 files are bundled for offline use. The main UI and the `mici-face` worker use the same fonts via the worker’s `FontFace` loader. Time, frame numbers, and telemetry values use monospaced type.

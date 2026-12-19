@@ -1,3 +1,7 @@
+## 2.8.14
+
+- 2.8.13에서 추가한 Inter와 JetBrains Mono를 제거하고 2.8.12의 기본 글꼴 구성(Pretendard Variable)으로 복원했습니다.
+
 ## 2.8.13
 
 - openpilot(mici)과 글꼴을 통일했습니다. Inter와 JetBrains Mono 500을 경량 파일로 포함해 오프라인에서도 사용할 수 있습니다. 메인 화면과 `mici-face` 워커의 `FontFace`에 같은 글꼴을 적용하고 시간, 프레임 번호, 텔레메트리 수치는 고정폭으로 표시합니다.
