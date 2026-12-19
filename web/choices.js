@@ -97,6 +97,7 @@
    button.hidden=select.hidden;button.disabled=select.disabled;
    button.textContent=select.selectedOptions[0]?.textContent||label;
    button.title=label+' · '+button.textContent;
+   if(id==='speed')button.title+=' (1→1×, 2→2×, 3→4×, 4→0.5×, 5→0.25×)';
    if(active===select&&(select.hidden||select.disabled))closeChoice();
   };
   button.onclick=()=>open(select,button);

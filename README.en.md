@@ -113,6 +113,7 @@ This section describes Python 1.x; see the [implementation and validation status
 | Map | Segments with GPS get a **지도** (Map) analysis tab showing the travelled route and the current position, plus an optional small map over the video. See [Drive route maps](#drive-route-maps). |
 | Scene bookmarks | Save a log timestamp with a title/note on the **북마크** analysis tab and jump back from seek-bar markers or the list |
 | Navigation and pins | The app-bar title (start time · 구간 k (i/N)) opens the segment chooser; previous/next buttons, the segment strip and per-segment pins |
+| Playback speed shortcuts | Press `1` for 1×, `2` for 2×, `3` for 4×, `4` for 0.5× or `5` for 0.25×. |
 | Playback bar | Floating bar with a segment strip (centred on the current segment on long drives), automatic-control/takeover track, seek bar with bookmark markers, frame step, current/total time toggle, bookmark and speed |
 | Over the video | Camera/quality chooser, overlay toggle with ⚙ settings, speed, steering-wheel state with an **개입** (takeover) ring, fullscreen |
 

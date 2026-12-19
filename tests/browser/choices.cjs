@@ -53,10 +53,36 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
    assert.equal(await page.getByRole('option',{selected:true}).textContent(),'1×✓');
    await settle(page);const box=await dialog.boundingBox();assert(box.x>=0&&box.x+box.width<=width&&box.y>=0&&box.y+box.height<=844);
    if(width===390)assert(Math.abs(box.y+box.height-836)<2);
+   const checkSpeed=async rate=>{
+    assert.equal(await page.locator('#speed').inputValue(),String(rate));
+    assert.equal(await page.locator('#speedChoice').textContent(),rate+'×');
+    assert.equal(await page.locator('#video').evaluate(video=>video.playbackRate),rate);
+   };
+   await page.keyboard.press('2');await checkSpeed(1); // Open menu owns the keyboard.
    await page.getByRole('option',{name:'4×',exact:true}).click();
-   assert.equal(await page.locator('#speed').inputValue(),'4');
-   assert.equal(await page.locator('#speedChoice').textContent(),'4×');
    await dialog.waitFor({state:'hidden'});
+   await checkSpeed(4);
+   for(const [key,rate] of [['1',1],['2',2],['3',4],['4',0.5],['5',0.25]]){
+    await page.keyboard.press(key);await checkSpeed(rate);
+   }
+   for(const key of ['Control+2','Meta+2','Alt+2']){
+    await page.keyboard.press(key);await checkSpeed(0.25);
+   }
+   await page.dispatchEvent('body','keydown',{key:'2',code:'Digit2',isComposing:true});
+   await checkSpeed(0.25);
+   // The seek bar releases focus after a press, so target it directly.
+   await page.dispatchEvent('#seek','keydown',{key:'2',code:'Digit2'});
+   await checkSpeed(0.25);
+   const input=await page.evaluateHandle(()=>document.body.appendChild(document.createElement('input')));
+   await input.focus();await page.keyboard.press('2');
+   assert.equal(await input.inputValue(),'2');
+   await checkSpeed(0.25);
+   await input.evaluate(el=>el.remove());
+   await page.locator('#bookmarkOpen').click();
+   await page.locator('.bookmark-note').press('2');
+   assert.equal(await page.locator('.bookmark-note').inputValue(),'2');
+   await checkSpeed(0.25);
+   await page.locator('.bookmark-close').click();
    await page.locator('#rangeChoice').click();
    await page.keyboard.press('End');await page.keyboard.press('Enter');
    assert.equal(await page.locator('#range').inputValue(),'80');

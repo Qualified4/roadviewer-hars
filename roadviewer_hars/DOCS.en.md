@@ -215,6 +215,7 @@ The **playback bar** floats at the bottom while scrolling.
 - **Seek bar:** buffered video ranges and bookmark markers. Seeking preserves the playing/paused state.
 - **Play/pause** (Space), **frame step** (← / →), **time** (tap to toggle between current time and total length), **북마크**, **speed** (0.25–4×).
 - **Keyboard shortcuts:** Space play/pause, ← / → one frame, F full screen, PageUp / PageDown previous/next playable segment. They do the same thing wherever you clicked: controls keep no focus after a press. Only text fields and open dialogs and menus keep their own keys. They also work with the Korean keyboard layout.
+- **Playback speed** — Press `1` for 1×, `2` for 2×, `3` for 4×, `4` for 0.5× or `5` for 0.25×. These keys leave the speed unchanged when an input has focus or you are composing text.
 
 Short boundary mismatches are tolerated; real gaps or missing tails are not invented.
 

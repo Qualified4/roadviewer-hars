@@ -648,11 +648,13 @@ v.addEventListener('canplay',()=>{
 v.onloadedmetadata=()=>{if(!data||v.error)return;v.playbackRate=Number($('speed').value);setTime(t)};v.oncanplay=()=>{if(data?.video&&!v.error)startWholeVideo();if(data?.video&&!v.error&&videoReadyPending){videoReadyPending=false;storageRetries=0;setPlaybackState(true,'재생 준비 완료');if(resumeAfterVideo){resumeAfterVideo=false;playing=true;last=performance.now();playLabel(true);syncVideo(true)}}};v.onended=()=>{if(playing&&data?.video&&seekPointer===null&&pendingVideoSeek===null&&!v.seeking){setTime(Math.max(t,data.video.start+data.video.duration),false);last=performance.now();if(t>=data.duration){pause();playedToEnd()}}};v.onerror=videoError;  // the video can end a moment before the log's clock (after a pause, say): that is playing to the end too
 for(const id of ['range','rearView','lanes','edges','leads','radarCenter','radarLeft','radarRight','liveTracks','ccncTargets','ccncMotion','vehicleBoxes','ccncRoad','laneMarking','gapLevel','gapTarget','boxLabels','boxLabelsBelow','pointLabels','bsdLabels','targetLabels','bsdWalls','hideScc','trackLabels','yRelLabels','distanceLabels','liveTrackLabels','speedLabels','relativeSpeedLabels','hideLabels'])$(id).onchange=render;
 // Shortcuts: Space play/pause, ←/→ one frame, F full screen, PageUp/PageDown the previous/next playable segment.
-// They win wherever focus is (a clicked button, tab, chart, the seek bar, the title the shell focuses after a page
+// Speed shortcuts use the typed digit (including the number pad) and leave all inputs alone.
+// Other shortcuts win wherever focus is (a clicked button, tab, chart, the seek bar, the title the shell focuses after a page
 // change) and step aside only for text fields and an open dialog or replay menu. Keys are matched by code, so the
 // Korean layout works too. On the window, in its capture phase: in the app shell a page's document is a proxy whose
 // listeners land on the page root, which never hears keys while focus is on the body; a page script's bare
 // addEventListener is the window's and is removed with the page.
+const SPEED_KEYS=new Map([['1','1'],['2','2'],['3','4'],['4','0.5'],['5','0.25']]);
 const SHORTCUT_KEYS=new Set(['Space','ArrowLeft','ArrowRight','KeyF','PageUp','PageDown']);
 const TEXT_INPUT=/^(text|search|email|url|tel|password|number|date|time|datetime-local|month|week)$/;
 const takesKeys=element=>element.isContentEditable||element.matches('textarea,select')||(element.matches('input')&&TEXT_INPUT.test(element.type))||!!element.closest('dialog[open],.replay-menu[open]');
@@ -662,11 +664,19 @@ function goToAdjacentSegment(direction){
  for(let i=here+direction;i>=0&&i<blocks.length;i+=direction)if(!blocks[i].disabled&&blocks[i].onclick){blocks[i].onclick();return}
 }
 addEventListener('keydown',e=>{
- if(!SHORTCUT_KEYS.has(e.code)||e.defaultPrevented||e.ctrlKey||e.altKey||e.metaKey)return;
+ if(e.defaultPrevented||e.ctrlKey||e.altKey||e.metaKey||e.isComposing)return;
+ const rate=SPEED_KEYS.get(e.key);
+ if(!rate&&!SHORTCUT_KEYS.has(e.code))return;
  const target=e.target instanceof Element?e.target:document.body;
  if(document.querySelector('dialog[open]')||takesKeys(target)||target.matches('.video-map.is-large .maplibregl-canvas'))return;
+ if(rate&&target.matches('input'))return;
  e.preventDefault();e.stopPropagation();
- if(e.code==='Space'){flash($('play'));toggle()}
+ if(rate){
+  const speed=$('speed');
+  speed.value=rate;
+  speed.dispatchEvent(new Event('input',{bubbles:true}));
+  speed.dispatchEvent(new Event('change',{bubbles:true}));
+ }else if(e.code==='Space'){flash($('play'));toggle()}
  else if(e.code==='ArrowLeft'){flash($('prev'));step(-1)}
  else if(e.code==='ArrowRight'){flash($('next'));step(1)}
  else if(e.code==='KeyF'){const button=$('fullscreenButton');if(!button.hidden)button.onclick()}
