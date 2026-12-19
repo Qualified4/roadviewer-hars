@@ -146,7 +146,7 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
 .gdrive-code { margin: 0 0 12px; }
 .gdrive-code p { margin: 0 0 8px; font-size: 13px; overflow-wrap: anywhere; }
 .gdrive-code a { color: var(--accent-text); }
-.gdrive-user-code { display: block; margin: 0 0 8px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 23px; font-weight: 500; letter-spacing: .08em; color: var(--accent-text); overflow-wrap: anywhere; user-select: all; }
+.gdrive-user-code { display: block; margin: 0 0 8px; font-family: var(--rv-mono); font-size: 23px; font-weight: 500; letter-spacing: .08em; color: var(--accent-text); overflow-wrap: anywhere; user-select: all; }
 .gdrive-countdown { color: var(--muted); font-variant-numeric: tabular-nums; }
 .gdrive-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .gdrive-panel>.gdrive-status { margin: 12px 0 0; }
@@ -270,7 +270,7 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
 #pairState { color: var(--accent-text); }
 #pairState::before { content: ''; display: inline-block; width: 5px; height: 5px; margin: 0 6px 2px 0; border-radius: 50%; background: currentColor; }
 .pair-code-row { display: flex; align-items: center; gap: 6px; padding: 18px 0; }
-.pair-code { flex: 1; min-width: 0; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: clamp(14px,4.5vw,23px); letter-spacing: .01em; font-weight: 500; color: var(--accent-text); overflow-wrap: anywhere; user-select: all; }
+.pair-code { flex: 1; min-width: 0; font-family: var(--rv-mono); font-size: clamp(14px,4.5vw,23px); letter-spacing: .01em; font-weight: 500; color: var(--accent-text); overflow-wrap: anywhere; user-select: all; }
 .pair-code-row button { flex-shrink: 0; }
 #pairLifetime { display: block; appearance: none; height: 3px; margin: 0; width: 100%; border: 0; border-radius: 3px; background: var(--track); overflow: hidden; }
 #pairLifetime::-webkit-progress-bar { background: var(--track); }
@@ -1193,7 +1193,7 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
 .diag-log-bar input[type=search]{flex:1 1 180px;min-width:0;min-height:34px;height:34px;padding:4px 11px;border-radius:10px;border:1px solid var(--line-strong);background:var(--field);color:var(--text);font-size:12px}
 .diag-match-count{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 .diag-wrap-toggle{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;white-space:nowrap}
-.diag-log-pre{margin:0;padding:14px;border-radius:10px;background:var(--track);border:1px solid var(--line);color:var(--text-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.6;max-height:460px;overflow:auto;white-space:pre;tab-size:2}
+.diag-log-pre{margin:0;padding:14px;border-radius:10px;background:var(--track);border:1px solid var(--line);color:var(--text-2);font-family:var(--rv-mono);font-size:12px;line-height:1.6;max-height:460px;overflow:auto;white-space:pre;tab-size:2}
 .diag-log-pre.is-wrapped{white-space:pre-wrap;overflow-wrap:anywhere}
 .diag-log-pre mark{background:var(--warn-soft);color:var(--warn-text);border-radius:3px;padding:0 2px}
 
@@ -1202,8 +1202,8 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
 .snapshot-diff-table{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
 .snapshot-diff-table th,.snapshot-diff-table td{text-align:left;padding:9px 11px;border-bottom:1px solid var(--line);vertical-align:top;white-space:normal;overflow-wrap:anywhere}
 .snapshot-diff-table th{position:sticky;top:0;background:var(--panel);color:var(--muted);font-weight:600;z-index:1}
-.snapshot-diff-table .diff-key{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:500;color:var(--text)}
-.snapshot-diff-table .diff-val{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--text-2)}
+.snapshot-diff-table .diff-key{font-family:var(--rv-mono);font-weight:500;color:var(--text)}
+.snapshot-diff-table .diff-val{font-family:var(--rv-mono);color:var(--text-2)}
 .diff-pill{display:inline-flex;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:600;white-space:nowrap}
 .diff-pill.is-added{background:var(--accent-soft);color:var(--accent-text)}
 .diff-pill.is-removed{background:var(--danger-soft);color:var(--danger-text)}

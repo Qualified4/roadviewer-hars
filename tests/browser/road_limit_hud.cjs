@@ -78,7 +78,7 @@ const overlaps=(a,b)=>!!(a&&b&&a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a
     const name=p.startsWith('/view/')?'index.html':p.replace('/assets/','');
     return route.fulfill({
      body:fs.readFileSync('roadviewer/app/web/'+name),
-     contentType:name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':name.endsWith('.html')?'text/html':name.endsWith('.png')?'image/png':'image/svg+xml'
+     contentType:name.endsWith('.woff2')?'font/woff2':name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':name.endsWith('.html')?'text/html':name.endsWith('.png')?'image/png':'image/svg+xml'
     });
    });
 
@@ -116,6 +116,19 @@ const overlaps=(a,b)=>!!(a&&b&&a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a
     speed.textContent=original;
     return rows;
    });
+   const typography=await page.evaluate(()=>{
+    const family=q=>getComputedStyle(document.querySelector(q)).fontFamily.split(',')[0].replaceAll('"','');
+    return {loaded:[...document.fonts].filter(f=>f.status==='loaded').map(f=>f.family).sort(),
+     body:family('body'),time:family('#time'),frame:family('#frame'),sign:family('#roadLimitValue')};
+   });
+   assert.deepEqual(typography,{loaded:['Inter','JetBrains Mono','Pretendard Variable'],
+    body:'Inter',time:'JetBrains Mono',frame:'JetBrains Mono',sign:'Pretendard Variable'});
+   const offset=await val.evaluate(e=>{
+    const sign=e.parentElement.getBoundingClientRect(),digits=e.getBoundingClientRect();
+    return [(digits.left+digits.right-sign.left-sign.right)/2,(digits.top+digits.bottom-sign.top-sign.bottom)/2];
+   });
+   console.log(vp.name,'cap box offset',offset);
+   assert(offset.every(n=>Math.abs(n)<=0.5),vp.name+' centred sign digits');
    const xs=samples.map(row=>row.sign.x);
    console.log(vp.name,'speed/sign x',samples.map(row=>[row.value,row.sign.x]));
    assert(Math.max(...xs)-Math.min(...xs)<=0.5,`${vp.name}: sign drift ${xs}`);

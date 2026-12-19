@@ -59,7 +59,7 @@ async function open(browser,vp,data,{preferences,onPage=false}={}){
   const name=p.startsWith('/view/')?'index.html':p.replace('/assets/',''),type=name.split('.').pop();
   return route.fulfill({
    body:fs.readFileSync('roadviewer/app/web/'+name),
-   contentType:{js:'application/javascript',css:'text/css',html:'text/html',png:'image/png',wasm:'application/wasm'}[type]||'image/svg+xml',
+   contentType:{js:'application/javascript',css:'text/css',html:'text/html',png:'image/png',wasm:'application/wasm',woff2:'font/woff2'}[type]||'image/svg+xml',
   });
  });
  await page.goto('https://rv.test/view/face-test/');
@@ -189,7 +189,10 @@ async function assertFade(page,label){
    await waitForFace(page);
    assert(requested.some(p=>p==='/assets/mici_face.wasm'),`${vp.name}: the real module is loaded`);
 
-   assert(page.workers().some(w=>w.url().includes('/assets/mici-face-player.js')),`${vp.name}: drawn off the page's thread`);
+   const worker=page.workers().find(w=>w.url().includes('/assets/mici-face-player.js'));
+   assert(worker,`${vp.name}: drawn off the page's thread`);
+   const loaded=await worker.evaluate(()=>Array.from(self.fonts,f=>[f.family.replaceAll('"',''),f.status]));
+   assert.deepEqual(loaded.sort(),[['Inter','loaded'],['Pretendard Variable','loaded']]);
 
    const picture=await pixels(page);
    assert.deepEqual(picture.corners,[0,0,0,0],`${vp.name}: transparent corners`);

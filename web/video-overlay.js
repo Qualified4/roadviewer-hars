@@ -95,6 +95,7 @@ let bsdHeight=.8;
  // A ground label's width and where each letter's centre sits along it, kerning included (a letter's right edge is the
  // line's width up to it): one measureText per letter and prefix, so a label is measured once per font and text.
  const labelMetrics=new Map();
+ document.fonts?.ready.then(()=>labelMetrics.clear());
  function measureLabel(font,text){
   const key=font+'\n'+text;let m=labelMetrics.get(key);if(m)return m;
   context.save();context.font=font;
@@ -196,7 +197,7 @@ let bsdHeight=.8;
   // too fast (on a 900 px picture about 23 px at 6 m, 17 px at 15 m, 12 px from 30 m on; groundLabel scales it by 1.25).
   const labelSize=d=>Number.isFinite(d)&&d>0?Math.max(9.6,Math.min(18.4,18.4-5.5*Math.log(d/6))):13;
   function groundLabel(text,x,y,color,alpha=1,size=13,basis=null){size*=1.25*Math.max(.62,Math.min(1,vw/900));  // a phone's picture is small: the same text would cover the road
-   const font=`700 ${size.toFixed(1)}px "Pretendard Variable", system-ui`,metrics=measureLabel(font,text),width=metrics.total+10;
+   const font=`700 ${size.toFixed(1)}px Inter, "Pretendard Variable", system-ui`,metrics=measureLabel(font,text),width=metrics.total+10;
    for(let i=0;i<4&&placed.some(r=>Math.abs(r[0]-x)<(r[2]+width)/2&&Math.abs(r[1]-y)<size+4);i++)y+=size+4;
    x=Math.max(left+4+width/2,Math.min(left+vw-4-width/2,x));placed.push([x,y,width]);
    // Text of light on the road: a faint wide stroke as its glow, then the letters.
@@ -653,7 +654,7 @@ let bsdHeight=.8;
    // Labels: small, beside the marker; radar and model points only with 감지점 라벨, liveTracks with their own switch.
    if(marker.kind==='raw'?on('liveTrackLabels'):on('pointLabels')){
     const text=label(target);if(text){
-     if(!markerFontSet){context.font='10px "Pretendard Variable", system-ui';context.textAlign='left';markerFontSet=true}
+     if(!markerFontSet){context.font='10px Inter, "Pretendard Variable", system-ui';context.textAlign='left';markerFontSet=true}
      context.lineWidth=3;context.strokeStyle='#000c';context.strokeText(text,x+9,y-3);context.fillStyle=color;context.fillText(text,x+9,y-3)}
    }
    context.globalAlpha=1;

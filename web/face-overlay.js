@@ -37,7 +37,7 @@
   });
  }
  async function pagePlayer({library,module}){
-  const {FacePlayer}=await import(asset('mici-face-player.js'));
+  const [{FacePlayer}]=await Promise.all([import(asset('mici-face-player.js')),library.prepareFaceFonts()]);
   return new FacePlayer(new library.MiciFace(module,canvas),canvas);
  }
  function load(){
