@@ -1,3 +1,7 @@
+## 2.8.12
+
+- Updated the robot face to the latest `openpilot-mici-face` WASM (`2f9725e3c`). The greeting appears once and is suppressed while the hazard lights are on or the vehicle is in reverse. We revised the animation when deceleration ends and fixed small digits lingering in the lower left when the target changes or deceleration resumes. The lemon shape now stays intact as the eyes shrink or transition. Backward-compatible `device_reason` mapping lets you play existing logs without reconverting them.
+
 ## 2.8.11
 
 - Updated the robot face to the latest `openpilot-mici-face` WASM build (`32b4b0d79`). It adds the ATC stop/deceleration gate, keeps the target and set speed paired while stopped, detects speed bumps from the IMU alone outside guided sections, and makes the left and right BSD lines symmetric. Previously converted logs do not need to be converted again.
