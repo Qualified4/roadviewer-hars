@@ -7,6 +7,7 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
   const data={route:'three cameras',key:'cameras',duration:2.2,warnings:[],video:videos.front,videos,defaultVideo:'front',frames:Array.from({length:45},(_,i)=>({t:i/20,id:i,valid:true,lanes:[],edges:[],lp:[],es:[],leads:[],cameraInfo:{device:'mici',sensor:'os04c10',wideSensor:'os04c10',calibrationStatus:'calibrated',rpy:[.02,.01,-.03],wideRpy:[.01,-.02,.04]},overlay:{geometry:{basis:[[.5,.5,1],[.85,0,0],[0,1.5,0]],height:1.22,lanes:[],edges:[],position:[[5,0,0],[20,1,0],[50,3,0]]}}}))};
   let failFront=false,legacy=false,checking=0,driveDown=false,noWide=false;const requested=[];
   let release,hold=new Promise(resolve=>{release=resolve});
+  let releaseCopy;const copyHold=new Promise(resolve=>{releaseCopy=resolve});
   const serve=async route=>{
    const url=new URL(route.request().url()),p=url.pathname;
    if(p.endsWith('/bookmarks'))return route.fulfill({json:{bookmarks:[]}});
@@ -16,6 +17,7 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
    if(p.endsWith('/data'))return route.fulfill({json:legacy?{...data,videos:undefined,video:videos.qcamera,defaultVideo:undefined}:noWide?{...data,videos:{front:videos.front,qcamera:videos.qcamera}}:data});
    if(p.endsWith('/video')){
     if(hold)await hold;
+    if(route.request().headers()['x-roadviewer-whole-video']==='1')await copyHold;
     // The page's background copy of the whole video (app.js) is not a choice of source.
     if(route.request().headers()['x-roadviewer-whole-video']!=='1')requested.push(url.searchParams.get('source'));
     if(failFront&&url.searchParams.get('source')==='front')return route.fulfill({status:404,body:'missing'});
@@ -38,9 +40,28 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
   assert(await page.evaluate(()=>videoSource==='front'&&videoReadyPending&&!$('videoDiagnosis').open));
   await page.locator('#videoNotice').click();
   assert.match(await page.locator('#diagnosisSummary').textContent(),/최근 안내 당시.*영상 준비가 길어지고 있습니다/s);
+  const recorded=(await page.locator('#diagnosisSummary').textContent()).split('\n\n')[0];
   await page.locator('#diagnosisClose').click();
   release();hold=null;await page.waitForFunction(()=>!loading);
   assert(await page.locator('#videoNotice').isHidden());
+  await page.evaluate(()=>{v.playbackRate=.25;toggle()});
+  await page.waitForFunction(()=>playing&&!v.paused&&v.currentTime>0);
+  releaseCopy();
+  await page.waitForFunction(()=>wholeVideo?.url&&playing&&!v.paused&&!v.src.startsWith('blob:'));
+  await page.evaluate(()=>pause());
+  await page.waitForFunction(()=>v.src.startsWith('blob:')&&v.readyState>=3&&!v.seeking);
+  const readDiagnosis=async()=>{
+   await page.locator('#replayDownload>summary').click();
+   await page.locator('#videoDiagnosisButton').click();
+   const text=await page.locator('#diagnosisSummary').textContent();
+   await page.locator('#diagnosisClose').click();return text;
+  };
+  const paused=await readDiagnosis();
+  assert.match(paused,/현재\n일시정지 · front · blob/);
+  assert.equal(paused.split('\n\n')[0],recorded,'D-2 pause to Blob');
+  assert.doesNotMatch(paused,/미측정(?:초|회|ms|배속)/,'D-3 missing units');
+  await page.evaluate(()=>{v.playbackRate=1;setTime(0)});
+  await page.waitForFunction(()=>!v.seeking);
   const position=await page.evaluate(()=>{
    showError('검사');const m=document.querySelector('.video-messages'),style=getComputedStyle(m);
    const result={hud:style.getPropertyValue('--hud-h'),bottom:style.bottom,errorTop:$('error').getBoundingClientRect().top,errorBottom:$('error').getBoundingClientRect().bottom,tools:document.querySelector('.video-tools').getBoundingClientRect().top,stage:$('videoStage').getBoundingClientRect().top};
@@ -54,6 +75,7 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
   // Each camera uses its own start offset: preview small offsets, preserve real missing intervals.
   for(const [source,visible] of [['qcamera',true],['wide',false],['front',true]]){
    await page.evaluate(source=>selectVideo(source),source);await page.waitForFunction(()=>!loading&&!v.seeking);
+   if(source==='qcamera')assert.doesNotMatch(await readDiagnosis(),/최근 안내 당시/);
    assert.equal(await page.locator('#video').isVisible(),visible,source+' initial visibility');
    assert.equal(await page.locator('#noVideo').isVisible(),!visible);
    assert.deepEqual(await page.evaluate(()=>({t,playing,time:v.currentTime,paused:v.paused})),{t:0,playing:false,time:0,paused:true});
@@ -224,29 +246,39 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
   for(const theme of ['dark','light'])for(const width of [320,360,390,412,768]){
    await mobile.emulateMedia({colorScheme:theme});await mobile.setViewportSize({width,height:844});
    await mobile.waitForTimeout(120);
-   for(const fullscreen of [false,true]){
+   const cases=[[false,0,true],[true,0,true]];
+   if(width<=412)for(const lines of [1,2])for(const map of [false,true])cases.push([false,lines,map]);
+   for(const [fullscreen,lines,map] of cases){
     if(fullscreen)await mobile.evaluate(()=>document.querySelector('.camera-panel').requestFullscreen());
-    await mobile.evaluate(fullscreen=>{
+    await mobile.evaluate(({fullscreen,map})=>{
      document.body.classList.toggle('hud-idle',fullscreen);
-     for(const id of ['videoDriveHud','videoGap','videoGearRow','miciFace','recordedTime','videoMap'])$(id).hidden=false;
+     for(const id of ['videoDriveHud','videoGap','videoGearRow','miciFace','recordedTime'])$(id).hidden=false;
      $('recordedTime').textContent='12:34:56';
-     $('videoStage').classList.add('has-video-map');
+     $('videoMap').hidden=!map;$('videoStage').classList.toggle('has-video-map',map);
      $('videoNotice').hidden=true;
-    },fullscreen);
+    },{fullscreen,map});
     await mobile.waitForTimeout(120);
-    const layout=await mobile.evaluate(()=>{
+    const layout=await mobile.evaluate(({lines,original})=>{
+     const status=$('overlayStatus');
+     status.replaceChildren();
+     if(original)status.textContent='카메라 보정·센서 정보가 없어 겹쳐 표시할 수 없습니다.';
+     else if(lines===2)status.append('카메라 보정',document.createElement('br'),'정보 없음');
+     else if(lines)status.append('카메라 보정');
      const stage=$('videoStage'),button=$('videoNotice'),box=e=>e.getBoundingClientRect();
      const old=box(stage);button.hidden=false;
      const b=box(button),area=box(stage);
-     const collisions=[...stage.querySelectorAll('.video-title,#miciFace,#recordedTime,.video-gap,.video-tools,.video-hud,#videoMap')].filter(el=>{
+     const collisions=[...stage.querySelectorAll('.video-title,#nextLog,#miciFace,#recordedTime,.video-gap,.video-tools,.video-hud,#videoMap')].filter(el=>{
       const r=box(el);return getComputedStyle(el).visibility!=='hidden'&&Math.min(r.right,b.right)>Math.max(r.left,b.left)&&Math.min(r.bottom,b.bottom)>Math.max(r.top,b.top);
      }).map(e=>[e.id||e.className,box(e).toJSON()]);
      const lum=c=>c.match(/[\d.]+/g).slice(0,3).map(Number).reduce((s,n,i)=>{const x=n/255;return s+[.2126,.7152,.0722][i]*(x<=.03928?x/12.92:((x+.055)/1.055)**2.4)},0);
      const style=getComputedStyle(button),a=lum(style.color),z=lum(style.backgroundColor);
-     return {collisions,b:b.toJSON(),contrast:(Math.max(a,z)+.05)/(Math.min(a,z)+.05),fits:b.width>=44&&b.height>=44&&b.top>=area.top&&b.bottom<=area.bottom&&b.left>=area.left&&b.right<=area.right&&old.width===area.width&&old.height===area.height};
-    });
-    assert(!layout.collisions.length&&layout.fits&&layout.contrast>=4.5,JSON.stringify({width,theme,fullscreen,layout}));
-    await mobile.locator('#videoNotice').tap();
+     const x=b.x+b.width/2,y=b.y+b.height/2;
+     return {x,y,hit:button.contains(document.elementFromPoint(x,y)),statusHeight:box(status).height,collisions,b:b.toJSON(),contrast:(Math.max(a,z)+.05)/(Math.min(a,z)+.05),fits:b.width>=44&&b.height>=44&&b.top>=area.top&&b.bottom<=area.bottom&&b.left>=area.left&&b.right<=area.right&&old.width===area.width&&old.height===area.height};
+    },{lines,original:width===320&&lines===2&&!map});
+    if(lines)assert.equal(layout.statusHeight,lines===1?30.5:47);
+    assert(layout.hit&&!layout.collisions.length&&layout.fits&&layout.contrast>=4.5,JSON.stringify({width,theme,fullscreen,lines,map,layout}));
+    await mobile.touchscreen.tap(layout.x,layout.y);
+    await mobile.locator('#videoDiagnosis[open]').waitFor();
     assert(await mobile.locator('#videoDiagnosis').evaluate(d=>d.open&&d.scrollWidth<=d.clientWidth&&d.getBoundingClientRect().bottom<=innerHeight&&[...d.querySelectorAll('button')].every(b=>b.offsetHeight>=44&&b.offsetWidth>=44)));
     await mobile.evaluate(hide=>{returns.length=0;if(hide)$('videoNotice').hidden=true},fullscreen);
     await mobile.locator('#diagnosisClose').tap();
@@ -312,7 +344,9 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
   await diagnose();await live.locator('#diagnosisActions [data-source=qcamera]').click();
   await live.waitForFunction(()=>!loading&&videoSource==='qcamera'&&v.src.startsWith('blob:')&&!v.seeking&&v.readyState>=3&&Math.abs(v.currentTime-.9)<.05);
   assert(await live.evaluate(()=>!playing&&t===1));assert.deepEqual(await saved(),original);
+  await live.evaluate(record=>{recentNotice=record},recorded);
   await live.goto('https://rv.test/view/next/');await live.waitForFunction(()=>!loading&&videoSource==='front');
+  await diagnose();assert.doesNotMatch(await live.locator('#diagnosisSummary').textContent(),/최근 안내 당시/);
   await live.close();
   assert.deepEqual(errors,[]);
   console.log('PASS: progress sequences, preparation warning, 320/360/390/412/768 touch and fullscreen in both themes, native 0.25x frames, temporary recovery, settings unchanged');

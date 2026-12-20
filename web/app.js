@@ -592,6 +592,7 @@ function setupVideoSources(){
 function selectVideo(source){
  if(videoDisposed)return;
  const info=(data.videos||{qcamera:data.video})[source];if(!info)return;
+ if(source!==videoSource)recentNotice=null;
  pendingVideoSeek=null;seekPointer=null;
  resumeAfterVideo=playing||resumeAfterVideo;pause();videoPlayPending=false;videoSource=source;data.video=info;
  $('videoSource').value=source;$('videoSource').dispatchEvent(new Event('rv:sync'));
@@ -613,7 +614,7 @@ let wholeVideo=null,videoGeneration=0,videoDisposed=false;
 function loadVideoSource(src){
  videoGeneration++;clearTimeout(storageRetryTimer);storageRetryTimer=null;
  pauseVideo();videoPlayPending=false;
- resetWatch();recentNotice=null;frameCount=0;lastMedia=null;
+ resetWatch();frameCount=0;lastMedia=null;
  if(src)v.src=src;else v.removeAttribute('src');
  v.load();
 }
@@ -624,7 +625,7 @@ function dropWholeVideo(detach){
 }
 function detachVideo(){dropWholeVideo(()=>loadVideoSource(null))}
 if(typeof onPageDispose==='function')onPageDispose(()=>{
- videoDisposed=true;playing=false;videoReadyPending=false;
+ videoDisposed=true;recentNotice=null;playing=false;videoReadyPending=false;
  clearTimeout(dataRetryTimer);detachVideo();
 });
 function readingCopy(entry){
@@ -2415,18 +2416,18 @@ function settingsDialog(dialog,button,closeButton,focus,onOpen){
 }
 // Freeze only the allowlisted numbers and states. Never copy a URL, error string or recording metadata.
 function diagnosisText(previous,s,state){
- const number=n=>Number.isFinite(n)?String(+n.toFixed(3)):'미측정';
- const pair=key=>number(previous?.[key])+' → '+number(s[key]);
+ const number=(n,unit='')=>Number.isFinite(n)?String(+n.toFixed(3))+unit:'미측정';
+ const pair=(key,unit)=>number(previous?.[key])+' → '+number(s[key],unit);
  const source=!v.src?'없음':v.src.startsWith('blob:')?'blob':'stream';
  const reason=state?.reason||(s.preparing?'영상 준비 중':v.error?'영상 오류':s.seeking?'탐색 중':!s.playing?'일시정지':s.paused||s.ready<3?'재생 대기 중':'재생 중');
  return [
   reason+' · '+(Object.hasOwn(videoLabels,videoSource)?videoSource:'없음')+' · '+source,
   '가시성 '+(s.visible?'보임':'숨김')+' · playing '+s.playing+' · paused '+s.paused+' · seeking '+s.seeking,
-  'readyState '+s.ready+' · 너비 '+s.width+' · '+number(s.rate)+'배속',
-  '관측 간격 '+number(previous?(s.now-previous.now)/1000:null)+'초 · 무진행 '+number(state?state.elapsed/1000:null)+'초',
-  '긴 공백 '+number(state?.gaps)+'회 · 최대 '+number(state?.maxGap)+'ms',
-  'currentTime '+pair('time')+'초',
-  s.callbacks===null?'프레임 콜백 미지원':'프레임 콜백 지원 '+pair('callbacks')+'회 · mediaTime '+pair('media')+'초',
+  'readyState '+s.ready+' · 너비 '+s.width+' · '+number(s.rate,'배속'),
+  '관측 간격 '+number(previous?(s.now-previous.now)/1000:null,'초')+' · 무진행 '+number(state?state.elapsed/1000:null,'초'),
+  '긴 공백 '+number(state?.gaps,'회')+' · 최대 '+number(state?.maxGap,'ms'),
+  'currentTime '+pair('time','초'),
+  s.callbacks===null?'프레임 콜백 미지원':'프레임 콜백 지원 '+pair('callbacks','회')+' · mediaTime '+pair('media','초'),
   s.total===null?'프레임 통계 미지원':'totalVideoFrames '+pair('total')+' · droppedVideoFrames '+pair('dropped')
  ].join('\n');
 }

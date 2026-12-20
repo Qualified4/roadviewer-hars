@@ -784,9 +784,10 @@ select,.rv-choice-trigger{font-weight:500}
 .video-gap:not([hidden])~.video-messages #videoNotice{margin-left:88px}
 @container(max-width:520px){
  #videoNotice{padding:8px}
- .has-video-map #videoNotice{padding:8px 4px}
- .has-video-map #videoNotice span{display:none}
- .has-video-map #videoNotice::before{content:"지연 "}
+ .video-messages:has(>#videoNotice:not([hidden])):has(>#overlayStatus:not(:empty)){right:8px;flex-direction:row;align-items:flex-end}
+ :is(.has-video-map,.video-messages:has(>#overlayStatus:not(:empty))) #videoNotice{flex:none;padding:8px 4px}
+ :is(.has-video-map,.video-messages:has(>#overlayStatus:not(:empty))) #videoNotice span{display:none}
+ :is(.has-video-map,.video-messages:has(>#overlayStatus:not(:empty))) #videoNotice::before{content:"지연 "}
 }
 #videoDiagnosis{box-shadow:none}
 #videoDiagnosis .diagnosis-body{padding:16px;overflow-wrap:anywhere}
