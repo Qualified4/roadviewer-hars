@@ -6,7 +6,8 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
   const videos={front:{start:0,duration:2,frames:20},qcamera:{start:.1,duration:2,frames:20},wide:{start:.2,duration:2,frames:20}};
   const data={route:'three cameras',key:'cameras',duration:2.2,warnings:[],video:videos.front,videos,defaultVideo:'front',frames:Array.from({length:45},(_,i)=>({t:i/20,id:i,valid:true,lanes:[],edges:[],lp:[],es:[],leads:[],cameraInfo:{device:'mici',sensor:'os04c10',wideSensor:'os04c10',calibrationStatus:'calibrated',rpy:[.02,.01,-.03],wideRpy:[.01,-.02,.04]},overlay:{geometry:{basis:[[.5,.5,1],[.85,0,0],[0,1.5,0]],height:1.22,lanes:[],edges:[],position:[[5,0,0],[20,1,0],[50,3,0]]}}}))};
   let failFront=false,legacy=false,checking=0,driveDown=false,noWide=false;const requested=[];
-  const serve=route=>{
+  let release,hold=new Promise(resolve=>{release=resolve});
+  const serve=async route=>{
    const url=new URL(route.request().url()),p=url.pathname;
    if(p.endsWith('/bookmarks'))return route.fulfill({json:{bookmarks:[]}});
    if(p==='/api/logs')return route.fulfill({json:{logs:[]}});
@@ -14,6 +15,7 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
    if(p.endsWith('/telemetry'))return route.fulfill({status:404,json:{error:'차량 정보 없음'}});
    if(p.endsWith('/data'))return route.fulfill({json:legacy?{...data,videos:undefined,video:videos.qcamera,defaultVideo:undefined}:noWide?{...data,videos:{front:videos.front,qcamera:videos.qcamera}}:data});
    if(p.endsWith('/video')){
+    if(hold)await hold;
     // The page's background copy of the whole video (app.js) is not a choice of source.
     if(route.request().headers()['x-roadviewer-whole-video']!=='1')requested.push(url.searchParams.get('source'));
     if(failFront&&url.searchParams.get('source')==='front')return route.fulfill({status:404,body:'missing'});
@@ -28,7 +30,26 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
    return route.fulfill({body:fs.readFileSync('roadviewer/app/web/'+name),contentType:name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':name.endsWith('.html')?'text/html':name.endsWith('.png')?'image/png':'image/svg+xml'});
   };
   await page.route('https://rv.test/**',serve);
-  await page.goto('https://rv.test/view/test/');await page.waitForFunction(()=>!loading);
+  await page.goto('https://rv.test/view/test/',{waitUntil:'domcontentloaded'});
+  await page.waitForFunction(()=>videoReadyPending);
+  await page.waitForTimeout(16000);
+  const notice=await page.locator('#videoNotice').isVisible();
+  assert(notice,'no preparation notice after 16s');
+  assert(await page.evaluate(()=>videoSource==='front'&&videoReadyPending&&!$('videoDiagnosis').open));
+  await page.locator('#videoNotice').click();
+  assert.match(await page.locator('#diagnosisSummary').textContent(),/최근 안내 당시.*영상 준비가 길어지고 있습니다/s);
+  await page.locator('#diagnosisClose').click();
+  release();hold=null;await page.waitForFunction(()=>!loading);
+  assert(await page.locator('#videoNotice').isHidden());
+  const position=await page.evaluate(()=>{
+   showError('검사');const m=document.querySelector('.video-messages'),style=getComputedStyle(m);
+   const result={hud:style.getPropertyValue('--hud-h'),bottom:style.bottom,errorTop:$('error').getBoundingClientRect().top,errorBottom:$('error').getBoundingClientRect().bottom,tools:document.querySelector('.video-tools').getBoundingClientRect().top,stage:$('videoStage').getBoundingClientRect().top};
+   showError('');$('warnings').hidden=false;$('warnings').textContent='검사';
+   result.warningBottom=$('warnings').getBoundingClientRect().bottom;$('warnings').hidden=true;return result;
+  });
+  console.log('message position',position);
+  assert(position.errorBottom<position.tools&&position.errorTop>position.stage&&position.warningBottom<position.tools&&position.tools-position.errorBottom<=10);
+  assert(await page.locator('#videoNotice').isHidden());
   assert.equal(await page.evaluate(()=>videoSource),'front');assert(requested.includes('front'));
   // Each camera uses its own start offset: preview small offsets, preserve real missing intervals.
   for(const [source,visible] of [['qcamera',true],['wide',false],['front',true]]){
@@ -86,6 +107,9 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
   legacy=true;await page.reload();await page.waitForFunction(()=>!loading);
   assert(await page.locator('#videoSourceControl').isHidden());assert.equal(await page.evaluate(()=>videoSource),'qcamera');
   assert.equal(requested.at(-1),null);
+  await page.locator('#replayDownload>summary').click();await page.locator('#videoDiagnosisButton').click();
+  assert.deepEqual(await page.locator('#diagnosisActions button').allTextContents(),['같은 화질 다시 시도']);
+  await page.locator('#diagnosisActions button').click();await page.waitForFunction(()=>!loading&&videoSource==='qcamera');
   // First visit while the store is still being checked: the same camera loads again by itself and plays, no error.
   legacy=false;failFront=false;checking=2;await page.reload();
   await page.waitForFunction(()=>!loading&&videoSource==='front'&&v.readyState>=2,null,{timeout:15000});
@@ -153,7 +177,145 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
   noWide=true;p=await open(kept,'front','keep on: a log without the kept camera');noWide=false;
   await keep(p,false);await p.close();
   p=await open(kept,'front','keep off again: the default quality');await kept.close();
+  // Synthetic samples exercise the decision alone. The browser media, visibility and clock remain native.
+  await page.evaluate(()=>{
+   const base={visible:true,following:true,playing:true,ready:3,rate:1,callbacks:0,media:null,total:20,dropped:20,time:0};
+   let state,now;
+   const step=(change={},ms=500)=>{
+    now+=ms;state=stepPlaybackWatch(state,{...base,...change,now});return state;
+   };
+   const start=(sample={})=>{state=null;now=0;step(sample,0)};
+   const run=(n,change)=>{for(let i=0;i<n;i++)step(change)};
+   const check=(ok,why)=>{if(!ok)throw Error(why+' '+JSON.stringify(state))};
+   start();run(23);check(!state.reason,'before threshold');
+   check(step({total:40,dropped:40}).reason==='재생 시간이 멈춰 있습니다','all dropped');
+   check(!step({total:41,dropped:40}).reason,'quality recovery');
+   run(24,{total:41,dropped:40,time:1});check(state.reason,'recurrence');
+   start();run(23);check(step({time:1}).reason==='영상 프레임 진행을 확인할 수 없습니다','clock alone');
+   for(const reset of [{visible:false},{seeking:true},{following:false},{playing:false},{rate:0},{ready:2}]){
+    start();run(23);step(reset);step();check(!state.reason&&!state.elapsed,'reset');
+   }
+   for(const wait of [{preparing:true,playing:false,seeking:true,following:false},{ready:2},{paused:true}]){
+    start(wait);run(29,wait);check(!state.reason,'before wait threshold');
+    check(step(wait).reason,'waiting');check(!step().reason,'wait recovery');
+   }
+   start();run(22);step({},4000);check(state.elapsed===11000&&state.gaps===1&&state.maxGap===4000,'visible gap');
+   run(2);check(state.reason,'gap did not erase time');
+   const none={callbacks:null,total:null,dropped:null};
+   start(none);run(32,none);check(!state.reason,'no signals');
+   start({callbacks:null});run(24,{callbacks:null});check(state.reason,'quality alone');
+   start();run(22);step({callbacks:1,media:1});check(step({callbacks:2,media:1.1}).elapsed===0,'callback recovery');
+   start();run(22);step({callbacks:1,media:1});check(step({callbacks:1,media:2}).reason,'stale callback');
+   for(const invalid of [{total:19,dropped:19},{total:21,dropped:22},{total:21,dropped:19},{total:NaN},{total:20.5},{callbacks:null}]){
+    start();run(23);check(!step(invalid).reason,'discontinuity');
+   }
+   start();run(23);check(!step({},-1).elapsed,'clock reversal');
+  });
+  // ripple.js releases focus outside dialogs. Check the return call, including a vanished opener.
+  const trackFocus=()=>{const original=HTMLElement.prototype.focus;window.returns=[];
+   HTMLElement.prototype.focus=function(...args){
+    if(this.id==='videoNotice'||this.matches('#replayDownload>summary'))returns.push(this.id||'summary');
+    return original.apply(this,args);
+   };
+  };
+  const mobile=await browser.newPage({hasTouch:true,isMobile:true,viewport:{width:320,height:844},reducedMotion:'reduce'});
+  await mobile.addInitScript(trackFocus);mobile.on('pageerror',e=>errors.push(e.message));await mobile.route('https://rv.test/**',serve);
+  await mobile.goto('https://rv.test/view/test/');await mobile.waitForFunction(()=>!loading&&v.readyState>=3&&v.src.startsWith('blob:'));
+  for(const theme of ['dark','light'])for(const width of [320,360,390,412,768]){
+   await mobile.emulateMedia({colorScheme:theme});await mobile.setViewportSize({width,height:844});
+   await mobile.waitForTimeout(120);
+   for(const fullscreen of [false,true]){
+    if(fullscreen)await mobile.evaluate(()=>document.querySelector('.camera-panel').requestFullscreen());
+    await mobile.evaluate(fullscreen=>{
+     document.body.classList.toggle('hud-idle',fullscreen);
+     for(const id of ['videoDriveHud','videoGap','videoGearRow','miciFace','recordedTime','videoMap'])$(id).hidden=false;
+     $('recordedTime').textContent='12:34:56';
+     $('videoStage').classList.add('has-video-map');
+     $('videoNotice').hidden=true;
+    },fullscreen);
+    await mobile.waitForTimeout(120);
+    const layout=await mobile.evaluate(()=>{
+     const stage=$('videoStage'),button=$('videoNotice'),box=e=>e.getBoundingClientRect();
+     const old=box(stage);button.hidden=false;
+     const b=box(button),area=box(stage);
+     const collisions=[...stage.querySelectorAll('.video-title,#miciFace,#recordedTime,.video-gap,.video-tools,.video-hud,#videoMap')].filter(el=>{
+      const r=box(el);return getComputedStyle(el).visibility!=='hidden'&&Math.min(r.right,b.right)>Math.max(r.left,b.left)&&Math.min(r.bottom,b.bottom)>Math.max(r.top,b.top);
+     }).map(e=>[e.id||e.className,box(e).toJSON()]);
+     const lum=c=>c.match(/[\d.]+/g).slice(0,3).map(Number).reduce((s,n,i)=>{const x=n/255;return s+[.2126,.7152,.0722][i]*(x<=.03928?x/12.92:((x+.055)/1.055)**2.4)},0);
+     const style=getComputedStyle(button),a=lum(style.color),z=lum(style.backgroundColor);
+     return {collisions,b:b.toJSON(),contrast:(Math.max(a,z)+.05)/(Math.min(a,z)+.05),fits:b.width>=44&&b.height>=44&&b.top>=area.top&&b.bottom<=area.bottom&&b.left>=area.left&&b.right<=area.right&&old.width===area.width&&old.height===area.height};
+    });
+    assert(!layout.collisions.length&&layout.fits&&layout.contrast>=4.5,JSON.stringify({width,theme,fullscreen,layout}));
+    await mobile.locator('#videoNotice').tap();
+    assert(await mobile.locator('#videoDiagnosis').evaluate(d=>d.open&&d.scrollWidth<=d.clientWidth&&d.getBoundingClientRect().bottom<=innerHeight&&[...d.querySelectorAll('button')].every(b=>b.offsetHeight>=44&&b.offsetWidth>=44)));
+    await mobile.evaluate(hide=>{returns.length=0;if(hide)$('videoNotice').hidden=true},fullscreen);
+    await mobile.locator('#diagnosisClose').tap();
+    await mobile.waitForFunction(id=>returns.includes(id),fullscreen?'summary':'videoNotice');
+    if(fullscreen)await mobile.evaluate(()=>document.exitFullscreen());
+   }
+  }
+  await mobile.close();
+  const live=await browser.newPage({viewport:{width:1280,height:920}});await live.addInitScript(trackFocus);live.on('pageerror',e=>errors.push(e.message));
+  const colour=fs.readFileSync('tests/fixtures/ui-review-colour.mp4');
+  const cameras=Object.fromEntries(Object.entries(videos).map(([key,v])=>[key,{...v,duration:4,frames:80}]));
+  const sample={...data,route:'PRIVATE-ROUTE',key:'PRIVATE-KEY',video:cameras.front,videos:cameras,duration:4.2,frames:Array.from({length:85},(_,i)=>({...data.frames[0],id:i,t:i/20}))};
+  let requests=0;
+  await live.route('https://rv.test/**',route=>{
+   requests++;
+   const path=new URL(route.request().url()).pathname;
+   if(path.endsWith('/data'))return route.fulfill({json:sample});
+   if(path.endsWith('/video')){
+    const range=/^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range||'');
+    if(!range)return route.fulfill({body:colour,contentType:'video/mp4',headers:{'Accept-Ranges':'bytes'}});
+    const start=Number(range[1]),end=range[2]?Math.min(Number(range[2]),colour.length-1):colour.length-1;
+    return route.fulfill({status:206,body:colour.subarray(start,end+1),contentType:'video/mp4',headers:{'Accept-Ranges':'bytes','Content-Range':`bytes ${start}-${end}/${colour.length}`}});
+   }
+   return serve(route);
+  });
+  await live.addInitScript(()=>{if(location.pathname!=='/view/private-id/')return;localStorage.setItem('roadviewer-video-keep-last','1');localStorage.setItem('roadviewer-video-last-source','front')});
+  await live.context().grantPermissions([],{origin:'https://rv.test'});
+  await live.goto('https://rv.test/view/private-id/');
+  await live.waitForFunction(()=>!loading&&v.src.startsWith('blob:')&&v.readyState>=3);
+  const saved=()=>live.evaluate(()=>Object.fromEntries(Object.entries(localStorage).filter(([key])=>key.startsWith('roadviewer-video'))));
+  const original=await saved();
+  const diagnose=async()=>{
+   await live.locator('#replayDownload>summary').click();await live.locator('#videoDiagnosisButton').click();
+   await live.locator('#videoDiagnosis[open]').waitFor();
+  };
+  await live.evaluate(()=>{$('speed').value='0.25';$('speed').dispatchEvent(new Event('change'));toggle()});
+  await live.waitForFunction(()=>v.currentTime>3&&playing);
+  assert(await live.evaluate(()=>v.playbackRate===.25&&videoSource==='front'&&!$('videoOverlay').hidden&&$('videoNotice').hidden&&Math.abs(t-v.currentTime)<.15&&v.getVideoPlaybackQuality().totalVideoFrames>20));
+  await live.evaluate(()=>{document.addEventListener('click',e=>{
+   if(e.target.dataset.source)window.clickTime=t;
+   if(e.target.id==='videoDiagnosisButton')window.opened={callbacks:frameCount,total:v.getVideoPlaybackQuality().totalVideoFrames};
+  },true)});
+  const count=requests;
+  await diagnose();
+  const summary=await live.locator('#diagnosisSummary').textContent();
+  assert.match(summary,/front · blob/);assert.doesNotMatch(summary,/PRIVATE|private-id|https|blob:|Mozilla/);
+  assert(await live.evaluate(()=>playing&&!v.paused&&opened.callbacks>10&&$('diagnosisSummary').textContent.includes('→ '+opened.total+' · droppedVideoFrames')&&$('diagnosisSummary').textContent.includes('→ '+opened.callbacks+'회')));
+  await live.locator('#diagnosisCopy').click();
+  await live.waitForFunction(()=>$('diagnosisCopyStatus').textContent.includes('캡처'));
+  assert.equal(requests,count,'diagnosis makes no requests');
+  await live.keyboard.press('Escape');await live.evaluate(()=>setTime(.8));await live.waitForFunction(()=>!v.seeking);
+  await diagnose();
+  for(const source of ['qcamera','front','front']){
+   await live.locator('#diagnosisActions [data-source="'+source+'"]').click();
+   await live.waitForFunction(source=>videoSource===source&&playing&&!v.paused&&!v.seeking&&v.readyState>=3,source);
+   assert(await live.evaluate(()=>Math.abs(t-clickTime)<.15&&Math.abs(t-data.video.start-v.currentTime)<.15&&v.playbackRate===.25));
+   assert.deepEqual(await saved(),original);
+   await diagnose();
+  }
+  await live.evaluate(()=>{returns.length=0});await live.keyboard.press('Escape');await live.waitForFunction(()=>returns.includes('summary'));
+  await live.evaluate(()=>{pause();setTime(1)});
+  await live.waitForFunction(()=>!v.seeking&&v.src.startsWith('blob:')&&v.readyState>=3);
+  await diagnose();await live.locator('#diagnosisActions [data-source=qcamera]').click();
+  await live.waitForFunction(()=>!loading&&videoSource==='qcamera'&&v.src.startsWith('blob:')&&!v.seeking&&v.readyState>=3&&Math.abs(v.currentTime-.9)<.05);
+  assert(await live.evaluate(()=>!playing&&t===1));assert.deepEqual(await saved(),original);
+  await live.goto('https://rv.test/view/next/');await live.waitForFunction(()=>!loading&&videoSource==='front');
+  await live.close();
   assert.deepEqual(errors,[]);
+  console.log('PASS: progress sequences, preparation warning, 320/360/390/412/768 touch and fullscreen in both themes, native 0.25x frames, temporary recovery, settings unchanged');
   console.log('PASS: front preference, per-connection default quality (phones, tablets, Android Wi-Fi, desktop), keep the last chosen camera across logs, independent clocks, paused/playing switches, wide projection/cache/metadata guard, failure fallback, legacy qcamera, storage-checking retry, Drive failure message');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exit(1)});

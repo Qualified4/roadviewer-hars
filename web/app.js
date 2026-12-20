@@ -29,7 +29,7 @@ function morphPlayIcon(on){
  playIconFrame=requestAnimationFrame(step);
 }
 function playLabel(on){const button=$('play'),was=button.dataset.playing==='true';button.querySelector('.play-label').textContent=on?'일시정지':'재생';button.dataset.playing=String(on);if(was!==on)morphPlayIcon(on)}
-function pause(){playing=false;pauseVideo();playLabel(false);renderTime()}
+function pause(){resetWatch();playing=false;pauseVideo();playLabel(false);renderTime()}
 let videoPlayPending=false,videoPauseRevision=0,videoSource=null,resumeAfterVideo=false;
 const failedVideos=new Set();
 let pendingVideoSeek=null,seekPointer=null,seekReleased=false;
@@ -48,7 +48,7 @@ function watchPicture(){
   if(epoch!==videoFrameEpoch)return;
   videoFrameRequest=null;
   if(!playing||v.paused||v.seeking||v.readyState<3||pendingVideoSeek!==null)return;
-  if(Number.isFinite(meta.mediaTime))picture={time:meta.mediaTime,media:v.currentTime};
+  if(Number.isFinite(meta.mediaTime)){frameCount++;lastMedia=meta.mediaTime;picture={time:meta.mediaTime,media:v.currentTime}}
   watchPicture();
  });
 }
@@ -144,6 +144,8 @@ function syncVideo(seek=false){
  if(playing&&seekPointer===null&&v.paused&&!videoPlayPending&&!v.seeking&&pendingVideoSeek===null&&!v.ended&&v.readyState>=3){
   const request=videoPlayPending={revision:videoPauseRevision};
   v.play().catch(e=>{
+   // A failed local copy has its own error handler that restores this camera's stream.
+   if(v.error&&v.src===wholeVideo?.url)return;
    if(request.revision===videoPauseRevision&&playing&&videoAvailable()&&!finalVideoFrame())videoFailure('영상을 재생할 수 없습니다. '+e.message);
   }).finally(()=>{
    if(videoPlayPending!==request)return;
@@ -211,6 +213,7 @@ v.addEventListener('timeupdate',renderRecordedTime);
 let playedWidth='';
 function setTime(time,seekVideo=true,lazy=false){
  if(!data)return;const previous=t;t=Math.max(0,Math.min(time,data.duration));idx=nearest(t);
+ if(seekVideo&&!videoReadyPending)resetWatch();
  if(seekVideo&&t!==previous)window.dispatchEvent(new Event('rv:replayseek'));
  // Keep playback's layout reads ahead of the slider and time label writes.
  const advancing=lazy===true&&!seekVideo&&t<data.duration;
@@ -237,7 +240,81 @@ function refreshPlaybackLease(){
  fetch('../../api/logs/'+encodeURIComponent(id)+'/playback',{method:'POST',headers:{'X-RoadViewer-Request':'1'}}).catch(()=>{});
 }
 function toggle(){if(!data||loading)return;if(playing){pause();return}if(t>=data.duration-.05)setTime(0);playing=true;refreshPlaybackLease();last=performance.now();playLabel(true);syncVideo(true)}
+// Compare samples, never absolute frame totals. A visible scheduler gap is recorded but not charged.
+function stepPlaybackWatch(state,s){
+ const mode=!s.visible?'':s.preparing?'prepare':
+  !s.playing||!s.following||s.seeking||!(s.rate>0)?'':s.paused||s.ready<3?'wait':'frames';
+ const previous=state?.sample;
+ const next={mode,sample:s,elapsed:0,gaps:0,maxGap:0,reason:''};
+ if(!mode||state?.mode!==mode||s.now<previous.now)return next;
+ const gap=s.gap??(s.now-previous.now>1000?s.now-previous.now:0);
+ next.gaps=state.gaps+(s.gaps??Number(gap>0));next.maxGap=Math.max(state.maxGap,s.maxGap??gap);
+ if(mode==='frames'){
+  const valid=q=>Number.isInteger(q.total)&&Number.isInteger(q.dropped)&&q.total>=q.dropped&&q.dropped>=0;
+  const total=s.total-previous.total,dropped=s.dropped-previous.dropped;
+  const frames=valid(s)&&valid(previous)&&dropped>=0&&total>=dropped;
+  const callbacks=s.callbacks!==null&&previous.callbacks!==null;
+  if(frames&&total>dropped||callbacks&&s.callbacks>previous.callbacks&&Number.isFinite(previous.media)&&s.media>previous.media)return next;
+  if(!callbacks&&!frames||valid(s)!==valid(previous)||valid(s)&&!frames||
+     (s.callbacks===null)!==(previous.callbacks===null)||callbacks&&(s.callbacks<previous.callbacks||s.media<previous.media))return next;
+ }
+ next.elapsed=state.elapsed+Math.max(0,s.now-previous.now-gap);
+ if(next.elapsed>=(mode==='frames'?12000:15000)){
+  next.reason=state.reason||(mode==='prepare'?'영상 준비가 길어지고 있습니다':mode==='wait'?'영상 데이터를 기다리는 중입니다':
+   s.time>previous.time?'영상 프레임 진행을 확인할 수 없습니다':'재생 시간이 멈춰 있습니다');
+ }
+ return next;
+}
+let watchState=null,recentNotice=null,frameCount=0,lastMedia=null,stageVisible=false;
+let watchTick=null,skipped=0,gaps=0,maxGap=0;
+const notice=$('videoNotice'),noticeStatus=$('videoNoticeStatus');
+function resetWatch(){
+ if(watchState?.reason){notice.hidden=true;noticeStatus.textContent=''}
+ watchState=null;watchTick=null;skipped=gaps=maxGap=0;
+}
+function stageActive(){return stageVisible&&!document.hidden&&document.visibilityState==='visible'&&!document.body.hidden}
+function playbackSample(now){
+ let quality;
+ try{quality=v.getVideoPlaybackQuality?.()}catch{}
+ return {now,visible:stageActive(),playing,paused:v.paused,seeking:v.seeking||pendingVideoSeek!==null||seekPointer!==null,
+  preparing:videoReadyPending,following:!v.hidden&&videoAvailable()&&!firstVideoFrame()&&!finalVideoFrame()&&!v.ended&&t<data.duration,
+  rate:v.playbackRate,ready:v.readyState,width:v.videoWidth,time:v.currentTime,
+  callbacks:v.requestVideoFrameCallback?frameCount:null,media:lastMedia,total:quality?.totalVideoFrames??null,dropped:quality?.droppedVideoFrames??null,
+  gap:skipped,gaps,maxGap};
+}
+function observePlayback(){
+ if(videoDisposed||!data?.video||!stageActive()||!v.src||v.error||storageRetryTimer!==null||seekPointer!==null||
+    !videoReadyPending&&(!playing||v.hidden||v.ended||v.seeking||pendingVideoSeek!==null||t>=data.duration)){
+  if(watchState)resetWatch();return;
+ }
+ const now=performance.now();
+ if(watchTick!==null){
+  const dt=now-watchTick;
+  if(dt<0)resetWatch();
+  if(dt>1000){skipped+=dt;gaps++;maxGap=Math.max(maxGap,dt)}
+ }
+ watchTick=now;
+ if(watchState&&now-watchState.sample.now<500)return;
+ const before=watchState,sample=playbackSample(now);
+ watchState=stepPlaybackWatch(before,sample);skipped=gaps=maxGap=0;
+ if(watchState.reason===before?.reason)return;
+ notice.hidden=!watchState.reason||!$('error').hidden||!getComputedStyle(notice).getPropertyValue('--hud-h');
+ noticeStatus.textContent=notice.hidden?'':watchState.reason;
+ if(watchState.reason){
+  notice.firstElementChild.textContent=watchState.mode==='frames'?'프레임 확인 필요 · ':'준비 지연 · ';
+  recentNotice=diagnosisText(before.sample,sample,watchState);
+ }
+}
+new IntersectionObserver(entries=>{stageVisible=entries.at(-1).isIntersecting;resetWatch()}).observe($('videoStage'));
+document.addEventListener('visibilitychange',resetWatch);
+window.addEventListener('pagehide',resetWatch);
+// The initial pageshow can arrive several seconds into a stalled media load, while visible throughout.
+window.addEventListener('pageshow',event=>{if(event.persisted)resetWatch()});
+if(typeof onPageSuspend==='function')onPageSuspend(resetWatch);
+if(typeof onPageResume==='function')onPageResume(resetWatch);
+for(const event of ['seeking','seeked','waiting','playing','pause','ended','emptied','ratechange','error'])v.addEventListener(event,resetWatch);
 function tick(now){
+ observePlayback();
  now=Math.max(now,last);
  if(playing&&data){
   refreshPlaybackLease();
@@ -261,7 +338,7 @@ function setPlaybackState(ready,message){
  $('playbackMessage').textContent=ready?'':message;$('status').textContent=message;$('status').dataset.state=ready?'ready':'busy';
 }
 function playbackError(message){pendingVideoSeek=null;seekPointer=null;videoReadyPending=false;pause();setPlaybackState(false,message);$('status').textContent='재생 불가';$('status').dataset.state='error';showError(message)}
-function showError(message){$('errorText').textContent=message;$('error').hidden=!message;if(message)document.body.classList.remove('replay-loading')}
+function showError(message){if(message)resetWatch();$('errorText').textContent=message;$('error').hidden=!message;if(message)document.body.classList.remove('replay-loading')}
 function reloadPage(){
  if(typeof globalThis.__rvReloadPage==='function'){globalThis.__rvReloadPage();return}
  try{if(window.top&&window.top!==window){window.top.location.reload();return}}catch{}
@@ -513,6 +590,7 @@ function setupVideoSources(){
  return videoOrder().find(key=>choices[key])||null;
 }
 function selectVideo(source){
+ if(videoDisposed)return;
  const info=(data.videos||{qcamera:data.video})[source];if(!info)return;
  pendingVideoSeek=null;seekPointer=null;
  resumeAfterVideo=playing||resumeAfterVideo;pause();videoPlayPending=false;videoSource=source;data.video=info;
@@ -523,38 +601,67 @@ function selectVideo(source){
  const id=location.pathname.split('/').filter(Boolean).at(-1);
  const url=new URL('../../api/logs/'+id+'/video',location.href);
  url.searchParams.set('v',data.key||Date.now());if(data.videos)url.searchParams.set('source',source);
- dropWholeVideo();v.src=url.href;setPlaybackState(false,'영상을 불러오는 중입니다. 잠시 기다려 주세요.');v.load();updateVideoBuffer();setTime(t);
+ setPlaybackState(false,'영상을 불러오는 중입니다. 잠시 기다려 주세요.');
+ dropWholeVideo(()=>loadVideoSource(url.href));updateVideoBuffer();setTime(t);
 }
 // The browser stops reading ahead while the video is paused, so a seek past what it has read waits for the network
 // (and on long videos it keeps scattered pieces). Once the video can play, the whole file is read in the background
 // (from the server's held copy for Drive/NAS videos), and the video switches to that copy while paused: from then on
 // every seek within this video is immediate. Above WHOLE_VIDEO_MAX it stays streamed.
 const WHOLE_VIDEO_MAX=256*2**20;
-let wholeVideo=null;
-function dropWholeVideo(){if(!wholeVideo)return;wholeVideo.controller.abort();if(wholeVideo.url)URL.revokeObjectURL(wholeVideo.url);wholeVideo=null}
+let wholeVideo=null,videoGeneration=0,videoDisposed=false;
+function loadVideoSource(src){
+ videoGeneration++;clearTimeout(storageRetryTimer);storageRetryTimer=null;
+ pauseVideo();videoPlayPending=false;
+ resetWatch();recentNotice=null;frameCount=0;lastMedia=null;
+ if(src)v.src=src;else v.removeAttribute('src');
+ v.load();
+}
+function dropWholeVideo(detach){
+ const entry=wholeVideo;wholeVideo=null;entry?.controller.abort();
+ detach();
+ if(entry?.url&&v.src!==entry.url)URL.revokeObjectURL(entry.url);
+}
+function detachVideo(){dropWholeVideo(()=>loadVideoSource(null))}
+if(typeof onPageDispose==='function')onPageDispose(()=>{
+ videoDisposed=true;playing=false;videoReadyPending=false;
+ clearTimeout(dataRetryTimer);detachVideo();
+});
+function readingCopy(entry){
+ return !videoDisposed&&entry===wholeVideo&&!entry.controller.signal.aborted&&entry.src===v.src;
+}
 async function readWholeVideo(entry){
  const parts=[];let at=0,size=Infinity;
  while(at<size){
+  if(!readingCopy(entry))return;
   const response=await fetch(entry.src,{signal:entry.controller.signal,headers:{Range:`bytes=${at}-`,'X-Roadviewer-Whole-Video':'1'}});
+  if(!readingCopy(entry))return;
   if(response.status===200){size=Number(response.headers.get('Content-Length'))||0;if(size>WHOLE_VIDEO_MAX)throw Error('too big');parts.length=0;parts.push(await response.blob());break}
   if(response.status!==206)throw Error('status '+response.status);
   size=Number((response.headers.get('Content-Range')||'').split('/')[1]);if(!(size>0)||size>WHOLE_VIDEO_MAX)throw Error('size');
-  const part=await response.blob();if(!part.size)throw Error('empty');parts.push(part);at+=part.size;
+  const part=await response.blob();if(!readingCopy(entry))return;if(!part.size)throw Error('empty');parts.push(part);at+=part.size;
  }
- return new Blob(parts,{type:'video/mp4'});
+ if(readingCopy(entry))return new Blob(parts,{type:'video/mp4'});
 }
 function startWholeVideo(){
- if(!v.src||v.src.startsWith('blob:')||wholeVideo?.src===v.src)return;
- dropWholeVideo();const entry=wholeVideo={src:v.src,controller:new AbortController(),url:null};
- readWholeVideo(entry).then(blob=>{if(wholeVideo!==entry)return;entry.url=URL.createObjectURL(blob);useWholeVideo()}).catch(()=>{if(wholeVideo===entry)wholeVideo=null});
+ if(videoDisposed||!v.src||v.src.startsWith('blob:')||wholeVideo?.src===v.src)return;
+ if(wholeVideo)dropWholeVideo(()=>{});
+ const entry=wholeVideo={src:v.src,controller:new AbortController(),url:null};
+ readWholeVideo(entry).then(blob=>{
+  if(!blob||!readingCopy(entry))return;
+  entry.url=URL.createObjectURL(blob);useWholeVideo();
+ }).catch(()=>{if(wholeVideo===entry&&!entry.url)wholeVideo=null});
 }
 // Switched only while paused and settled, so a playing video does not stall; a later pause switches it.
 function useWholeVideo(){
  const entry=wholeVideo;
- if(!entry?.url||v.src!==entry.src||playing||!v.paused||v.seeking||videoReadyPending||seekPointer!==null||pendingVideoSeek!==null)return;
- v.src=entry.url;v.load();
+ if(videoDisposed||!entry?.url||v.src!==entry.src||playing||!v.paused||v.seeking||videoReadyPending||seekPointer!==null||pendingVideoSeek!==null)return;
+ loadVideoSource(entry.url);
 }
-v.addEventListener('pause',()=>setTimeout(useWholeVideo));v.addEventListener('seeked',()=>setTimeout(useWholeVideo));
+for(const event of ['pause','seeked'])v.addEventListener(event,()=>{
+ const generation=videoGeneration;
+ if(!videoDisposed)setTimeout(()=>{if(generation===videoGeneration)useWholeVideo()});
+});
 function videoFailure(message,keepLog=false){
  if(!data?.video)return;
  failedVideos.add(videoSource);
@@ -563,24 +670,29 @@ function videoFailure(message,keepLog=false){
  resumeAfterVideo=false;
  if(!keepLog){playbackError(message);return}
  // The video store is unreachable: the log replays without video; choosing a camera again retries.
- data.video=null;videoReadyPending=false;dropWholeVideo();v.removeAttribute('src');v.load();setPlaybackState(true,'재생 준비 완료');showError(message);setTime(t);
+ data.video=null;videoReadyPending=false;detachVideo();setPlaybackState(true,'재생 준비 완료');showError(message);setTime(t);
 }
 const STORAGE_FAILURE='영상 저장소에 연결할 수 없습니다. 저장소 연결을 확인하세요.',STORAGE_RETRIES=3;
 let storageRetries=0,storageRetryTimer=null;
 async function videoError(){
  // The <video> element hides the HTTP status; only after an error, one byte is requested to read it.
- if(!data?.video)return;
- if(v.error&&v.src.startsWith('blob:')&&wholeVideo){const src=wholeVideo.src;URL.revokeObjectURL(wholeVideo.url);wholeVideo.url=null;v.src=src;v.load();return}
- const src=v.src;let status=0,body=null,after=5;
+ if(videoDisposed||!data?.video||!v.src)return;
+ const src=v.src,generation=videoGeneration;
+ if(v.error&&src===wholeVideo?.url){
+  // Invalidate any pending play() before load() rejects it. Keep this entry to avoid another copy.
+  const entry=wholeVideo;entry.url=null;
+  loadVideoSource(entry.src);URL.revokeObjectURL(src);return;
+ }
+ let status=0,body=null,after=5;
  try{
   const res=await fetch(src,{headers:{Range:'bytes=0-0'},cache:'no-store'});status=res.status;
   if(status===503){after=Number(res.headers.get('Retry-After'))||after;body=await res.json().catch(()=>null)}else res.body?.cancel();
  }catch{}
- if(v.src!==src||!data?.video)return;
+ if(videoDisposed||generation!==videoGeneration||v.src!==src||!data?.video)return;
  // The store was still being checked (first visit after a while): load the same video again shortly.
  if(status===503&&body?.error==='storage_checking'&&storageRetries<STORAGE_RETRIES){
   storageRetries++;setPlaybackState(false,'영상 저장소 연결을 확인하는 중입니다. 잠시 기다려 주세요.');
-  clearTimeout(storageRetryTimer);storageRetryTimer=setTimeout(()=>{if(v.src===src&&data?.video)selectVideo(videoSource)},Math.min(after,10)*1000);return;
+  clearTimeout(storageRetryTimer);storageRetryTimer=setTimeout(()=>{storageRetryTimer=null;if(!videoDisposed&&generation===videoGeneration&&v.src===src&&data?.video)selectVideo(videoSource)},Math.min(after,10)*1000);return;
  }
  // The server names the store that failed (Google Drive or the NAS).
  if(status===401)videoFailure('Home Assistant 세션이 만료되었습니다. 페이지를 새로고침해 주세요.');
@@ -607,7 +719,7 @@ async function loadData(){const id=location.pathname.split('/').filter(Boolean).
  data=expandReplayData(await readReplayJson(res));showError('');document.body.classList.remove('replay-loading');renderRecordingName($('routeName'),data.route,recordingNameFiles).id='route';placeholderTitle();$('details').textContent=`${data.frames.length.toLocaleString()} 모델 프레임 · ${data.video?'영상 있음':'영상 없음'}`;$('seek').max=data.duration;$('end').textContent=clock(data.duration);const visibleWarnings=filterPlayerWarnings(data.warnings);$('warnings').textContent=visibleWarnings.join('\n');$('warnings').hidden=!visibleWarnings.length;$('noVideo').hidden=!!data.video;v.hidden=!data.video;renderFcwTimeline();t=0;const source=setupVideoSources();if(source){selectVideo(source)}else{videoSource=null;setPlaybackState(true,'재생 준비 완료')}updateVideoBuffer();setTime(0)}
 // Transport presses glow and fade instead of rippling ([data-glow], ripple.js); the keys light their buttons too.
 const flash=button=>window.rvGlow?.(button);
-$('play').onclick=toggle;$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);$('seek').oninput=()=>{setTime(Number($('seek').value));last=performance.now()};$('speed').onchange=()=>{resetPicture();v.playbackRate=Number($('speed').value)};
+$('play').onclick=toggle;$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);$('seek').oninput=()=>{setTime(Number($('seek').value));last=performance.now()};$('speed').onchange=()=>{resetWatch();resetPicture();v.playbackRate=Number($('speed').value)};
 // Mouse and pen drag the native slider. Touch is driven from touch events on the whole seek bar: the browser's default
 // (page scroll, the native slider, and the pointercancel an Android WebView sends when it claims the gesture) is
 // prevented, and the time follows the finger's x wherever it moves until the finger lifts.
@@ -637,15 +749,16 @@ function seekFromX(point){
 function finishSeekDrag(){if(seekPointer===null)return;seekPointer=null;seekReleased=true;setTime(Number($('seek').value));seekReleased=false;last=performance.now()}
 for(const event of ['pointerup','pointercancel'])window.addEventListener(event,e=>{if(e.pointerType!=='touch'&&e.pointerId===seekPointer)finishSeekDrag()});
 window.addEventListener('blur',finishSeekDrag);
-v.addEventListener('seeked',()=>{last=performance.now();if(data)syncVideo()});
+v.addEventListener('seeked',()=>{if(videoDisposed||!v.src)return;last=performance.now();if(data)syncVideo()});
 v.addEventListener('canplay',()=>{
+ if(videoDisposed||!v.src)return;
  last=performance.now();
  // A quick pause/resume waits for the pending play to settle. Once the decoder is ready
  // again after a seek or buffering, an interrupted request must not block the new one.
  if(videoPlayPending&&videoPlayPending.revision!==videoPauseRevision)videoPlayPending=false;
  if(playing&&data)syncVideo();
 });
-v.onloadedmetadata=()=>{if(!data||v.error)return;v.playbackRate=Number($('speed').value);setTime(t)};v.oncanplay=()=>{if(data?.video&&!v.error)startWholeVideo();if(data?.video&&!v.error&&videoReadyPending){videoReadyPending=false;storageRetries=0;setPlaybackState(true,'재생 준비 완료');if(resumeAfterVideo){resumeAfterVideo=false;playing=true;last=performance.now();playLabel(true);syncVideo(true)}}};v.onended=()=>{if(playing&&data?.video&&seekPointer===null&&pendingVideoSeek===null&&!v.seeking){setTime(Math.max(t,data.video.start+data.video.duration),false);last=performance.now();if(t>=data.duration){pause();playedToEnd()}}};v.onerror=videoError;  // the video can end a moment before the log's clock (after a pause, say): that is playing to the end too
+v.onloadedmetadata=()=>{if(videoDisposed||!v.src||!data||v.error)return;v.playbackRate=Number($('speed').value);setTime(t)};v.oncanplay=()=>{if(videoDisposed||!v.src)return;if(data?.video&&!v.error)startWholeVideo();if(data?.video&&!v.error&&videoReadyPending){videoReadyPending=false;storageRetries=0;setPlaybackState(true,'재생 준비 완료');if(resumeAfterVideo){resumeAfterVideo=false;playing=true;last=performance.now();playLabel(true);syncVideo(true)}}};v.onended=()=>{if(playing&&data?.video&&seekPointer===null&&pendingVideoSeek===null&&!v.seeking){setTime(Math.max(t,data.video.start+data.video.duration),false);last=performance.now();if(t>=data.duration){pause();playedToEnd()}}};v.onerror=videoError;  // the video can end a moment before the log's clock (after a pause, say): that is playing to the end too
 for(const id of ['range','rearView','lanes','edges','leads','radarCenter','radarLeft','radarRight','liveTracks','ccncTargets','ccncMotion','vehicleBoxes','ccncRoad','laneMarking','gapLevel','gapTarget','boxLabels','boxLabelsBelow','pointLabels','bsdLabels','targetLabels','bsdWalls','hideScc','trackLabels','yRelLabels','distanceLabels','liveTrackLabels','speedLabels','relativeSpeedLabels','hideLabels'])$(id).onchange=render;
 // Shortcuts: Space play/pause, ←/→ one frame, F full screen, PageUp/PageDown the previous/next playable segment.
 // Speed shortcuts use the typed digit (including the number pad) and leave all inputs alone.
@@ -2063,7 +2176,7 @@ function renderReplayDownloads(log){
   nodes.push(...videos.map(downloadLink));
  }
  if(phoneLayout.matches)nodes.push(view);else if(view.parentElement!==$('viewMenuPanel'))$('viewMenuPanel').append(view);
- nodes.push($('cameraInfoButton'));
+ nodes.push($('cameraInfoButton'),$('videoDiagnosisButton'));
  if(window.RoadViewerTheme){const theme=document.createElement('div');theme.className='menu-theme';const label=document.createElement('span');label.textContent='화면 모드';theme.append(label,window.RoadViewerTheme.control());nodes.push(theme)}
  nodes.push($('details'),menu.querySelector('.menu-version'));
  if(log)nodes.push(document.createElement('hr'),destructive('완전 삭제','delete','원본 로그·영상과 변환 데이터를 완전히 삭제할까요? 이 작업은 되돌릴 수 없습니다.','../../api/logs/'+id));
@@ -2072,7 +2185,7 @@ function renderReplayDownloads(log){
 renderReplayDownloads(null);
 // 이전/다음 sit beside the title over the video (‹ 구간 k ›) on every screen, within reach while watching (index.html).
 phoneLayout.addEventListener('change',()=>{$('viewMenu').open=false;renderReplayDownloads(replayLog)});
-$('replayDownloadMenu').addEventListener('click',e=>{if(e.target.closest('a,#cameraInfoButton,#layoutWidthButton'))$('replayDownload').open=false});
+$('replayDownloadMenu').addEventListener('click',e=>{if(e.target.closest('a,#cameraInfoButton,#videoDiagnosisButton,#layoutWidthButton'))$('replayDownload').open=false});
 $('viewMenuPanel').addEventListener('click',e=>{if(e.target.closest('#layoutWidthButton'))$('viewMenu').open=false});
 // App bar and layer menus: one open at a time, placed on the roomier side and scrolled within the viewport.
 const replayMenus=[...document.querySelectorAll('details.replay-menu')];
@@ -2299,6 +2412,58 @@ function settingsDialog(dialog,button,closeButton,focus,onOpen){
  dialog.addEventListener('cancel',e=>{e.preventDefault();close()});
  dialog.addEventListener('click',e=>{if(e.target!==dialog)return;const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)close()});
  return open;
+}
+// Freeze only the allowlisted numbers and states. Never copy a URL, error string or recording metadata.
+function diagnosisText(previous,s,state){
+ const number=n=>Number.isFinite(n)?String(+n.toFixed(3)):'미측정';
+ const pair=key=>number(previous?.[key])+' → '+number(s[key]);
+ const source=!v.src?'없음':v.src.startsWith('blob:')?'blob':'stream';
+ const reason=state?.reason||(s.preparing?'영상 준비 중':v.error?'영상 오류':s.seeking?'탐색 중':!s.playing?'일시정지':s.paused||s.ready<3?'재생 대기 중':'재생 중');
+ return [
+  reason+' · '+(Object.hasOwn(videoLabels,videoSource)?videoSource:'없음')+' · '+source,
+  '가시성 '+(s.visible?'보임':'숨김')+' · playing '+s.playing+' · paused '+s.paused+' · seeking '+s.seeking,
+  'readyState '+s.ready+' · 너비 '+s.width+' · '+number(s.rate)+'배속',
+  '관측 간격 '+number(previous?(s.now-previous.now)/1000:null)+'초 · 무진행 '+number(state?state.elapsed/1000:null)+'초',
+  '긴 공백 '+number(state?.gaps)+'회 · 최대 '+number(state?.maxGap)+'ms',
+  'currentTime '+pair('time')+'초',
+  s.callbacks===null?'프레임 콜백 미지원':'프레임 콜백 지원 '+pair('callbacks')+'회 · mediaTime '+pair('media')+'초',
+  s.total===null?'프레임 통계 미지원':'totalVideoFrames '+pair('total')+' · droppedVideoFrames '+pair('dropped')
+ ].join('\n');
+}
+{
+ const dialog=$('videoDiagnosis'),summary=$('diagnosisSummary'),actions=$('diagnosisActions'),status=$('diagnosisCopyStatus');
+ const open=settingsDialog(dialog,null,$('diagnosisClose'),()=>$('diagnosisClose'));
+ let opener;
+ function diagnose(event){
+  if(dialog.open)return;
+  opener=event.currentTarget;
+  const available=!!data?.video;
+  $('diagnosisEmpty').hidden=available;$('diagnosisContent').hidden=!available;
+  status.textContent='';summary.textContent='';actions.replaceChildren();
+  if(available){
+   summary.textContent=(recentNotice?'최근 안내 당시\n'+recentNotice+'\n\n':'')+'현재\n'+diagnosisText(watchState?.sample,playbackSample(performance.now()),watchState);
+   for(const source of [videoSource,...Object.keys(videoLabels).filter(key=>key!==videoSource&&data.videos?.[key])]){
+    const button=document.createElement('button');button.type='button';button.dataset.source=source;
+    button.textContent=source===videoSource?'같은 화질 다시 시도':'이번 구간만 '+(source==='qcamera'?'저용량 전방':videoLabels[source]);
+    button.onclick=()=>{
+     if(videoDisposed||!(data.videos||{qcamera:data.video})[source])return;
+     dialog.close();failedVideos.clear();showError('');selectVideo(source);
+    };
+    actions.append(button);
+   }
+  }
+  dialog.hidden=false;open();dialog.scrollTop=0;
+ }
+ $('videoDiagnosisButton').onclick=notice.onclick=diagnose;
+ dialog.addEventListener('close',()=>{
+  dialog.hidden=true;
+  const target=opener===notice&&notice.isConnected&&!notice.hidden?notice:document.querySelector('#replayDownload>summary');
+  if(!videoDisposed)target?.focus({preventScroll:true});
+ });
+ $('diagnosisCopy').onclick=async()=>{
+  try{await navigator.clipboard.writeText(summary.textContent);status.textContent='요약을 복사했습니다.'}
+  catch{status.textContent='요약을 길게 눌러 선택하거나 요약 부분만 캡처해 주세요.'}
+ };
 }
 settingsDialog($('layoutWidthDialog'),$('layoutWidthButton'),$('layoutWidthClose'),()=>layoutWidth);
 (()=>{

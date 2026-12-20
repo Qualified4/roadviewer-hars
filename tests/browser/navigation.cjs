@@ -22,6 +22,7 @@ http.serve_forever()
    const context=await browser.newContext({viewport:{width,height:844},hasTouch:width<1200,isMobile:width<1200});
    const page=await context.newPage(),errors=[],documents=[],videoRequests=[],replayFragments=[],listValidators=[];
    let listReads=0,listVersion=1,listNotModified=0,progressReads=0,delayData=false,releaseData,holdList=false,releaseList;
+   let holdCopy=false,releaseCopy;
    const requests=new EventEmitter();
    const base=`http://127.0.0.1:${port}${prefix}/`;
    if(width===390)await page.route(/\/assets\/page-replay\.js(?:\?|$)/,async route=>{
@@ -45,11 +46,36 @@ http.serve_forever()
      if(delayData)await new Promise(resolve=>{releaseData=resolve;requests.emit('data-held')});
      await r.fulfill({json:{route:p.includes(ids[0])?'first':'second',key:'nav',duration:2,warnings:[],video:{start:0,duration:2},frames:[{t:0,id:0,valid:true,lanes:[],edges:[],lp:[],es:[],leads:[]}]}}).catch(()=>{});requests.emit('data-finished');return;
     }
+    if(p.endsWith('/video')&&holdCopy&&r.request().headers()['x-roadviewer-whole-video']){
+     await new Promise(resolve=>{releaseCopy=resolve;requests.emit('copy-held')});
+     await r.fulfill({body:fs.readFileSync(process.env.RV_TEST_VIDEO),contentType:'video/mp4'}).catch(()=>{});
+     requests.emit('copy-released');return;
+    }
     if(p.endsWith('/video')){videoRequests.push(p);if(!p.startsWith(prefix+'/api/logs/'))return r.fulfill({status:404,body:'Outside ingress'});return r.fulfill({body:fs.readFileSync(process.env.RV_TEST_VIDEO||'/tmp/roadviewer-test.mp4'),contentType:'video/mp4'});}
     return r.continue();
    });
    await page.route('**/api/progress',r=>{progressReads++;return r.fulfill({json:{progress:{}}})});
    await page.addInitScript(()=>{
+    const create=URL.createObjectURL,revoke=URL.revokeObjectURL;
+    const nativeFetch=window.fetch,released=new Set();window.copyAborts=0;
+    window.fetch=(input,options)=>{
+     if(options?.headers?.['X-Roadviewer-Whole-Video'])options.signal.addEventListener('abort',()=>copyAborts++);
+     return nativeFetch(input,options);
+    };
+    window.copies=new Map();window.badReleases=0;window.copyCount=0;
+    URL.createObjectURL=blob=>{
+     const url=create(blob);
+     if(blob.type==='video/mp4'){copies.set(url,document.getElementById('video'));copyCount++}
+     return url;
+    };
+    URL.revokeObjectURL=url=>{
+     if(copies.has(url)){
+      const video=copies.get(url);
+      if(!video||video.src===url)badReleases++;
+      copies.delete(url);released.add(url);
+     }else if(released.has(url))badReleases++;
+     revoke(url);
+    };
     window.liveMorphs=[];window.snapshotCalls=0;const animateElement=Element.prototype.animate;Element.prototype.animate=function(frames,options){const animation=animateElement.call(this,frames,options);if(frames[0]?.transformOrigin==='0 0')liveMorphs.push(this.className||this.tagName);if(this.closest('.app-brand')&&frames[0]?.transform){const m=/scale\(([^,]+),([^\)]+)\)/.exec(frames[0].transform);if(m&&Math.abs(Number(m[1])-Number(m[2]))>.0001)window.distortedBrand=true};return animation};
     window.pageMotions=[];const startTransition=document.startViewTransition.bind(document);document.startViewTransition=update=>{snapshotCalls++;const transition=startTransition(update);transition.ready.then(()=>pageMotions.push({root:getComputedStyle(document.documentElement).viewTransitionName,title:!!document.querySelector('[style*="rv-route"]'),background:getComputedStyle(document.documentElement,'::view-transition').backgroundColor,morph:document.getAnimations().some(a=>a.effect?.pseudoElement==='::view-transition-group(rv-route)')}),()=>{});return transition};
     // A resumed library can schedule its own chip fitting and card batches. Follow replay frames
@@ -275,6 +301,50 @@ http.serve_forever()
    }
    assert.equal(await page.evaluate(()=>snapshotCalls),0,'all routes avoid snapshots');
    assert.equal(documents.length,1,'all internal navigation stays in one document');assert.deepEqual(errors,[]);
+   if(width===390){
+    await page.goto(base);
+    const results=[];
+    for(let i=0;i<6;i++){
+     await page.locator('.log-row .replay').first().click();
+     await page.waitForFunction(()=>document.getElementById('video')?.src.startsWith('blob:'));
+     await page.evaluate(()=>{window.oldCopy=document.getElementById('video').src});
+     await page.locator('#play').click();await page.waitForFunction(()=>document.getElementById('video').currentTime>0);
+     if(i%2)await page.goBack();else await page.locator('.back').click();
+     await page.waitForURL(base);await page.locator('.log-row .replay').first().waitFor();
+     results.push(await page.evaluate(async()=>[copies.size,await fetch(oldCopy).then(()=>true,()=>false),badReleases,copyCount]));
+    }
+    assert.deepEqual(results,Array.from({length:6},(_,i)=>[0,false,0,i+1]),'disposed copies '+JSON.stringify(results));
+    holdCopy=true;
+    const held=once(requests,'copy-held',{signal:AbortSignal.timeout(8000)});
+    await page.locator('.log-row .replay').first().click();await held;
+    const aborts=await page.evaluate(()=>copyAborts);
+    await page.goBack();await page.waitForURL(base);
+    await page.waitForFunction(n=>copyAborts>n,aborts);
+    const finished=once(requests,'copy-released',{signal:AbortSignal.timeout(5000)});
+    holdCopy=false;releaseCopy();await finished;
+    await page.locator('.log-row .replay').nth(1).click();
+    await page.waitForFunction(()=>document.getElementById('video')?.src.startsWith('blob:'));
+    assert.equal(await page.evaluate(()=>copyCount),7,'no late URL after abort');
+    for(const automatic of [false,true]){
+     await page.evaluate(()=>{window.oldCopy=document.getElementById('video').src});
+     if(automatic){
+      await page.locator('#autoNext').evaluate(e=>e.click());
+      await page.locator('#play').click();
+     }else await page.locator('#nextLog:enabled').evaluate(e=>e.click());
+     await page.waitForURL(base+'view/'+ids[automatic?1:0]+'/');
+     await page.waitForFunction(()=>document.getElementById('play')?.disabled===false);
+     if(!automatic)await page.locator('#play').click();
+     await page.waitForFunction(()=>document.getElementById('video').currentTime>0);
+     assert(await page.evaluate(()=>!copies.has(oldCopy)&&badReleases===0&&copies.size<=1));
+     await page.locator('.back').click();await page.waitForURL(base);
+     assert.equal(await page.evaluate(()=>copies.size),0);
+     if(!automatic){
+      await page.locator('.log-row .replay').first().click();
+      await page.waitForFunction(()=>document.getElementById('video')?.src.startsWith('blob:'));
+     }
+    }
+    console.log('6 exits, manual and automatic transitions: 0 retained, 0 bad releases, held request aborted');
+   }
    // Direct replay entry and refresh still load a working shell.
    const outside=base+'outside-nav-test';await page.route(outside,r=>r.fulfill({contentType:'text/html',body:'<title>Outside Road Viewer</title>'}));
    await page.goto(outside);await page.goto(base+'view/'+ids[1]+'/');await page.waitForFunction(()=>document.getElementById('play')&&!document.getElementById('play').disabled);

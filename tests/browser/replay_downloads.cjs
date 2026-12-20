@@ -50,6 +50,7 @@ const replay={route:'test',key:'k',duration:1,warnings:[],video:null,frames:[{t:
    ['A','저화질 영상','../../api/logs/multi/original/qcamera.ts','q · TS · 2.2 MB'],
    ['DIV','보기',null,null],
    ['BUTTON','카메라 설치 정보',null,null],
+   ['BUTTON','영상 진단',null,null],
    ['DIV','화면 모드',null,null],
    ['P','1 모델 프레임 · 영상 없음',null,null],
    ['P',VERSION,null,null],
@@ -81,6 +82,10 @@ const replay={route:'test',key:'k',duration:1,warnings:[],video:null,frames:[{t:
   assert.equal(await page.locator('#replayDownloadMenu>p:not(.menu-info)').count(),0);
   await open('nolog');await summary.click();
   assert.deepEqual(await page.$$eval('#replayDownloadMenu a span',els=>els.map(e=>e.textContent)),['로그 다운로드']);
+  await page.locator('#videoDiagnosisButton').click();
+  assert(await page.locator('#diagnosisEmpty').isVisible()&&await page.locator('#diagnosisContent').isHidden());
+  assert.equal(await page.locator('#diagnosisEmpty').textContent(),'진단할 영상이 없습니다.');
+  await page.keyboard.press('Escape');
   // Landscape: the menu opens below the app bar button, stays within the viewport and scrolls.
   await page.setViewportSize({width:740,height:360});await open('multi');await summary.click();
   await page.waitForFunction(()=>document.getElementById('replayDownloadMenu').getAnimations().every(a=>a.playState!=='running'));
@@ -101,7 +106,7 @@ const replay={route:'test',key:'k',duration:1,warnings:[],video:null,frames:[{t:
   await page.waitForFunction(()=>{const m=document.getElementById('replayDownloadMenu').getBoundingClientRect();return m.top>=12&&m.bottom<=innerHeight-8});
   // Download options: one 다운로드 entry opens the download dialog, as in the list.
   await page.setViewportSize({width:1280,height:800});await open('remote');await summary.click();
-  assert.deepEqual(await page.$$eval('#replayDownloadMenu>button',els=>els.map(e=>e.textContent)),['제거','다운로드','카메라 설치 정보','완전 삭제']);
+  assert.deepEqual(await page.$$eval('#replayDownloadMenu>button',els=>els.map(e=>e.textContent)),['제거','다운로드','카메라 설치 정보','영상 진단','완전 삭제']);
   assert.equal(await page.locator('#replayDownloadMenu #splitView').count(),0,'보기 has its own app bar menu on wide screens');
   await page.locator('#replayDownloadMenu>button',{hasText:'다운로드'}).click();
   await page.locator('.rv-download-dialog').waitFor();assert.equal(await page.evaluate(()=>document.getElementById('replayDownload').open),false);

@@ -777,7 +777,25 @@ select,.rv-choice-trigger{font-weight:500}
 @media(hover:hover) and (pointer:fine){.video-title .app-title-button:enabled:hover{background:color-mix(in srgb,var(--glass-bg) 70%,var(--hud-hover))}}
 .video-title .app-title-button:focus-visible{outline:2px solid var(--hud-focus);outline-offset:2px}
 .video-tools{top:auto;bottom:12px;max-width:calc(100% - 76px)}
-.video-messages{bottom:calc(12px + var(--hud-h) + 8px)}
+.video-messages{--hud-h:36px;bottom:calc(12px + var(--hud-h) + 8px)}
+@media(pointer:coarse){.replay-page .video-messages{--hud-h:46px}}
+.replay-page.media-shrunk .video-messages{--hud-h:40px}
+#videoNotice{min-width:44px;min-height:44px;background:var(--surface);color:var(--text);box-shadow:none;padding:8px 12px}
+.video-gap:not([hidden])~.video-messages #videoNotice{margin-left:88px}
+@container(max-width:520px){
+ #videoNotice{padding:8px}
+ .has-video-map #videoNotice{padding:8px 4px}
+ .has-video-map #videoNotice span{display:none}
+ .has-video-map #videoNotice::before{content:"지연 "}
+}
+#videoDiagnosis{box-shadow:none}
+#videoDiagnosis .diagnosis-body{padding:16px;overflow-wrap:anywhere}
+#videoDiagnosis :is(#diagnosisContent,#diagnosisActions){display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+#videoDiagnosis button{min-width:44px;min-height:44px;white-space:normal;box-shadow:none}
+#videoDiagnosis button:not(.rv-choice-close){border:1px solid var(--line-strong)}
+#videoDiagnosis :focus-visible,#videoNotice:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+#diagnosisSummary{margin:0;white-space:pre-wrap;user-select:text;font-family:inherit;font-size:13px;line-height:1.5;font-variant-numeric:tabular-nums}
+#diagnosisCopyStatus:empty{display:none}
 .video-hud{flex-direction:row;align-items:center;gap:4px}
 .video-hud .ego-speed{height:auto;padding:0 2px;background:none;border:0;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}
 .video-hud .ego-speed,.recorded-time{color:#F2F4F6;text-shadow:0 0 1px rgba(0,0,0,.75),0 1px 3px rgba(0,0,0,.55)}
@@ -988,6 +1006,7 @@ button.fcw-jump{display:inline-flex;align-items:center;gap:5px;min-height:28px;p
    Enter/exit durations match the fullscreen transport; ordinary playback keeps its layout. */
 .replay-page.hud-idle .camera-panel:fullscreen :is(.video-gap,.video-messages){bottom:calc(12px + env(safe-area-inset-bottom));transition-duration:.3s}
 .replay-page.hud-idle .camera-panel:fullscreen .video-gap{translate:0 0}
+.replay-page .camera-panel:fullscreen .video-messages:has(>#videoNotice:not([hidden])){bottom:calc(var(--fs-lift) + var(--hud-h) + 20px);transition:none}
 @media(prefers-reduced-motion:reduce){.camera-panel:fullscreen :is(.playback,.video-gap,.video-messages){transition:none}}
 /* Glass panes (tokens at the top); last so they win over the base card rules of the same elements. */
 .glass-panel{background:var(--glass-bg);border:1px solid var(--glass-border);-webkit-backdrop-filter:var(--glass-filter);backdrop-filter:var(--glass-filter);box-shadow:var(--glass-shadow)}
