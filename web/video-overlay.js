@@ -103,9 +103,12 @@ let bsdHeight=.8;
   context.restore();
   if(labelMetrics.size>=256)labelMetrics.clear();m={total,chars,centers};labelMetrics.set(key,m);return m;
  }
- let stageSize=null,canvasCleared=true;const measureStage=()=>{const box=layer.parentElement;stageSize=[box.clientWidth,box.clientHeight]};
+ let stageSize=null;const measureStage=()=>{const box=layer.parentElement;stageSize=[box.clientWidth,box.clientHeight]};
  window.renderVideoOverlay=(frame,available)=>{
   const height=currentHeight();boxAnimating=false;
+  if(!stageSize)measureStage();const [w,h]=stageSize,dpr=overlayScale(w,h);
+  if(layer.width!==Math.round(w*dpr)||layer.height!==Math.round(h*dpr)){layer.width=Math.round(w*dpr);layer.height=Math.round(h*dpr)}
+  context.setTransform(dpr,0,0,dpr,0,0);context.clearRect(0,0,w,h);
   const off=!enabled&&!fade,missingWide=!off&&!video.hidden&&available&&videoSource==='wide'&&!frame.overlay?.wide;
   const hidden=off||video.hidden||missingWide;
   if(layer.hidden!==hidden)layer.hidden=hidden;
@@ -114,13 +117,7 @@ let bsdHeight=.8;
    missingWide?'와이드 카메라 보정·센서 정보가 없습니다. 이전 변환 데이터는 로그 재분석이 필요합니다.':
    !frame.overlay?'카메라 보정·센서 정보가 없어 겹쳐 표시할 수 없습니다.':'';
   if(status.textContent!==message)status.textContent=message;
-  if(hidden||message||!video.videoWidth||!video.videoHeight){
-   if(!hidden&&!canvasCleared){if(!stageSize)measureStage();const [w,h]=stageSize;context.clearRect(0,0,w,h);canvasCleared=true}
-   return;
-  }
-  if(!stageSize)measureStage();const [w,h]=stageSize,dpr=overlayScale(w,h);
-  if(layer.width!==Math.round(w*dpr)||layer.height!==Math.round(h*dpr)){layer.width=Math.round(w*dpr);layer.height=Math.round(h*dpr)}
-  context.setTransform(dpr,0,0,dpr,0,0);context.clearRect(0,0,w,h);canvasCleared=false;
+  if(hidden||message||!video.videoWidth||!video.videoHeight)return;
   const ratio=Math.min(w/video.videoWidth,h/video.videoHeight),vw=video.videoWidth*ratio,vh=video.videoHeight*ratio,left=(w-vw)/2,top=(h-vh)/2;
   const xy=p=>[left+p[0]*vw,top+p[1]*vh];
   context.save();context.beginPath();context.rect(left,top,vw,vh);context.clip();
@@ -133,7 +130,6 @@ let bsdHeight=.8;
   // Brightness by height on screen: full at the near end (bottom of the picture), none at the line's own far end; a cut
   // end (before a lead car, say) still fades out over its last part instead of stopping hard.
   function fadeStyle([near,end,full],color,tail=.12){
-   near=Math.round(near);end=Math.round(end);full=Math.round(full);
    if(near-end<1)end=near-1;
    return cachedGradient(`f${near},${end},${full},${color},${tail}`,()=>{
     const g=context.createLinearGradient(0,near,0,end),span=Math.max(1,near-full);
@@ -180,7 +176,7 @@ let bsdHeight=.8;
    for(let k=4;k>=1;k--)strokeLine(points,color,(3+9*k/4)*scale,.127*alpha);
    strokeLine(points,color,1.4+.8*scale,alpha);
   }
-  const sideFade=(points,color)=>{let lo=Infinity,hi=-Infinity,y=null;for(const p of points)if(p){y??=p[1];if(p[0]<lo)lo=p[0];if(p[0]>hi)hi=p[0]}lo=Math.round(lo);hi=Math.round(hi);y=Math.round(y??0);return cachedGradient(`s${lo},${hi},${y},${color}`,()=>targetGradient(context,[lo-1,y],[hi+1,y],color))};
+  const sideFade=(points,color)=>{let lo=Infinity,hi=-Infinity,y=null;for(const p of points)if(p){y??=p[1];if(p[0]<lo)lo=p[0];if(p[0]>hi)hi=p[0]}y??=0;return cachedGradient(`s${lo},${hi},${y},${color}`,()=>targetGradient(context,[lo-1,y],[hi+1,y],color))};
   // Ground labels (vehicles, lead distance) step down instead of overlapping each other.
   const placed=[];
   // Screen directions of the road plane at a ground point: one metre to the right, one metre towards the camera; and how
@@ -267,27 +263,7 @@ let bsdHeight=.8;
      if(marking?.type==='hidden'){lightLine(screen,color,.3,range,[6,5],false);return}
      const wide=isLane?3:4.5;
      // Dashes keep a tight halo: a wide one around a short bar reads as a box.
-     // All dashes of one lane share the same gradient and alpha, so batch fill and rim strokes into 4 calls total.
-     if(dashes){
-      const styleGrad=fadeStyle(range,color),alpha=style.edge,rings=[];
-      context.fillStyle=styleGrad;context.globalAlpha=.34*alpha;context.beginPath();
-      for(const dash of dashes){
-       const sides=widen(dash.map(side=>side.map(p=>p?xy(p):null)),.8);
-       traceBand(sides[0],sides[1]);
-       const l=sides[0].filter(Boolean),r=sides[1].filter(Boolean);
-       if(l.length>1&&r.length>1)rings.push([...l,...r.reverse(),l[0]]);
-      }
-      context.fill();
-      if(rings.length){
-       const outline=.55;
-       for(const [w,a] of [[4.5,.13*outline*alpha],[2.2,.3*outline*alpha],[1,outline*alpha]]){
-        context.beginPath();
-        for(const ring of rings){context.moveTo(ring[0][0],ring[0][1]);for(let j=1;j<ring.length;j++)context.lineTo(ring[j][0],ring[j][1])}
-        context.strokeStyle=styleGrad;context.lineWidth=w*thin;context.globalAlpha=a;context.setLineDash(NO_DASH);context.lineCap='round';context.lineJoin='round';context.stroke();
-       }
-      }
-      return;
-     }
+     if(dashes){for(const dash of dashes){const sides=dash.map(side=>side.map(p=>p?xy(p):null));lightBand(sides,middle(sides),color,style.edge,range,{body:.34,slim:.8,glow:0,coreWidth:0,outline:.55})}return}
      const sides=bands?.[i];
      if(sides?.length===2)lightBand(sides.map(side=>side.map(p=>p?xy(p):null)),screen,color,style.edge,range,{wide:wide*1.4,slim:.6,body:.4,glow:0,coreWidth:0,outline:.5});  // lanes and road edges alike: a band with a softly lit rim, no light outside it and no centre line
      else lightLine(screen,color,style.edge,range,[],!isLane);
@@ -407,8 +383,7 @@ let bsdHeight=.8;
        strokeLine(front,top,3,.07*strength);strokeLine(front,top,1.4,.17*strength);strokeLine(front,top,.8,.39*strength);
        // Every edge has the same widths (the rear's original, thinner ones): only the light differs (the rear dimmer), never the thickness.
        strokeLine(rear,bottom,3,.05*strength);strokeLine(rear,bottom,1.4,.12*strength);strokeLine(rear,bottom,.8,.27*strength);
-       const ends=[front[0],rear[0],null,front[2],rear[2]];
-       strokeLine(ends,top,1.4,.1*strength);strokeLine(ends,top,.8,.24*strength);
+       for(const k of [0,2]){const end=[front[k],rear[k]];strokeLine(end,top,1.4,.1*strength);strokeLine(end,top,.8,.24*strength)}
       };
       for(let d=5.5+phase;drawn&&!transfer&&d<end;d+=step){
        const c=chevronAt(d);if(!c||c.strength<=.01)continue;
