@@ -1992,13 +1992,23 @@
    }
   });
   resizeWatch.observe(stage);resizeWatch.observe(mini);resizeWatch.observe(hud);
+  const pageRoot=stage.closest('.replay-page')||stage.ownerDocument.body;
+  const cameraPanel=stage.closest('.camera-panel');
+  const PAGE_HUD_CLASSES=['hud-idle','bar-folded','compact-media','media-shrunk','layout-side','layout-stacked','split-view','stack-view'];
+  const hudClassSnapshot=()=>{
+   const pageBits=pageRoot?.classList?PAGE_HUD_CLASSES.map(c=>pageRoot.classList.contains(c)?'1':'0').join(''):'';
+   const panelBit=cameraPanel?.classList?.contains('is-turned')?'1':'0';
+   return pageBits+panelBit;
+  };
+  let lastHudClassState=hudClassSnapshot();
   hudClassWatch=new MutationObserver(()=>{
+   const next=hudClassSnapshot();
+   if(next===lastHudClassState)return;
+   lastHudClassState=next;
    if(mini.hidden||document.body.hidden)return;
    hudPadTop=null;if(small)small.dirty=true;
   });
-  const pageRoot=stage.closest('.replay-page')||stage.ownerDocument.body;
   if(pageRoot instanceof Node)hudClassWatch.observe(pageRoot,{attributes:true,attributeFilter:['class']});
-  const cameraPanel=stage.closest('.camera-panel');
   if(cameraPanel instanceof Node)hudClassWatch.observe(cameraPanel,{attributes:true,attributeFilter:['class']});
   addEventListener('pageshow',syncMini);
   miniToggle.addEventListener('change',()=>{smallRetry.reset();syncMini()});

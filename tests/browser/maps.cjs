@@ -443,7 +443,34 @@ async function assertMiniPlaybackPerformance(page,{throttled}){
    await waitFrames(2);
   }finally{map.jumpTo=origJumpTo}
 
-  return {coarse:matchMedia('(pointer:coarse)').matches,idleJumpTo,idleSetData,reads,playJumpTo,playFrames,advancedFrames,elapsedMs,advanced,seekJumpTo};
+  // 4) Paused repeated mouse pointermove with hud-awake already set causes 0 jumpTo & 0 hud.offsetTop reads,
+  //    while an actual layout/HUD class change (hud-idle) still invalidates hudPadTop and updates the map.
+  const stage=document.getElementById('videoStage'),pageRoot=stage.closest('.replay-page')||document.body,rect=stage.getBoundingClientRect();
+  const mx=rect.left+rect.width*.5,my=rect.top+rect.height*.5;
+  const moveMouse=()=>stage.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerType:'mouse',clientX:mx,clientY:my}));
+  moveMouse();
+  await waitFrames(5);
+  const hudAwake=pageRoot.classList.contains('hud-awake');
+  let pointerMoveJumpTo=0,pointerMoveHudTop=0,classChangeJumpTo=0,classChangeHudTop=0;
+  const hudTopDesc=Object.getOwnPropertyDescriptor(HTMLElement.prototype,'offsetTop');
+  let hudTopCount=0,jumpToCount=0;
+  Object.defineProperty(hud,'offsetTop',{configurable:true,get(){hudTopCount++;return hudTopDesc.get.call(this)}});
+  map.jumpTo=function(...args){jumpToCount++;return origJumpTo.apply(this,args)};
+  try{
+   for(let i=0;i<10;i++){moveMouse();await nextFrame()}
+   pointerMoveJumpTo=jumpToCount;pointerMoveHudTop=hudTopCount;
+   jumpToCount=0;hudTopCount=0;
+   pageRoot.classList.toggle('hud-idle',true);
+   await waitFrames(2);
+   classChangeJumpTo=jumpToCount;classChangeHudTop=hudTopCount;
+   pageRoot.classList.toggle('hud-idle',false);
+   await waitFrames(2);
+  }finally{
+   delete hud.offsetTop;
+   map.jumpTo=origJumpTo;
+  }
+
+  return {coarse:matchMedia('(pointer:coarse)').matches,idleJumpTo,idleSetData,reads,playJumpTo,playFrames,advancedFrames,elapsedMs,advanced,seekJumpTo,hudAwake,pointerMoveJumpTo,pointerMoveHudTop,classChangeJumpTo,classChangeHudTop};
  });
  const info=JSON.stringify({throttled,...result});
  assert.equal(result.coarse,throttled,'pointer:coarse matches expectation '+info);
@@ -459,8 +486,13 @@ async function assertMiniPlaybackPerformance(page,{throttled}){
  }else{
   assert(result.playJumpTo>=Math.max(1,Math.floor(result.advancedFrames*.8)),`desktop unthrottled minimap (${result.playJumpTo} >= ${Math.floor(result.advancedFrames*.8)}) `+info);
  }
- assert(result.seekJumpTo>=1,'seek updates minimap immediately '+info);
- console.log(`PASS: minimap steady playback (${throttled?'mobile 30Hz':'desktop unthrottled'}) has 0 layout reads, 0 idle calls, and immediate seek `+info);
+ assert.equal(result.seekJumpTo>=1,true,'seek updates minimap immediately '+info);
+ assert.equal(result.hudAwake,true,'hud-awake applied before paused pointermove check '+info);
+ assert.equal(result.pointerMoveJumpTo,0,'repeated paused mouse pointermove causes 0 jumpTo calls '+info);
+ assert.equal(result.pointerMoveHudTop,0,'repeated paused mouse pointermove causes 0 hud.offsetTop reads '+info);
+ assert(result.classChangeJumpTo>=1,'actual hud-idle class change still triggers minimap update '+info);
+ assert(result.classChangeHudTop>=1,'actual hud-idle class change still invalidates hudPadTop '+info);
+ console.log(`PASS: minimap steady playback (${throttled?'mobile 30Hz':'desktop unthrottled'}) has 0 layout reads, 0 idle/pointermove calls, and immediate seek `+info);
 }
 async function assertExpandedFade(page,mini){
  const probe=await page.addStyleTag({content:`
