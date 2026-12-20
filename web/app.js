@@ -268,7 +268,93 @@ function stepPlaybackWatch(state,s){
 let watchState=null,recentNotice=null,frameCount=0,lastMedia=null,stageVisible=false;
 let watchTick=null,skipped=0,gaps=0,maxGap=0;
 const notice=$('videoNotice'),noticeStatus=$('videoNoticeStatus');
+// Each event belongs to the open interval at the instant it arrives. Only completed
+// intervals contribute to a snapshot, even when a worker replies across a boundary.
+function createOverlayStats(){
+ const buckets=Array.from({length:11},()=>({hist:new Uint32Array(502)})),saved=new Map();
+ let current=null,index=0,count=0,lastFrame=null,lastPresent=null,method,reason='재생 대기';
+ function sample(s,name){
+  if(current&&name!==method)end('방식 변경');
+  if(current){
+   if(s.now<=current.start.now){end('시계 변경');return}
+   current.finish=s;current.silence=s.now-(lastPresent??current.start.now);
+   count=Math.min(10,count+1);index=(index+1)%11;
+  }
+  method=name;current=buckets[index];current.hist.fill(0);
+  Object.assign(current,{start:s,frames:0,long:0,requests:0,done:0,drops:0,replaced:0,shown:0,prep:0,draw:0,maxDraw:0,
+   clone:0,clones:0,delay:0,maxDelay:0,offset:0,gaps:0,maxGap:0,over:0,minFrame:Infinity,same:0});
+ }
+ function snapshot(){
+  if(!count)return null;
+  const b=Array.from({length:count},(_,i)=>buckets[(index+11-count+i)%11]);
+  const a=b[0].start,z=b.at(-1).finish,seconds=(z.now-a.now)/1000;
+  const sum=k=>b.reduce((n,r)=>n+r[k],0),max=k=>Math.max(...b.map(r=>r[k]));
+  const delta=k=>b.every(r=>Number.isFinite(r.start[k])&&Number.isFinite(r.finish[k])&&r.finish[k]>=r.start[k])?z[k]-a[k]:null;
+  let p95=null,remaining=Math.ceil(sum('gaps')*.95);
+  if(remaining)for(let i=0;i<502;i++){
+   for(const r of b)remaining-=r.hist[i];
+   if(remaining<=0){p95=i;break}
+  }
+  return {seconds,count,rate:a.rate,frames:sum('frames'),long:sum('long'),requests:sum('requests'),done:sum('done'),same:sum('same'),
+   shown:sum('shown'),drops:sum('drops'),replaced:sum('replaced'),over:sum('over'),maxGap:max('maxGap'),p95,
+   minFrame:Math.min(...b.map(r=>r.minFrame)),prep:sum('prep'),draw:sum('draw'),maxDraw:max('maxDraw'),clone:sum('clone'),clones:sum('clones'),
+   delay:sum('delay'),maxDelay:max('maxDelay'),offset:max('offset'),silence:b.at(-1).silence,
+   callbacks:delta('callbacks'),total:delta('total'),dropped:delta('dropped')};
+ }
+ function end(why){
+  if(current&&count)saved.set(method,snapshot());
+  current=lastFrame=lastPresent=null;count=0;reason=why;
+ }
+ function frame(now){
+  if(!current)return;
+  current.frames++;
+  if(lastFrame!==null){
+   const dt=now-lastFrame;
+   if(dt>50)current.long++;
+   if(dt>3)current.minFrame=Math.min(current.minFrame,dt);
+  }
+  lastFrame=now;
+ }
+ function complete(draw){
+  if(!current)return;
+  current.done++;current.draw+=draw;current.maxDraw=Math.max(draw,current.maxDraw);
+ }
+ function present(at,now=performance.now()){
+  if(!current)return;
+  const r=current,delay=now-at;
+  r.shown++;r.delay+=delay;r.maxDelay=Math.max(delay,r.maxDelay);
+  r.offset=Math.max(r.offset,delay*r.start.rate);
+  if(lastPresent!==null){
+   const gap=now-lastPresent;
+   r.gaps++;r.hist[Math.min(501,Math.ceil(gap))]++;r.maxGap=Math.max(r.maxGap,gap);
+   if(gap>50)r.over++;
+  }
+  lastPresent=now;
+ }
+ function format(name,x){
+  if(!x)return name+' · 측정 중';
+  const ms=n=>Number.isFinite(n)?n.toFixed(1)+'ms':'미측정',hz=n=>(n/x.seconds).toFixed(1)+'회/초';
+  return [name+' · '+x.seconds.toFixed(2)+'초'+(x.count<10?' · 단기 표본':'')+' · '+x.rate+'배속',
+   '전달 '+hz(x.shown)+' · 50ms 초과 '+x.over+'회 · p95 '+(x.p95===501?'>500ms':ms(x.p95))+' · 최대 '+ms(x.p95===null?null:x.maxGap)+' · 끝 공백 '+ms(x.silence),
+   'rAF '+x.frames+' · 긴 간격 '+x.long+' · 주사율 추정 '+(isFinite(x.minFrame)?Math.round(1000/x.minFrame)+'Hz (rAF)':'미측정'),
+   '요청 '+x.requests+' · 완료 '+x.done+' · 폐기 '+x.drops+' · 교체 '+x.replaced+' · 전달 '+x.shown+' · 동일 자세 '+x.same,
+   '준비 평균 '+ms(x.prep/x.requests)+' · 복제 평균 '+ms(x.clone/x.clones)+' · 그리기 평균 '+ms(x.draw/x.done)+' · 최대 '+ms(x.done?x.maxDraw:null),
+   '전달 지연 평균 '+ms(x.delay/x.shown)+' · 최대 '+ms(x.shown?x.maxDelay:null)+' · 자세 시차 추정 최대 '+ms(x.shown?x.offset:null),
+   '영상 콜백 '+(x.callbacks===null?'미지원 또는 역행':x.callbacks+'회 · '+hz(x.callbacks))+' · 전체 '+(x.total??'미지원 또는 역행')+' · 드롭 '+(x.dropped??'미지원 또는 역행')].join('\n');
+ }
+ function summary(){
+  const rows=new Map(saved);
+  if(current)rows.set(method,snapshot()??saved.get(method));
+  return [current?(count?'전달 기준 · 패널 표시 전':'측정 중 · 이전 표본 유지'):reason,...Array.from(rows,([name,x])=>format(name,x))].join('\n');
+ }
+ return {sample,frame,end,complete,present,snapshot,summary,
+  request(ms){if(current){current.requests++;current.prep+=ms}},
+  clone(ms){if(current){current.clones++;current.clone+=ms}},
+  same(){if(current)current.same++},replace(){if(current)current.replaced++},drop(){if(current)current.drops++}};
+}
+const overlayStats=createOverlayStats(),overlayPlayback={ready:false,failure:'',presented:0};
 function resetWatch(){
+ overlayPlayback.reset?.();overlayStats.end('재생 중단');
  if(watchState?.reason){notice.hidden=true;noticeStatus.textContent=''}
  watchState=null;watchTick=null;skipped=gaps=maxGap=0;
 }
@@ -296,6 +382,10 @@ function observePlayback(){
  watchTick=now;
  if(watchState&&now-watchState.sample.now<500)return;
  const before=watchState,sample=playbackSample(now);
+ if(sample.visible&&sample.playing&&!sample.paused&&!sample.seeking&&!sample.preparing&&sample.following&&sample.ready>=3&&
+    $('videoOverlayToggle').getAttribute('aria-pressed')==='true'&&frameAvailable(data.frames[idx])&&data.frames[idx]?.overlay){
+  overlayStats.sample(sample,overlayPlayback.ready?'별도 스레드':'기존 방식');
+ }else overlayStats.end('영상 또는 로그 대기');
  watchState=stepPlaybackWatch(before,sample);skipped=gaps=maxGap=0;
  if(watchState.reason===before?.reason)return;
  notice.hidden=!watchState.reason||!$('error').hidden||!getComputedStyle(notice).getPropertyValue('--hud-h');
@@ -314,7 +404,7 @@ if(typeof onPageSuspend==='function')onPageSuspend(resetWatch);
 if(typeof onPageResume==='function')onPageResume(resetWatch);
 for(const event of ['seeking','seeked','waiting','playing','pause','ended','emptied','ratechange','error'])v.addEventListener(event,resetWatch);
 function tick(now){
- observePlayback();
+ observePlayback();overlayStats.frame(now);
  now=Math.max(now,last);
  if(playing&&data){
   refreshPlaybackLease();
@@ -360,8 +450,6 @@ const overlayGeometryCache=new Map(),wideBasisCache=new WeakMap();
 // Radar and cluster distances (the lead, the target following distance) are measured from the front radar; the model's
 // road coordinates from the camera, this far behind it (openpilot's RADAR_TO_CAMERA). Without it a near lead's mark sat
 // well short of the car.
-const RADAR_TO_CAMERA=1.52;
-const CCNC_CAR_LENGTH=4.5,CCNC_CAR_WIDTH=1.8,CCNC_REFERENCE_HEIGHT=1.5;
 function wideProjectionBasis(info){
  if(!info||!['calibrated','recalibrating'].includes(info.calibrationStatus)||![info.rpy,info.wideRpy].every(a=>Array.isArray(a)&&a.length===3&&a.every(Number.isFinite)))return null;
  if(wideBasisCache.has(info))return wideBasisCache.get(info);
@@ -825,7 +913,6 @@ function renderSteering(f){
  setAttrIfChanged($('wheelLane'),'visibility',s?.lane&&!s?.critical?'visible':'hidden');
  setAttrIfChanged($('wheelCritical'),'visibility',s?.critical?'visible':'hidden');
 }
-function laneAppearance(value,isLane=true){const p=Number.isFinite(value)?Math.max(0,Math.min(1,value)):0;return {width:15*(isLane?Math.min(.75,p):p),alpha:isLane&&p>.75?.075+(p-.75)*.5:.1*p,edge:p}}
 function ribbonEdges(points,width){
  const left=[],right=[];
  points.forEach((p,i)=>{
@@ -846,40 +933,14 @@ function paintBand(ctx,left,right,color,alpha,edge=0,glow=false){
  }
  for(let i=0;i<Math.min(left.length,right.length);i++){if(left[i]&&right[i]){a.push(left[i]);b.push(right[i])}else flush()}flush();ctx.restore();
 }
-function edgeConfidence(std){return Number.isFinite(std)?1/(1+Math.max(0,std)):0}
 function paintLane(ctx,points,probability,color='#57d9b0'){const s=laneAppearance(probability);if(s.width>0)paintBand(ctx,...ribbonEdges(points,s.width),color,s.alpha,s.edge)}
 function limitRoadPoints(points,limit=40){const result=(points||[]).filter(p=>p&&p.every(Number.isFinite)&&p[0]>=0&&p[0]<limit);const end=targetAt(points,limit);if(end)result.push(end);return result}
-const highlightColors=[null,'#62ed9e','#edf7ff','#55b9ff','#ffa65a','#ff6175'];
-function highlightBands(road){return [road?.left===1?'#62ed9e':null,highlightColors[road?.highlight]||null,road?.right===1?'#62ed9e':null]}
 function targetAt(points,x){for(let i=1;i<(points?.length||0);i++){const a=points[i-1],b=points[i];if(a[0]<=x&&x<=b[0]&&b[0]>a[0])return [x,a[1]+(b[1]-a[1])*(x-a[0])/(b[0]-a[0])]}return null}
-// Blinker arrows (>>> / <<<): three per side, each a 6-point outline (back top, top front, tip, bottom front, back bottom,
-// notch). The path chevrons on the video morph into these same outlines (video-overlay.js).
-const BLINKER_SHAPE=[[0,-1],[.65,-1],[1.5,0],[.65,1],[0,1],[.85,0]];
-function blinkerArrows(side,left,right,centerY,anchors=null,scale=1){
- const size=Math.max(10,Math.min(24,(right-left)/18))*scale,direction=side?1:-1,anchor=anchors?.[side];
- const origin=anchor?anchor[0]-direction*size*1.85:side?right-size*3.8:left+size*3.8,y=anchor?anchor[1]:centerY;
- return [0,1,2].map(i=>{const x=origin+direction*i*size*1.1;return BLINKER_SHAPE.map(([px,py])=>[x+direction*px*size,y+py*size])});
-}
-// The light running along the three arrows: arrow i is brightest at its moment of a 1.2 s cycle.
-function blinkerPulse(time,i){if(!motionAllowed())return 1;const phase=((time%1.2)+1.2)%1.2;return .25+.75*Math.max(0,1-Math.abs(phase-(.2+i*.25))/.35)}
-function drawBlinkers(ctx,road,time,left,right,centerY,anchors=null,glow=false,scale=1){
- if(!road)return;
- ctx.save();ctx.lineWidth=1.5;ctx.lineJoin='round';ctx.strokeStyle='#a0ffe1';ctx.fillStyle='#62edb9';
- for(const [side,active] of [[0,road.blinkerLeft],[1,road.blinkerRight]]){
-  if(!active)continue;
-  blinkerArrows(side,left,right,centerY,anchors,scale).forEach((points,i)=>{
-   const pulse=blinkerPulse(time,i);
-   ctx.beginPath();points.forEach((p,j)=>j?ctx.lineTo(...p):ctx.moveTo(...p));ctx.closePath();
-   ctx.shadowBlur=0;ctx.globalAlpha=.24*pulse;ctx.fill();ctx.shadowColor='#a0ffe1';ctx.shadowBlur=glow?4:0;ctx.globalAlpha=pulse;ctx.stroke();
-  });
- }ctx.restore();
-}
 // Progress (0..1, from log time so pause, seeks and replays agree) of one side's path chevrons turning into its blinker
 // arrows: it rises at 1/`duration` per second while the blinker is on and falls at 1/`settle` while it is off (longer: the
 // arrows travel back to chevron places that are themselves moving towards the car). It is summed along the log, so a
 // blinker switched back mid-way turns the arrows round where they are. Samples off for under BLINKER_HOLD s still count
 // as on. Without motion: 0 or 1 at once. The drawing eases it per arrow.
-const BLINKER_MORPH=.9,BLINKER_SETTLE=1.2,BLINKER_HOLD=.25,BLINKER_WINDOW=12;
 // The same with the movement it belongs to: settling (it began from the formed arrows: the blinker went off) or forming,
 // and when it began (log time; the arrows' chevrons are picked then). A movement turned round mid-way keeps both, so the
 // arrows go back the way they came; a new one begins only from rest (all chevrons, or all arrows).
@@ -907,11 +968,6 @@ function blinkerMorph(frames,index,time,key,duration=BLINKER_MORPH,settle=BLINKE
 // Derive easing from log time, so pause, reverse seeks and repeated playback are deterministic.
 // The model path past the lead (video-overlay.js): ground dashes [from, to, alpha] from 1 m behind the lead's distance to
 // the path's end, 3 m drawn every 6 m (fixed on the road, so they stay put as the lead moves), fading with distance.
-function pathBeyondLead(cut,far,on=3,period=6){
- const start=cut+1,out=[];if(!(far>start+on))return out;
- for(let d=Math.ceil(start/period)*period;d<far-.5;d+=period)out.push([d,Math.min(d+on,far-.5),Math.max(.12,1-(d-start)/Math.max(1,far-start))]);
- return out;
-}
 function blindspotLevels(frames,index,time){
  const current=frames[index];if(!current?.valid||!current.roadSignals)return [0,0];
  return ['blindspotLeft','blindspotRight'].map(key=>{
@@ -943,10 +999,6 @@ const CCNC_KINDS={5:'truck',6:'truck',7:'person',8:'person',9:'bicycle',10:'bicy
 const ccncShape=target=>CCNC_SHAPES[CCNC_KINDS[target.detect]??'car'];
 const CCNC_SHAPE_RANGE=CCNC_SHAPES.car.map((_,j)=>{const values=Object.values(CCNC_SHAPES).map(shape=>shape[j]);return [Math.min(...values),Math.max(...values)]});
 function ccncSmoothMotion(){return motionAllowed()&&document.getElementById('ccncMotion')?.checked!==false}
-function mixColor(a,b,k){
- const parse=c=>[1,3,5].map(i=>parseInt(c.slice(i,i+2),16)),[x,y]=[parse(a),parse(b)];
- return '#'+x.map((v,i)=>Math.round(v+(y[i]-v)*k).toString(16).padStart(2,'0')).join('');
-}
 // Model samples are nominally 50 ms apart. A skipped sample is a break even inside the 160 ms visibility window.
 function continuousSamples(a,b){
  return a?.valid&&b?.valid&&b.t>a.t&&b.t-a.t<.08&&a.segment===b.segment&&a.segmentId===b.segmentId&&
@@ -1072,16 +1124,6 @@ function ccncBoxTransitions(frames,index,time){
  }
  return entries;
 }
-function horizontalTargetLine(points){
- if(points?.length!==2||!points.every(p=>p?.length===2&&p.every(Number.isFinite)))return null;
- const y=(points[0][1]+points[1][1])/2;
- return points.map(p=>[p[0],y]);
-}
-function targetSectionPoints(section,width=modelPathWidth){
- if(!section?.every(p=>p?.length===3&&p.every(Number.isFinite)))return null;
- const [center,side]=section,points=[-1,1].map(sign=>center.map((v,k)=>v+sign*width/2*side[k]));
- return points.every(p=>p[2]>.1)?horizontalTargetLine(points.map(p=>[p[0]/p[2],p[1]/p[2]])):null;
-}
 function targetBrakeLevel(frames,index){
  const current=frames[index];if(!current?.valid||!Number.isFinite(current.roadSignals?.acceleration))return 0;
  let sum=0,weights=0;
@@ -1091,29 +1133,12 @@ function targetBrakeLevel(frames,index){
  }
  return Math.min(1,sum/weights/3);
 }
-function targetGradient(ctx,a,b,color){
- const gradient=ctx.createLinearGradient(...a,...b);
- for(const [position,alpha] of [[0,'00'],[.18,'cc'],[.5,'ff'],[.82,'cc'],[1,'00']])gradient.addColorStop(position,color+alpha);
- return gradient;
-}
 function paintTargetLine(ctx,a,b,color,glow=false){
  ctx.save();ctx.strokeStyle=targetGradient(ctx,a,b,color);ctx.lineWidth=glow?3:2;ctx.setLineDash([]);ctx.lineCap='round';
  if(glow){ctx.shadowColor=color;ctx.shadowBlur=7}
  ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);ctx.stroke();ctx.restore();
 }
 function ccncTargetColor(target){return target?.slot==='FF'?'#8deeff':'#4aaaff'}
-function hudLabel(ctx,text,x,y,color,left=4,right=ctx.canvas.clientWidth||ctx.canvas.width,background=true){
- ctx.save();const opacity=ctx.globalAlpha;ctx.font='600 11px "Pretendard Variable", system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.shadowBlur=0;
- const width=ctx.measureText(text).width+18,height=23;
- x=Math.max(left+width/2,Math.min(right-width/2,x));y=Math.max(height/2+4,y);
- if(background){ctx.beginPath();ctx.roundRect(x-width/2,y-height/2,width,height,5);ctx.globalAlpha=.7*opacity;ctx.fillStyle='#071b2d';ctx.fill();
- ctx.strokeStyle=color;ctx.lineWidth=.7;ctx.globalAlpha=.65*opacity;ctx.stroke()}ctx.fillStyle=color;ctx.globalAlpha=opacity;ctx.fillText(text,x,y);ctx.restore();
-}
-// Smooth, repeatable irregular movement along the road; never randomize each frame.
-function blindspotStreakPosition(index,time,count=10){
- const base=(index+1)/(count+1),amplitude=Math.min(.10,base*.8,(1-base)*.8),phase=index*2.39996;
- return base+amplitude*(.65*Math.sin(time*(.75+index*.037)+phase)+.35*Math.sin(time*.43+phase*1.7));
-}
 function paintBlindspotEdge(ctx,w,h,amount,side,time){
  if(amount<=0)return;
  ctx.save();
@@ -1130,47 +1155,6 @@ function paintBlindspotEdge(ctx,w,h,amount,side,time){
  ctx.fillStyle=rim;ctx.fillRect(side?w-2:0,22,2,Math.max(0,h-30));ctx.restore();
 }
 
-function paintBlindspotWall(ctx,bottom,top,amount,time,glow=false){
- if(amount<=0)return;ctx.save();ctx.strokeStyle='#ffd367';ctx.lineWidth=.7;ctx.setLineDash([]);
- const grid=new Path2D(),rim=new Path2D(),base=new Path2D(),surface=new Path2D();
- // Fill each continuous wall once: per-segment gradients create visible broad bands.
- if(glow){
-  let run=[];
-  const flush=()=>{if(run.length>1){surface.moveTo(...bottom[run[0]]);for(const j of run.slice(1))surface.lineTo(...bottom[j]);for(const j of run.slice().reverse())surface.lineTo(...top[j]);surface.closePath()}run=[]};
-  for(let j=0;j<bottom.length;j++){if(bottom[j]&&top[j])run.push(j);else flush()}flush();
-  const points=bottom.concat(top).filter(Boolean);
-  if(points.length){const ys=points.map(p=>p[1]),gradient=ctx.createLinearGradient(0,Math.min(...ys),0,Math.max(...ys)+1);gradient.addColorStop(0,'#ffc94718');gradient.addColorStop(.55,'#ffcd4930');gradient.addColorStop(1,'#ffb92852');ctx.fillStyle=gradient;ctx.globalAlpha=amount;ctx.fill(surface)}
- }
- for(let i=1;i<bottom.length;i++){
-  const a=bottom[i-1],b=bottom[i],c=top[i],d=top[i-1];if(!a||!b||!c||!d)continue;
-  if(!glow){const gradient=ctx.createLinearGradient(a[0],a[1],d[0],d[1]);gradient.addColorStop(0,glow?'#e99b286e':'#ffbd3840');gradient.addColorStop(.45,glow?'#b9792938':'#ffd84d18');gradient.addColorStop(1,glow?'#ffd65a45':'#ffdd5510');ctx.fillStyle=gradient;
-  ctx.beginPath();[a,b,c,d].forEach((p,j)=>j?ctx.lineTo(...p):ctx.moveTo(...p));ctx.closePath();ctx.globalAlpha=amount;ctx.fill()}
-  if(!glow){grid.moveTo(...a);grid.lineTo(...d)}
-  if(!glow)for(const ratio of [.25,.5,.75]){grid.moveTo(a[0]+(d[0]-a[0])*ratio,a[1]+(d[1]-a[1])*ratio);grid.lineTo(b[0]+(c[0]-b[0])*ratio,b[1]+(c[1]-b[1])*ratio)}
-  for(const [p,q] of [[a,b],[d,c]]){rim.moveTo(...p);rim.lineTo(...q)}
-  base.moveTo(...a);base.lineTo(...b);
-  if(i===1||!bottom[i-2]||!top[i-2]){rim.moveTo(...a);rim.lineTo(...d)}
-  if(i===bottom.length-1||!bottom[i+1]||!top[i+1]){rim.moveTo(...b);rim.lineTo(...c)}
- }
- if(!glow){ctx.globalAlpha=amount*.3;ctx.stroke(grid)}
- if(glow){
-  const clock=motionAllowed()?time:0;
-  const at=(points,position)=>{const x=position*(points.length-1),i=Math.min(points.length-2,Math.floor(x)),a=points[i],b=points[i+1];return a&&b?a.map((v,k)=>v+(b[k]-v)*(x-i)):null};
-  for(let i=0;i<64;i++){
-   const position=blindspotStreakPosition(i,clock,64),a=at(bottom,position),b=at(top,position);if(!a||!b)continue;
-   const lit=i%2===0,strong=i%8===0;
-   ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);
-   if(strong){ctx.strokeStyle='#ffc64b';ctx.lineWidth=2.5;ctx.globalAlpha=amount*.16;ctx.shadowColor='#ffc13e';ctx.shadowBlur=5;ctx.stroke()}
-   ctx.strokeStyle=strong?'#ffe9a0':'#ffd368';ctx.lineWidth=strong?1.2:(lit?.7:.45);ctx.globalAlpha=amount*(strong?.8:(lit?.32:.12)+.08*(.5+.5*Math.sin(clock*.65+i*1.7)));ctx.shadowColor='#ffc83d';ctx.shadowBlur=lit?2:0;
-   ctx.stroke();ctx.shadowBlur=0;
-  }
-  // Perimeter styling is independent of the thin moving vertical streaks.
-  ctx.strokeStyle='#ffbc35';ctx.lineWidth=5;ctx.globalAlpha=amount*.22;ctx.shadowColor='#ffc13e';ctx.shadowBlur=10;ctx.stroke(rim);
-  ctx.lineWidth=7;ctx.globalAlpha=amount*.25;ctx.shadowBlur=14;ctx.stroke(base);
-  ctx.lineWidth=2;ctx.globalAlpha=amount*.9;ctx.shadowBlur=5;ctx.stroke(base);
- }
- ctx.strokeStyle='#ffe18a';ctx.lineWidth=glow?1.8:1.4;ctx.globalAlpha=amount*.95;ctx.shadowColor='#ffc83d';ctx.shadowBlur=glow?4:0;ctx.stroke(rim);ctx.restore();
-}
 
 let modelPathWidth=1.86;
 try{const saved=localStorage.getItem('roadviewer-path-width');if(saved!==null&&Number.isFinite(Number(saved)))modelPathWidth=Math.max(1,Math.min(3,Number(saved)))}catch{}
@@ -1418,13 +1402,14 @@ function render(lazy){
  if(smooth){
   // Paint every advancing pose. Skipping even one intermediate pose makes
   // moving lane lines and vehicle markers hold, then jump on the next tick.
-  if(repeat&&t===overlayTime)return;
+  if(repeat&&t===overlayTime){overlayStats.same();return}
+  const poseAt=lazy===true?performance.now():undefined;
   const pose=overlayAt(f,idx,t);
   // Across a gap there is no second sample to blend with. Keep animations alive
   // without repainting the whole unchanged scene on every tick.
-  if(repeat&&pose===rawOverlay){window.renderVideoOverlayMotion?.();return}
+  if(repeat&&pose===rawOverlay){overlayStats.same();window.renderVideoOverlayMotion?.();return}
   rawOverlay=pose===f?f:null;
-  window.renderVideoOverlay?.(pose,available);
+  window.renderVideoOverlay?.(pose,available,poseAt);
   overlayTime=t;
  }else if(!repeat)window.renderVideoOverlay?.(f,available);
  else window.renderVideoOverlayMotion?.();
@@ -2443,6 +2428,7 @@ function diagnosisText(previous,s,state){
   status.textContent='';summary.textContent='';actions.replaceChildren();
   if(available){
    summary.textContent=(recentNotice?'최근 안내 당시\n'+recentNotice+'\n\n':'')+'현재\n'+diagnosisText(watchState?.sample,playbackSample(performance.now()),watchState);
+   summary.textContent+='\n\n'+overlayPlayback.summary();
    for(const source of [videoSource,...Object.keys(videoLabels).filter(key=>key!==videoSource&&data.videos?.[key])]){
     const button=document.createElement('button');button.type='button';button.dataset.source=source;
     button.textContent=source===videoSource?'같은 화질 다시 시도':'이번 구간만 '+(source==='qcamera'?'저용량 전방':videoLabels[source]);

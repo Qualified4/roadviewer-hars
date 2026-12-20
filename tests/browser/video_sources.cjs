@@ -29,7 +29,7 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
     return route.fulfill({body,contentType:'video/mp4',headers:{'Accept-Ranges':'bytes'}});
    }
    const name=p.startsWith('/view/')?'index.html':p.replace('/assets/','');
-   return route.fulfill({body:fs.readFileSync('roadviewer/app/web/'+name),contentType:name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':name.endsWith('.html')?'text/html':name.endsWith('.png')?'image/png':'image/svg+xml'});
+   return route.fulfill({body:fs.readFileSync('roadviewer/app/web/'+name),contentType:name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':name.endsWith('.html')?'text/html':name.endsWith('.woff2')?'font/woff2':name.endsWith('.png')?'image/png':'image/svg+xml'});
   };
   await page.route('https://rv.test/**',serve);
   await page.goto('https://rv.test/view/test/',{waitUntil:'domcontentloaded'});
@@ -60,6 +60,28 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
   assert.match(paused,/현재\n일시정지 · front · blob/);
   assert.equal(paused.split('\n\n')[0],recorded,'D-2 pause to Blob');
   assert.doesNotMatch(paused,/미측정(?:초|회|ms|배속)/,'D-3 missing units');
+  assert.match(paused,/겹쳐보기 · 기존 방식[\s\S]*화면 \d+×\d+ CSS px · DPR [\d.]+/);
+  const measures=await page.evaluate(()=>{
+   const stats=createOverlayStats(),mark=(now,callbacks,total,dropped)=>stats.sample({now,callbacks,total,dropped,rate:1},'기존 방식');
+   const initial=[pictureTick,t];
+   mark(0,10,20,1);stats.frame(20);stats.frame(80);
+   stats.request(3);stats.complete(2);stats.present(10,20);stats.request(5);stats.complete(6);stats.present(70,80);
+   mark(550,17,29,3);stats.complete(3);stats.present(548,552);
+   const one=stats.snapshot();mark(1100,18,30,3);const two=stats.snapshot();
+   stats.end('일시정지');const saved=stats.summary();
+   stats.sample({now:1200,rate:1,total:30},'별도 스레드');
+   stats.sample({now:1800,rate:1,total:1},'별도 스레드');
+   const zero=stats.snapshot(),both=stats.summary();
+   return {initial,after:[pictureTick,t],one,two,saved,zero,both,screen:overlayPlayback.summary(),size:[$('videoOverlay').width,$('videoOverlay').height]};
+  });
+  assert.deepEqual(measures.initial,measures.after);
+  const {one,two,zero}=measures;
+  assert.deepEqual([one.seconds,one.frames,one.long,one.requests,one.shown,one.prep,one.draw,one.maxDraw,one.p95,one.over,one.callbacks,one.total,one.dropped],[.55,2,1,2,2,8,8,6,60,1,7,9,2]);
+  assert.equal(two.shown,3);assert.equal(two.maxGap,472);
+  assert.equal(zero.shown,0);assert.equal(zero.total,null);assert.equal(zero.callbacks,null);
+  assert.match(measures.saved,/단기 표본[\s\S]*그리기 평균 3.7ms/);
+  assert.match(measures.both,/기존 방식[\s\S]*별도 스레드[\s\S]*전달 0.0회[\s\S]*미지원 또는 역행/);
+  assert(measures.screen.includes('캔버스 '+measures.size.join('×')+' px'));
   await page.evaluate(()=>{v.playbackRate=1;setTime(0)});
   await page.waitForFunction(()=>!v.seeking);
   const position=await page.evaluate(()=>{
@@ -347,6 +369,36 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
   await live.evaluate(record=>{recentNotice=record},recorded);
   await live.goto('https://rv.test/view/next/');await live.waitForFunction(()=>!loading&&videoSource==='front');
   await diagnose();assert.doesNotMatch(await live.locator('#diagnosisSummary').textContent(),/최근 안내 당시/);
+  // Decode the same real MP4 twice and collect completed intervals while the overlay is moving.
+  await live.keyboard.press('Escape');
+  for(const worker of [false,true]){
+   await live.evaluate(()=>{pause();setTime(.2);v.playbackRate=1});
+   await live.waitForFunction(()=>!v.seeking&&v.readyState>=3);
+   if(worker){
+    await diagnose();await live.locator('#overlayCompare').click();
+    await live.waitForFunction(()=>overlayPlayback.ready||overlayPlayback.failure);
+    assert.equal(await live.evaluate(()=>overlayPlayback.failure),'');
+    await live.keyboard.press('Escape');
+   }
+   await live.evaluate(()=>toggle());
+   await live.waitForFunction(()=>v.currentTime>1.7);
+   const sample=await live.evaluate(()=>{
+    const c=$('workerOverlay').hidden?$('videoOverlay'):$('workerOverlay');
+    const tmp=document.createElement('canvas');tmp.width=c.width;tmp.height=c.height;
+    const g=tmp.getContext('2d');g.drawImage(c,0,0);
+    const result={path:c.id,pixels:g.getImageData(0,0,c.width,c.height).data.some((v,i)=>i%4===3&&v),stats:overlayStats.snapshot(),summary:overlayPlayback.summary()};
+    pause();return result;
+   });
+   console.log('overlay sample',JSON.stringify(sample));
+   assert.equal(sample.path,worker?'workerOverlay':'videoOverlay');
+   assert(sample.pixels&&sample.stats?.shown>1&&sample.stats.p95>0&&sample.stats.callbacks>0);
+  }
+  await diagnose();
+  const both=await live.locator('#diagnosisSummary').textContent();
+  assert.match(both,/기존 방식 · [\d.]+초[\s\S]*별도 스레드 · [\d.]+초/);
+  assert.doesNotMatch(both,/PRIVATE|private-id|https|blob:|Mozilla|미측정(?:초|회|ms|배속)/);
+  await live.locator('#overlayCompare').click();
+  assert.deepEqual(await saved(),original);
   await live.close();
   assert.deepEqual(errors,[]);
   console.log('PASS: progress sequences, preparation warning, 320/360/390/412/768 touch and fullscreen in both themes, native 0.25x frames, temporary recovery, settings unchanged');

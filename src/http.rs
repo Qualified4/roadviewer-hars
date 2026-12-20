@@ -800,6 +800,7 @@ fn bundle_parts(name: &str) -> Option<(&'static [&'static str], &'static str, &'
                 "recording-name",
                 "download-dialog",
                 "tags",
+                "overlay-renderer",
                 "app",
                 "choices",
                 "video-overlay",

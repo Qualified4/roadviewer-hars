@@ -15,11 +15,145 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
    if(p.endsWith('/telemetry'))return route.fulfill({status:404,json:{error:'차량 정보 없음'}});
    if(p.endsWith('/data'))return route.fulfill({json:{route:'test',key:'overlay',duration:2,warnings:[],video:{start:0,duration:2},frames:[{t:0,id:0,valid:true,lanes:[],edges:[],lp:[],es:[],leads:[],liveTracksValid:false,overlay:{lanes:[],edges:[],path:[[.5,.6],[.5,.9]],markers:[]}}]}});
    const name=p.startsWith('/view/')?'index.html':p.replace('/assets/','');
-   return route.fulfill({body:fs.readFileSync('roadviewer/app/web/'+name),contentType:name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':name.endsWith('.png')?'image/png':'image/svg+xml'});
+   return route.fulfill({body:fs.readFileSync('roadviewer/app/web/'+name),contentType:name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':name.endsWith('.woff2')?'font/woff2':name.endsWith('.png')?'image/png':'image/svg+xml'});
   });
   await page.route('https://rv.test/view/one/',route=>route.fulfill({body:fs.readFileSync('roadviewer/app/web/index.html'),contentType:'text/html'}));
   await page.goto('https://rv.test/view/one/');
   await page.waitForFunction(()=>!document.getElementById('play').disabled);
+  await page.waitForFunction(()=>v.videoWidth&&!v.seeking);
+  await page.evaluate(async()=>{
+   await document.fonts.ready;
+   for(const id of ['lanes','edges','laneMarking','ccncRoad','modelPath','ccncTargets','vehicleBoxes','boxLabels','bsdWalls','bsdLabels','targetLabels','distanceLabels'])$(id).checked=true;
+   data.frames=Array.from({length:41},(_,i)=>{
+    const line=y=>[4,6,9,14,25,40,60].map(x=>[x,y+i*.01+x*x*.0003,1.22]);
+    const f={id:i,t:i*.05,valid:true,lp:[1,1,1,1],es:[.1,.2],lanes:[],edges:[],leads:[],egoSpeedKph:40,odometer:6.5+i*.2,
+     roadSignals:{blindspotLeft:true,blinkerRight:true},fcw:i>=3,ccncRoad:{laneLeft:8,laneRight:10,target:1,distance:14+i*.1},
+     ccncTargets:[{slot:i<4?'FF':'LF',detect:4,x:14+i*.1,y:0,yRel:0,trackId:4}]};
+    f.overlay=buildReplayOverlay(f,{basis:[[.5,.5,1],[.85,0,0],[0,1.5,0]],height:1.22,lanes:[-3,-1,1,3].map(line),edges:[line(-2),line(2)],position:line(0).map(([x,y])=>[x,y,0])});
+    return f;
+   });
+   window.readOverlay=c=>{
+    const copy=document.createElement('canvas');copy.width=c.width;copy.height=c.height;
+    const ctx=copy.getContext('2d');ctx.drawImage(c,0,0);
+    return ctx.getImageData(0,0,c.width,c.height).data;
+   };
+   setTime(0);
+  });
+  await page.waitForFunction(()=>!v.seeking);
+  const differences=[];
+  // Exercise fractional letterboxing, then a pixel-aligned 16:9 stage. Keep all
+  // failures until the end so a raster mismatch cannot mask lifecycle regressions.
+  const capture=()=>page.locator('#videoStage').screenshot();
+  for(const time of [0,.1125,.125,.1375,.12499,.12501,.2,.55,.75,.875]){
+   if(time===.75){
+    await page.setViewportSize({width:384,height:844});
+    await page.waitForFunction(()=>$('videoOverlay').width===384);
+    await page.emulateMedia({reducedMotion:'no-preference'});
+   }
+   if(time===.875){
+    await page.evaluate(()=>{videoSource='wide';for(const f of data.frames)f.overlay.wide=true});
+    await page.evaluate(()=>document.querySelector('.camera-panel').requestFullscreen());
+    await page.waitForFunction(()=>document.fullscreenElement&&$('videoOverlay').height===$('videoStage').clientHeight);
+   }
+   await page.evaluate(time=>{
+    t=time;idx=nearest(time);
+    window.scene=overlayAt(data.frames[idx],idx,t);
+    renderVideoOverlay(scene,true);
+    window.expected=readOverlay($('videoOverlay'));
+    if(!expected.some(x=>x))throw Error('empty reference');
+   },time);
+   const original=await capture();
+   assert.equal(await page.locator('#overlayCompare').count(),1,'worker comparison control');
+   await page.evaluate(()=>$('overlayCompare').click());
+   await page.waitForFunction(()=>overlayPlayback.ready||overlayPlayback.failure);
+   assert.equal(await page.evaluate(()=>overlayPlayback.failure),'');
+   const seq=await page.evaluate(()=>renderVideoOverlay(scene,true,performance.now()));
+   await page.waitForFunction(seq=>overlayPlayback.presented===seq,seq);
+   const diff=await page.evaluate(()=>{
+    const c=$('workerOverlay'),a=readOverlay(c);
+    let pixels=0,max=0,first=null;
+    for(let i=0;i<a.length;i+=4){
+     let d=0;for(let j=i;j<i+4;j++)d=Math.max(d,Math.abs(a[j]-expected[j]));
+     if(d){pixels++;max=Math.max(max,d);first??=[i/4%c.width,Math.floor(i/4/c.width)]}
+    }
+    return {pixels,max,first,length:a.length-expected.length,hidden:c.hidden,unused:$('videoOverlay').width};
+   });
+   assert.equal(diff.length,0);assert(!diff.hidden&&!diff.unused);
+   const composite=original.equals(await capture());
+   if(diff.pixels||!composite)differences.push({time,...diff,composite});
+   await page.evaluate(()=>$('overlayCompare').click());
+  }
+  await page.evaluate(()=>{videoSource='front';return document.exitFullscreen()});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.waitForFunction(()=>!document.fullscreenElement&&$('videoOverlay').height===$('videoStage').clientHeight);
+  // A worker may fail before initialization, or after a bitmap has already replaced the original surface.
+  const mainVisible=()=>page.evaluate(()=>!$('videoOverlay').hidden&&$('workerOverlay').hidden&&!$('workerOverlay').width&&readOverlay($('videoOverlay')).some(x=>x));
+  await page.evaluate(()=>{
+   const Worker=window.Worker;
+   try{window.Worker=undefined;$('overlayCompare').click()}finally{window.Worker=Worker}
+  });
+  assert.equal(await page.evaluate(()=>overlayPlayback.failure),'지원 안 됨');
+  assert(await mainVisible());
+  await page.route('**/fonts/*.woff2*',r=>r.abort());
+  await page.evaluate(()=>$('overlayCompare').click());
+  await page.waitForFunction(()=>overlayPlayback.failure==='글꼴 로드 실패');
+  assert(await mainVisible());
+  await page.unroute('**/fonts/*.woff2*');
+  await page.evaluate(()=>{
+   const Native=window.Worker;
+   window.Worker=class extends Native{
+    constructor(url){super(url);window.testWorker=this}
+    postMessage(m){if(window.holdOverlay)window.held=m;else super.postMessage(m)}
+    terminate(){window.terminated=true;super.terminate()}
+   };
+   $('overlayCompare').click();$('overlayCompare').click();$('overlayCompare').click();
+  });
+  await page.waitForFunction(()=>overlayPlayback.ready);
+  const draw=async()=>{
+   const seq=await page.evaluate(()=>renderVideoOverlay(overlayAt(data.frames[idx],idx,t),true,performance.now()));
+   assert(Number.isInteger(seq));
+   await page.waitForFunction(seq=>overlayPlayback.presented===seq,seq);
+  };
+  await draw();
+  await page.evaluate(()=>document.querySelector('.camera-panel').requestFullscreen());
+  await page.waitForFunction(()=>document.fullscreenElement&&$('videoOverlay').height===$('videoStage').clientHeight);
+  await draw();
+  await page.evaluate(()=>document.exitFullscreen());
+  await page.waitForFunction(()=>!document.fullscreenElement&&$('videoOverlay').height===$('videoStage').clientHeight);
+  await draw();
+  assert(await page.evaluate(()=>{
+   holdOverlay=true;
+   const previous=overlayPlayback.presented;
+   const seq=renderVideoOverlay(scene,true,performance.now());
+   const surface=new OffscreenCanvas(1,1);surface.getContext('2d');const late=surface.transferToImageBitmap();
+   testWorker.onmessage({data:{...held,seq:seq+10,t,bitmap:late}});
+   return !late.width&&previous===overlayPlayback.presented;
+  }));
+  const latest=await page.evaluate(()=>{
+   let last;
+   for(let i=0;i<5;i++)last=renderVideoOverlay(scene,true,performance.now());
+   holdOverlay=false;testWorker.postMessage(held);return last;
+  });
+  await page.waitForFunction(seq=>overlayPlayback.presented===seq,latest);
+  await page.evaluate(()=>{holdOverlay=true;renderVideoOverlay(scene,true,performance.now());setTime(.25);holdOverlay=false;testWorker.postMessage(held)});
+  await page.waitForFunction(()=>!v.seeking);
+  assert(await mainVisible());
+  await draw();
+  await page.evaluate(()=>$('videoOverlayToggle').click());
+  await page.setViewportSize({width:360,height:790});
+  await page.waitForFunction(()=>$('videoOverlay').width===360);
+  assert(await page.evaluate(()=>{
+   $('videoOverlayToggle').click();renderVideoOverlay(data.frames[idx],false);
+   return !$('workerOverlay').width&&!readOverlay($('videoOverlay')).some(x=>x);
+  }));
+  await page.evaluate(()=>render());
+  await draw();
+  await page.evaluate(()=>{terminated=false;holdOverlay=true;renderVideoOverlay(scene,true,performance.now())});
+  await page.waitForFunction(()=>overlayPlayback.failure==='워커 응답 없음');
+  assert(await mainVisible());assert(await page.evaluate(()=>terminated));
+  await page.setViewportSize({width:390,height:844});
+  await page.reload();
+  await page.waitForFunction(()=>!$('play').disabled);
   const settingAction=async(selector,action)=>{
    const dialog=page.locator('#overlayHeightDialog'),opened=!(await dialog.isVisible());
    if(opened)await page.locator('#overlayHeightSettings').click();
@@ -800,6 +934,8 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
     close(boxHeadings.stoppedLowConf.FF.heading,[1,0],'stopped FF faces forward with low-confidence lanes');
     close(boxHeadings.stoppedNoLanes.FF.heading,[1,0],'stopped FF faces forward without lanes');
    }
-  assert.deepEqual(errors,[]);console.log('PASS: overlay drawing/layout, playback and paused motion, reversal, reduced motion, missing calibration and saved settings');
+  assert.deepEqual(errors,[]);
+  assert.deepEqual(differences,[],'overlay RGBA and composite '+JSON.stringify(differences));
+  console.log('PASS: overlay drawing/layout, playback and paused motion, reversal, reduced motion, missing calibration and saved settings');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});
