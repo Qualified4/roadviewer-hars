@@ -208,7 +208,7 @@ function renderRecordedTime(){
  recordedTime.textContent=`${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 v.addEventListener('timeupdate',renderRecordedTime);
-let playedWidth='';
+let playedRatio='';
 function setTime(time,seekVideo=true,lazy=false){
  if(!data)return;const previous=t;t=Math.max(0,Math.min(time,data.duration));idx=nearest(t);
  if(seekVideo&&t!==previous)window.dispatchEvent(new Event('rv:replayseek'));
@@ -224,8 +224,8 @@ function setTime(time,seekVideo=true,lazy=false){
  window.renderMiciFace?.();
 }
 function renderTransportTime(lazy){
- const seek=$('seek'),width=`${data.duration>0?(t/data.duration*100).toFixed(3):0}%`;
- if(Math.abs(seek.valueAsNumber-t)>=5e-4)seek.value=t;if(width!==playedWidth){playedWidth=width;$('seekPlayed').style.width=width}
+ const seek=$('seek'),ratio=data.duration>0?Math.max(0,Math.min(1,t/data.duration)).toFixed(5):'0';
+ if(Math.abs(seek.valueAsNumber-t)>=5e-4)seek.value=t;if(ratio!==playedRatio){playedRatio=ratio;$('seekPlayed').style.transform=`scaleX(${ratio})`}
  renderTime(lazy);
 }
 function step(n){if(loading)return;pause();if(data)setTime(data.frames[Math.max(0,Math.min(data.frames.length-1,idx+n))].t)}
@@ -532,6 +532,7 @@ function selectVideo(source){
 const WHOLE_VIDEO_MAX=256*2**20;
 let wholeVideo=null;
 function dropWholeVideo(){if(!wholeVideo)return;wholeVideo.controller.abort();if(wholeVideo.url)URL.revokeObjectURL(wholeVideo.url);wholeVideo=null}
+if(typeof onPageDispose==='function')onPageDispose(()=>{dropWholeVideo();resetPicture()});
 async function readWholeVideo(entry){
  const parts=[];let at=0,size=Infinity;
  while(at<size){
