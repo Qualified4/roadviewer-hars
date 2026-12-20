@@ -1,3 +1,9 @@
+## 2.8.19
+
+- Fixed stuttering during consecutive playback by releasing fully downloaded videos from memory when a log closes.
+- Reused cached overlay gradients across interpolated coordinates and batched dashed lane markings to reduce drawing work without changing image quality or refresh rate.
+- Updated playback progress without recalculating page layout.
+
 ## 2.8.18
 
 - Updated the playback overlay’s `mici-face` engine to match openpilot `0d17dd274`. Previously converted logs play without reconversion.
