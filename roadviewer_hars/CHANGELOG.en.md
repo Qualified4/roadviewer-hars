@@ -1,6 +1,13 @@
+## 2.8.21
+
+- Restored cleanup of temporary URLs for fully downloaded videos when leaving playback or switching videos.
+- Added a notice when video preparation takes longer than expected or playback appears to stall. You can retry at the same quality or switch quality for the current segment only.
+- Open **More actions → Video diagnostics** during playback to review playback and overlay metrics and copy a summary.
+- Overlays still use the original renderer by default. Choose **Compare on a separate thread** in video diagnostics to try the new renderer. Some outlines may look different.
+
 ## 2.8.20
 
-- Reverted the playback optimizations in 2.8.19 because videos failed to play on some devices.
+- Reverted the playback optimizations from 2.8.19 after reports of playback failures on some devices. This also removed temporary URL cleanup for fully downloaded videos. The symptoms persisted in 2.8.20 and the cause remains unconfirmed.
 
 ## 2.8.19
 
