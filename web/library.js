@@ -465,7 +465,9 @@ function setThumbnail(box,url){
  // Once a picture shows, the placeholder goes: card headers (.route-thumb) decode synchronously so folds never flash
  // the placeholder icon, while segment rows (.log-thumb) decode asynchronously so unfolding long drives never blocks.
  const img=document.createElement('img');img.alt='';img.loading='lazy';img.decoding=box.classList.contains('log-thumb')?'async':'sync';
- img.onload=()=>{if(img.isConnected)box.classList.add('has-thumb')};img.onerror=()=>{img.remove();box.classList.remove('has-thumb')};img.src=url;box.prepend(img);
+ img.onload=()=>{if(img.parentNode===box)box.classList.add('has-thumb')};
+ img.onerror=()=>{if(img.parentNode===box){img.remove();box.classList.remove('has-thumb')}};
+ img.src=url;box.prepend(img);
 }
 // The card shows the drive's first picture: the lowest-numbered ready segment that has (or will have) a thumbnail.
 // Whatever order the server lists the segments in.
@@ -587,7 +589,10 @@ function createLogGroup(group){
  bar.className='route-bar';bar.setAttribute('role','img');facts.className='route-facts';main.className='route-main';main.append(heading,bar,facts);
  chevron.className='log-route-chevron';chevron.type='button';chevron.setAttribute('aria-label','구간 펼치기');chevron.setAttribute('aria-expanded',String(element.open));chevron.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>';
  chevron.onclick=event=>{event.preventDefault();event.stopPropagation();prepareUnfold(group);window.rvDisclosure.animate(element)};
- element.addEventListener('toggle',()=>{chevron.setAttribute('aria-expanded',String(element.open));chevron.setAttribute('aria-label',element.open?'구간 접기':'구간 펼치기')});
+ element.addEventListener('toggle',()=>{
+  if(!element.open)element.style.containIntrinsicBlockSize='';
+  chevron.setAttribute('aria-expanded',String(element.open));chevron.setAttribute('aria-label',element.open?'구간 접기':'구간 펼치기');
+ });
  actions.className='log-route-actions';summary.append(thumb,main,actions,chevron);body.className='log-route-segments';element.append(summary,body);
  Object.assign(group,{element,body,count,actions,thumb,duration,time,name,tags,bar,facts});
  summary.addEventListener('click',event=>{
@@ -1228,7 +1233,13 @@ void refreshHeaderStorage();
 const cachedFirstPaint=showCachedList();
 const firstRefresh=refresh();
 const pageReady=cachedFirstPaint?Promise.resolve():firstRefresh;setInterval(()=>refresh({poll:true}),3000);setInterval(refreshProgress,1000);
-if(typeof onPageSuspend==='function')onPageSuspend(()=>{listRequest?.abort();progressRequest?.abort()});
+if(typeof onPageSuspend==='function')onPageSuspend(()=>{
+ listRequest?.abort();progressRequest?.abort();
+ // Detaching forgets the size remembered by content-visibility:auto. The collapsed placeholder
+ // would clamp scroll restoration before Chromium lays out expanded cards again.
+ const sizes=Array.from(document.querySelectorAll('.log-route[open]'),card=>[card,card.clientHeight]);
+ for(const [card,height] of sizes)if(height)card.style.containIntrinsicBlockSize='auto '+height+'px';
+});
 if(typeof onPageResume==='function')onPageResume(()=>{readLinkedTab();void refresh()});
 // A hidden tab stops polling (the hidden page does not need list updates); catch up as soon as it is shown again.
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});

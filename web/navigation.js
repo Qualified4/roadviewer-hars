@@ -105,7 +105,8 @@ async function navigate(to,{replace=false,pop=false}={}){
   globalThis.__rvNavNext=kind;
   try{
    if(previous?.kind==='library'&&kind==='replay'){
-    previous.scope.suspend();previous.root.hidden=true;
+    previous.returnFocus=previous.root.contains(document.activeElement)?document.activeElement:null;
+    previous.scope.suspend();previous.root.hidden=true;previous.root.remove();
    }else if(previous){previous.scope.dispose();previous.root.remove()}
    if(kind==='library'){
     if(libraryPage&&libraryPage!==previous&&libraryPage!==page){libraryPage.scope.dispose();libraryPage.root.remove()}
@@ -120,6 +121,14 @@ async function navigate(to,{replace=false,pop=false}={}){
   const scroll=(pop?history.state?.rvScroll:null)??page.scroll??0;
   if(retained)page.scope.resume();
   scrollTo({left:0,top:scroll,behavior:'instant'});
+  if(retained){
+   const target=page.returnFocus;page.returnFocus=null;
+   const openModal=page.root.querySelector('dialog[open]');
+   if(target&&target.isConnected&&page.root.contains(target)&&!target.closest('[hidden]')&&!target.matches(':disabled')&&
+      target.getClientRects().length>0&&(!openModal||openModal.contains(target))&&document.activeElement===document.body){
+    target.focus({preventScroll:true});
+   }
+  }
   dispatchEvent(new Event('pageshow'));busy(false);
   if(kind==='replay'&&!libraryPage)prefetchLibrary();
 

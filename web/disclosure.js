@@ -108,5 +108,13 @@
   if(event.newState&&event.newState===event.oldState)event.stopImmediatePropagation();
  },true);
 
+ // Detaching a page can cancel the animation before its finish handler runs.
+ if(typeof onPageSuspend==='function')onPageSuspend(()=>{
+  for(const details of document.querySelectorAll('details')){
+   if(!details._foldAnimation)continue;
+   details.open=Boolean(details._foldTarget);settle(details);
+  }
+ });
+
  window.rvDisclosure={animate:animateDisclosure};
 })();

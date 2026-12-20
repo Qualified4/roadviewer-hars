@@ -1,4 +1,83 @@
 const fs=require('fs'),os=require('os'),path=require('path'),assert=require('node:assert/strict'),{spawn}=require('child_process'),{once,EventEmitter}=require('events'),{chromium}=require('playwright');
+// Use a fresh context without openRouteGroups so the first unfold really streams its rows.
+async function checkDetachedLibrary(browser,base,ids){
+ const context=await browser.newContext(),page=await context.newPage(),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ const logs=Array.from({length:26},(_,i)=>({id:ids[i]||'extra-'+i,name:`00000395--0d0eda17c5 / 구간 ${i}`,status:'ready',thumbnail:i===0,uploaded:100-i,bytes:1,prepared_bytes:1}));
+ let release;
+ const held=new Promise(resolve=>{release=resolve});
+ await page.route('**/api/logs**',async route=>{
+  const p=new URL(route.request().url()).pathname;
+  if(p.endsWith('/api/logs'))return route.fulfill({json:{logs,max_upload_mb:512,storage_used_bytes:2,concurrency:1}});
+  if(p.endsWith('/thumbnail')){
+   await held;
+   return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>'});
+  }
+  if(p.endsWith('/data'))return route.fulfill({json:{route:'first',key:'nav',duration:2,warnings:[],video:null,frames:[{t:0,id:0,valid:true,lanes:[],edges:[],lp:[],es:[],leads:[]}]}});
+  if(p.endsWith('/bookmarks'))return route.fulfill({json:{bookmarks:[]}});
+  return route.continue();
+ });
+ await page.route(/\/assets\/page-library\.js(?:\?|$)/,async route=>{
+  const response=await route.fetch(),source=await response.text();
+  await route.fulfill({response,body:source.replace('export function mount(env) {',`export function mount(env) {
+   globalThis.mounts=(globalThis.mounts||0)+1;
+   env.onPageDispose(()=>globalThis.disposals=(globalThis.disposals||0)+1);
+   // Keep the background builder from finishing before the first click.
+   env.requestIdleCallback=()=>0;`)});
+ });
+ const replay=base+'view/'+ids[0]+'/';
+ const thumbStarted=page.waitForRequest(r=>r.url().includes('/thumbnail?'));
+ await page.goto(base,{waitUntil:'domcontentloaded'});
+ const card=page.locator('.log-route').first();
+ await card.locator('.route-thumb img').waitFor({state:'attached'});await thumbStarted;
+ // A same-page pop while the replay fragment is pending must cancel the candidate.
+ const fragment=replay+'?fragment=1';
+ let releaseFragment;
+ const pending=new Promise(resolve=>{releaseFragment=resolve});
+ await page.route(fragment,async route=>{await pending;await route.continue().catch(()=>{})},{times:1});
+ await page.evaluate(()=>history.pushState(history.state,'','#logs'));
+ const requested=page.waitForRequest(fragment);
+ // A click inside the summary would prepare the rows before the chunk test.
+ await page.evaluate(url=>{
+  const a=document.createElement('a');a.href=url;document.querySelector('.library-page').append(a);a.click();a.remove();
+ },replay);
+ await requested;
+ const aborted=page.waitForEvent('requestfailed',request=>request.url()===fragment);
+ await page.goBack();await page.waitForURL(base);releaseFragment();await aborted;
+ assert(await card.isVisible());assert.equal(await page.locator('#pageHost > *').count(),1);
+ const count=await card.evaluate(card=>{
+  window.savedCard=card;window.savedRoot=card.closest('.library-page');window.savedImg=card.querySelector('.route-thumb img');
+  card.querySelector('.log-route-chevron').click();
+  // Leave the fold in flight even on a slow server.
+  for(const motion of card.getAnimations({subtree:true}))motion.pause();
+  if(!card.classList.contains('is-folding'))throw Error('expected a running fold');
+  document.activeElement.blur();card.querySelector('.log-row .replay').click();
+  return card.querySelectorAll('.log-row').length;
+ });
+ assert(count>0&&count<26,'first chunk '+count);
+ await page.waitForURL(replay);
+ assert(await page.evaluate(()=>!savedRoot.isConnected&&savedCard.open&&!savedCard.matches('.is-folding,.is-closing')&&!savedCard.style.overflow));
+ release();
+ await page.waitForFunction(()=>savedImg.naturalWidth&&savedImg.parentNode.classList.contains('has-thumb'));
+ await page.goBack();await page.waitForURL(base);
+ await page.waitForFunction(()=>savedCard.querySelectorAll('.log-row').length===26);
+ assert(await page.evaluate(()=>savedRoot===document.querySelector('.library-page')&&document.activeElement===document.body&&
+  savedImg===savedCard.querySelector('.route-thumb.has-thumb img')&&new Set([...savedCard.querySelectorAll('.log-row')].map(e=>e.dataset.id)).size===26));
+ logs[0].thumbnail_version=2;
+ await page.locator('#refresh').click();
+ await page.waitForFunction(()=>savedCard.querySelector('.route-thumb.has-thumb img')?.src.includes('t=2'));
+ assert(await page.evaluate(()=>{savedImg.onerror();return !!savedCard.querySelector('.route-thumb.has-thumb img')?.naturalWidth}));
+ await card.locator('.log-row .replay').first().click();await page.waitForURL(replay);
+ await page.locator('.replay-page').evaluate((root,url)=>{const a=document.createElement('a');a.href=url;root.append(a);a.click()},base+'?fresh=1');
+ await page.waitForURL(base+'?fresh=1');await card.waitFor();
+ assert.deepEqual(await page.evaluate(()=>[mounts,disposals,savedRoot.isConnected,document.querySelectorAll('#pageHost > *').length]),[2,1,false,1]);
+ assert.deepEqual(await page.evaluate(()=>{
+  const ids=[...document.querySelectorAll('#pageHost [id]')].map(node=>node.id);
+  return ids.filter((id,i)=>ids.indexOf(id)!==i);
+ }),[]);
+ assert.deepEqual(errors,[]);
+ await context.close();
+}
 (async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rv-navigation-')),ids=['a'.repeat(32),'b'.repeat(32)];
  for(const id of ids){fs.mkdirSync(path.join(dir,id));fs.writeFileSync(path.join(dir,id,'meta.json'),JSON.stringify({id,status:'unconverted',auto_excluded:true,name:id,uploaded:1,files:{}}))}
@@ -17,7 +96,9 @@ http.serve_forever()
  let browser;
  try{
   const port=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Test server timeout: '+stderr)),15000);python.once('exit',code=>{clearTimeout(timer);reject(Error('Test server exit '+code+': '+stderr))});python.stdout.on('data',x=>{const m=/READY (\d+)/.exec(String(x));if(m){clearTimeout(timer);resolve(Number(m[1]))}})});
-  browser=await chromium.launch({headless:true});require('./browser-helpers.cjs').openRouteGroups(browser);
+  browser=await chromium.launch({headless:true});
+  await checkDetachedLibrary(browser,`http://127.0.0.1:${port}/`,ids);
+  require('./browser-helpers.cjs').openRouteGroups(browser);
   for(const {width,prefix} of [{width:390,prefix:'/api/hassio_ingress/test'},{width:1024,prefix:''},{width:1440,prefix:''}]){
    const context=await browser.newContext({viewport:{width,height:844},hasTouch:width<1200,isMobile:width<1200});
    const page=await context.newPage(),errors=[],documents=[],videoRequests=[],replayFragments=[],listValidators=[];
@@ -120,7 +201,7 @@ http.serve_forever()
    };
    await checkSweep();
    assert(await page.evaluate(()=>document.activeElement.tagName!=='H1'),'first entry does not focus the brand');
-   await page.evaluate(()=>{window.documentToken={};window.originalToken=documentToken;window.originalBrand=document.querySelector('.app-brand')});
+   await page.evaluate(()=>{window.documentToken={};window.originalToken=documentToken;window.originalRoot=document.querySelector('.library-page');window.originalBrand=document.querySelector('.app-brand')});
    let listScroll;
    if(width===1440){
     await page.locator('#logSearch').fill('00000395');
@@ -147,7 +228,7 @@ http.serve_forever()
    await page.waitForFunction(()=>!document.documentElement.classList.contains('rv-navigation-transition'));
    assert(await page.evaluate(()=>documentToken===originalToken),'document persists');
    // The replay page has its own app bar instead of the brand header; nothing keeps focus.
-   assert(await page.evaluate(()=>originalBrand.closest('.library-page').hidden&&document.activeElement===document.body),'the retained library is hidden and leaves focus on the replay page');
+   assert(await page.evaluate(()=>originalRoot.hidden&&!originalRoot.isConnected&&!document.querySelector('.library-page')&&document.activeElement===document.body),'the retained library is hidden and leaves focus on the replay page');
    // Opened from the list the page is prepared hidden: the stacked video must still take the room it has (it used to keep
    // the 320px fallback height).
    const stackedVideo=await page.evaluate(()=>{const page=document.querySelector('.replay-page'),panel=document.querySelector('.camera-panel'),style=getComputedStyle(panel),wrap=document.getElementById('videoStage').getBoundingClientRect();
@@ -203,7 +284,7 @@ http.serve_forever()
    const listHeld=width===1440?once(requests,'list-held',{signal:AbortSignal.timeout(5000)}):null;
    holdList=!!listHeld;
    await page.goBack();await page.waitForURL(base);await page.locator('.log-row .replay').first().waitFor();
-   assert(await page.evaluate(()=>document.querySelector('.app-brand')===originalBrand),'back reuses the same library DOM');
+   assert(await page.evaluate(()=>document.querySelector('.library-page')===originalRoot&&document.querySelector('.app-brand')===originalBrand),'back reuses the same library DOM');
    if(listHeld){
     await listHeld;
     try{
@@ -211,19 +292,43 @@ http.serve_forever()
      assert.equal(await page.locator('[data-filter="filter:pinned"]').getAttribute('aria-pressed'),'true');
      assert.equal(await page.locator('[data-filter="tag:tag:야간"]').getAttribute('aria-pressed'),'true');
      assert(await page.evaluate(()=>document.querySelector('.log-row .replay').closest('.log-route')===originalDrive&&originalDrive.open),'the open drive card is visible before the refresh returns');
-     assert.equal(await page.evaluate(()=>scrollY),listScroll,'the old scroll offset is visible before the refresh returns');
+     assert.deepEqual(await page.evaluate(()=>[history.state.rvScroll,scrollY]),[listScroll,listScroll],'the old scroll offset is visible before the refresh returns');
     }finally{holdList=false;releaseList()}
    }
    await resumed;
    assert.equal(listValidators.at(-1),`"list-${listVersion}"`,'the resumed library sends the shared ETag');
    assert(listNotModified>revalidated,'the resumed library revalidates the preserved list');
-   if(width===1440){await page.locator('[data-filter="filter:all"]').click();await page.locator('#logSearch').clear()}
+   const search=page.locator('#logSearch');
+   if(width===1440){
+    assert.equal(await page.evaluate(()=>scrollY),listScroll);
+    assert(await page.evaluate(()=>originalDrive.open&&originalDrive.isConnected&&document.getElementById('logSearch').value==='00000395'&&
+     ['filter:pinned','tag:tag:야간'].every(filter=>document.querySelector(`[data-filter="${filter}"]`).getAttribute('aria-pressed')==='true')));
+    // Test focus in a separate round trip. ripple.js releases links in a microtask but keeps search focus.
+    await search.evaluate(input=>input.focus({preventScroll:true}));
+    await page.goForward();await page.waitForURL(base+'view/'+ids[1]+'/');
+    await page.locator('#play:enabled').waitFor();
+    await page.goBack();await page.waitForURL(base);await search.waitFor();
+    assert(await search.evaluate(input=>document.activeElement===input),'browser back restores search focus');
+    assert.equal(await page.evaluate(()=>scrollY),listScroll,'restoring focus does not move the list');
+    await page.locator('[data-filter="filter:all"]').click();await search.clear();
+    await search.evaluate(input=>input.focus({preventScroll:true}));
+   }
    await page.goForward();await page.waitForURL(base+'view/'+ids[1]+'/');await page.waitForFunction(()=>document.getElementById('route').textContent==='second');
    if(width<1200)await page.locator('.app-bar .back').tap();else await page.locator('.app-bar .back').click();
    await page.waitForURL(base);await page.locator('.log-row .replay').first().waitFor();
-   assert(await page.evaluate(()=>document.querySelector('.app-brand')===originalBrand),'app-bar back also resumes the retained list');
+   assert(await page.evaluate(()=>document.querySelector('.library-page')===originalRoot&&document.querySelector('.app-brand')===originalBrand),'app-bar back also resumes the retained list');
+   if(width===1440){
+    assert(await search.evaluate(input=>document.activeElement===input),'app back restores search focus');
+    await page.locator('#bulkOpen').click();await page.locator('.segment-select input').first().check();
+   }
    assert.equal(await page.evaluate(()=>history.length),libraryLength+1,'the app-bar back does not push a second library entry');
-   await page.goForward();await page.waitForURL(base+'view/'+ids[1]+'/');await page.locator('.back').click();await page.waitForURL(base);await page.locator('.log-row .replay').first().waitFor();
+   await page.goForward();await page.waitForURL(base+'view/'+ids[1]+'/');await page.locator('.back').click();await page.waitForURL(base);
+   if(width===1440){
+    // Selection mode hides replay actions until the selection bar closes.
+    assert(await page.locator('.segment-select input').first().isChecked());
+    await page.locator('#bulkClose').click();
+   }
+   await firstReplay.waitFor();
    await page.waitForFunction(()=>!document.documentElement.classList.contains('rv-navigation-transition'));
    assert.deepEqual(await page.evaluate(()=>liveMorphs),[],'returning to the library does not morph');
    assert(await page.evaluate(()=>replayFramesScheduled>0),'the instrumentation observed replay frames');

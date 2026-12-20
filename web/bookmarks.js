@@ -42,7 +42,7 @@
  window.rvBookmarks=()=>({id,items});
  function share(){window.dispatchEvent(new CustomEvent('rv:bookmarks',{detail:window.rvBookmarks()}))}
  function jump(item){if(!data||loading)return;setTime(item.time);last=performance.now()}
- function capture(time){captured=time;find('.bookmark-time').textContent=clock(captured)}
+ function capture(time){captured=time;setTextIfChanged(find('.bookmark-time'),clock(captured))}
  // Following playback (called every frame) with the editor closed, the unseen time text is written once a second;
  // opening the editor (or any other capture) writes it exactly.
  function renderMarkers(force=false){

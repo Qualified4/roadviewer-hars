@@ -231,7 +231,7 @@
   if(data&&loadedKey!==(data.key||location.pathname)&&(tab==='telemetry'||!loading)){void load();if(tab==='telemetry')return}
   if(tab!=='telemetry'||!analysisOnScreen)return;  // app.js draws again when the panel comes back on screen
   initialPreviewTimes.clear();
-  for(const summary of summaries){const value=current(summary.series);put(summary.value,summary.series.key==='steeringPressed'?(value===null?'확인 불가':value?'개입':'없음'):format(value,summary.unit))}
+  for(const summary of summaries){const value=current(summary.series);setTextIfChanged(summary.value,summary.series.key==='steeringPressed'?(value===null?'확인 불가':value?'개입':'없음'):format(value,summary.unit))}
   if(!payload)return;
   if(zoomMotion){
    const {from,target,began}=zoomMotion,duration=Math.max(.001,data.duration),width=target??duration;
@@ -243,14 +243,14 @@
   }
   let range=domain();
   if(!zoomMotion&&!gesture&&(span!==null||t<range[0]||t>range[1])){start=t-(range[1]-range[0])/2;range=domain()}
-  put($('graphTime'),clock(t)+' · '+range[0].toFixed(1)+'–'+range[1].toFixed(1)+'s');
+  setTextIfChanged($('graphTime'),clock(t)+' · '+range[0].toFixed(1)+'–'+range[1].toFixed(1)+'s');
   // The cards' widths and which of them are in view are measured after a resize or a scroll, not on every frame.
   if(!measured){
    measured=true;fitView();const bounds=scroll.getBoundingClientRect();
    for(const card of cards.values()){const r=card.canvas.getBoundingClientRect();card.width=r.width;card.inView=!(r.bottom<bounds.top||r.top>bounds.bottom||r.width<1)}
   }
   for(const card of cards.values()){
-   card.graph.lines.forEach((s,i)=>{const value=current(s),states=card.graph.booleanLabels;put(card.labels[i],s.label+': '+(states&&typeof value==='boolean'?states[Number(value)]:format(value,'',card.graph.precision||2)))});
+   card.graph.lines.forEach((s,i)=>{const value=current(s),states=card.graph.booleanLabels;setTextIfChanged(card.labels[i],s.label+': '+(states&&typeof value==='boolean'?states[Number(value)]:format(value,'',card.graph.precision||2)))});
    if(card.noteKey!==loadedKey){
     const missing=[],zero=[];
     for(const source of card.graph.lines){const samples=series(source).values.filter(valid);if(!samples.length)missing.push(source.label);else if(card.graph.checkZero&&samples.every(value=>value===0))zero.push(source.label)}

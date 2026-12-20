@@ -615,7 +615,8 @@ http.serve_forever()`],{env:{...process.env,RV_DATA:dir,RV_INGRESS_ONLY:'0'},std
   for(const scheme of PARTS.includes('main')?SCHEMES:[]){
    const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,isMobile:true,colorScheme:scheme,reducedMotion:'reduce'}),page=await context.newPage(),errors=[],tiles=[],stubbed=[];
    page.on('pageerror',error=>errors.push(error.message));await context.addInitScript(hookMaps);
-   page.on('request',request=>{if(request.url().startsWith(OFM))tiles.push(request.url())});
+   let themeProbe=false;const probeTiles=[];
+   page.on('request',request=>{if(request.url().startsWith(OFM))(themeProbe?probeTiles:tiles).push(request.url())});
    if(REAL)page.on('console',message=>{if(message.type()==='error')console.log('maps: console',message.text().slice(0,200))});
    else await context.route(OFM+'**',route=>{
     const url=route.request().url();stubbed.push(url);const style=url===SIMPLE_LIGHT?['light']:Object.entries(STYLE_OF).find(([,u])=>url===u);
@@ -681,23 +682,47 @@ http.serve_forever()`],{env:{...process.env,RV_DATA:dir,RV_INGRESS_ONLY:'0'},std
    };
    const driveClosed=()=>page.waitForFunction(()=>!document.getElementById('driveMap').open&&!document.querySelector('#driveMap canvas.maplibregl-canvas'));
    async function replayAndBack(target,play,{systemBack=false}={}){
+    await play.scrollIntoViewIfNeeded();
     const from=page.url(),url=await play.evaluate(link=>link.href);
     await page.evaluate(target=>{
      const root=document.querySelector(target),map=rvTestMaps.findLast(m=>root.contains(m.getContainer()));
      map.panBy([22,-16],{animate:false});
-     window.retainedMap={map,center:map.getCenter(),zoom:map.getZoom(),gl:map.rvGl};
+     const list=root.querySelector('.drive-map-list,#logMapRows');
+     window.retainedMap={map,center:map.getCenter(),zoom:map.getZoom(),gl:map.rvGl,library:root.closest('.library-page'),
+      list,scroll:list.scrollTop,marked:list.querySelector('.is-map-marked'),preview:document.querySelector('.route-map-button')};
     },target);
     await play.tap();await page.waitForURL(url);
     assert(await page.evaluate(()=>{
-     const {map,gl}=retainedMap;
-     return map.getContainer().closest('.library-page').hidden&&(!gl||!matchMedia('(pointer:coarse)').matches||!map.rvGl);
+     const {map,gl,library}=retainedMap;
+     return library.hidden&&!library.isConnected&&map.getContainer().closest('.library-page')===library&&(!gl||!matchMedia('(pointer:coarse)').matches||!map.rvGl);
     }),'the hidden library retains Leaflet and releases the touch device WebGL layer');
-    if(systemBack)await page.goBack();else await page.locator('.app-bar .back').tap();
+    if(systemBack){
+     themeProbe=true;await page.evaluate(()=>RoadViewerTheme.set('dark'));
+     await page.waitForFunction(()=>RoadViewerTheme.theme()==='dark');
+     await page.goBack();
+    }else await page.locator('.app-bar .back').tap();
     await page.waitForURL(from);
     assert(await page.evaluate(target=>{
      const root=document.querySelector(target),{map,center,zoom}=retainedMap;
      return rvTestMaps.findLast(m=>root.contains(m.getContainer()))===map&&map.getCenter().distanceTo(center)<.5&&map.getZoom()===zoom;
     },target),'back keeps the same map, center and zoom');
+    const waitTiles=tone=>page.waitForFunction(tone=>{
+     const {map}=retainedMap,box=map.getContainer(),canvas=map.rvGl?.getCanvas();
+     return box.dataset.tiles===tone&&box.offsetWidth&&box.offsetHeight&&canvas?.width&&canvas.height;
+    },tone);
+    await waitTiles(systemBack?'dark':scheme);
+    assert(await page.evaluate(target=>{
+     const {library,list,scroll,marked,preview}=retainedMap,root=document.querySelector(target);
+     return library===document.querySelector('.library-page')&&(!preview||preview.isConnected)&&list.isConnected&&
+      Math.abs(list.scrollTop-scroll)<2&&list.querySelector('.is-map-marked')===marked&&
+      (target!=='#driveMap'||root.open&&root.contains(document.activeElement));
+    },target),'same library, sheet, selection and modal focus');
+    if(systemBack){
+     if(!REAL)await page.waitForFunction(()=>retainedMap.map.rvGl.getStyle()?.name==='fixture-dark');
+     await page.evaluate(()=>RoadViewerTheme.set('auto'));await waitTiles(scheme);
+     assert(probeTiles.includes(STYLE_OF.dark));themeProbe=false;
+    }
+    await page.evaluate(()=>{delete window.retainedMap});
    }
    // The geometry that matters: the map stays on screen above the sheet and the marked line lies inside it.
    const layout=()=>page.evaluate(()=>{

@@ -1,6 +1,6 @@
 const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('playwright');
 const {settleLayout}=require('./browser-helpers.cjs');
-const frames=Array.from({length:41},(_,id)=>({t:id/20,id,valid:true,egoSpeedKph:40+id,lanes:[],edges:[],lp:[],es:[],leads:[],
+const frames=Array.from({length:41},(_,id)=>({t:id/20,id,valid:true,egoSpeedKph:40+id,lanes:[],edges:[],lp:[.1,.2,.3,.4].map(n=>n+id/100),laneY0:[id===14?null:id/10,1,-1,-2],es:[],leads:[],
  radarTargets:[{group:'center',index:0,x:20+id,y:0,yRel:0,vRel:-1,trackId:1,radar:true}],
  liveTracksValid:true,liveTracksDeltaMs:2,liveTracks:[{trackId:1,x:30+id,y:0,yRel:0,vRel:-1,source:'radar',trackState:'tracked',measured:true}],
  roadSignals:{blindspotLeft:true},overlay:{lanes:[],edges:[],path:[[.5,.6],[.5,.9]],markers:[]}}));
@@ -9,11 +9,83 @@ async function serve(route){
  if(p.endsWith('/bookmarks'))return route.fulfill({json:{bookmarks:[]}});
  if(p.endsWith('/telemetry'))return route.fulfill({status:404,json:{error:'none'}});
  if(p==='/api/logs')return route.fulfill({json:{logs:[]}});
- if(p.endsWith('/data'))return route.fulfill({json:{route:'test',key:'render-audit',duration:2,warnings:[],video:{start:0,duration:2},frames}});
+ if(p.endsWith('/data'))return route.fulfill({json:{route:'test',key:'render-audit',timelineStartedAt:1762400000,duration:2,warnings:[],video:{start:0,duration:2},frames}});
  if(p.endsWith('/video'))return route.fulfill({body:fs.readFileSync(process.env.RV_TEST_VIDEO||'/tmp/roadviewer-test.mp4'),contentType:'video/mp4'});
  const name=p.startsWith('/view/')?'index.html':p.replace('/assets/','');
  if(name==='app.js'&&process.env.RV_AUDIT_BASELINE)return route.fulfill({body:require('child_process').execFileSync('git',['show','HEAD:roadviewer/app/web/app.js']),contentType:'application/javascript'});
  return route.fulfill({body:fs.readFileSync('roadviewer/app/web/'+name),contentType:name.endsWith('.html')?'text/html':name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':name.endsWith('.png')?'image/png':'image/svg+xml'});
+}
+async function checkReadouts(page){
+ const selectors=['#time .time-now','#recordedTime','#egoSpeed','#frame','#lane0','#left','#right','#lane3','.bookmark-time'];
+ const cdp=await page.context().newCDPSession(page);
+ await cdp.send('Accessibility.enable');
+ const seek=async time=>{
+  await page.evaluate(time=>setTime(time),time);
+  await page.waitForFunction(time=>!v.seeking&&Math.abs(v.currentTime-time)<.001,time);
+ };
+ await seek(0);
+ await page.locator('#laneTab').click();
+ assert.equal(await page.locator('#lane0').textContent(),'10.0%');
+ await page.evaluate(selectors=>{
+  window.readoutAudit=selectors.map(selector=>{
+   const matches=document.querySelectorAll(selector),el=matches[0],node=el?.firstChild;
+   if(matches.length!==1||node?.nodeType!==Node.TEXT_NODE||node.nextSibling)throw Error(selector);
+   const records=[],observer=new MutationObserver(batch=>records.push(...batch));
+   observer.observe(el,{subtree:true,characterData:true,childList:true});
+   return {selector,el,node,initial:node.data,observer,records};
+  });
+  toggle();
+ },selectors);
+ await page.waitForFunction(()=>t>=1.2);
+ const changes=await page.evaluate(()=>{
+  pause();
+  const results=readoutAudit.map(({selector,el,node,initial,observer,records})=>{
+   records.push(...observer.takeRecords());observer.disconnect();
+   return {selector,same:el.isConnected&&el===document.querySelector(selector)&&node===el.firstChild&&!node.nextSibling,
+    changed:node.data!==initial,writes:records.filter(r=>r.type==='characterData').length,children:records.filter(r=>r.type==='childList').length};
+  });
+  delete window.readoutAudit;return {results,time:t};
+ });
+ assert(changes.time<2);
+ for(const r of changes.results)assert(r.same&&r.changed&&r.writes>0&&!r.children,JSON.stringify(r));
+ assert.match(await page.locator('.bookmark-time').textContent(),/^0:01\./);
+ await seek(1.25);
+ const local=await page.evaluate(()=>new Date(1762400001000).toTimeString().slice(0,8));
+ const expected=['0:01.25',local,'65.0','FRAME 25','35.0%','45.0%','55.0%','65.0%'];
+ assert.deepEqual(await page.evaluate(s=>s.map(q=>document.querySelector(q).textContent),selectors.slice(0,-1)),expected);
+ assert.equal(await page.locator('#recordedTime').getAttribute('datetime'),new Date(1762400001000).toISOString());
+ assert.equal(await page.locator('#time .time-total').textContent(),'0:02.00');
+ const tree=async()=>(await cdp.send('Accessibility.getFullAXTree')).nodes.filter(n=>!n.ignored);
+ const nodes=await tree(),button=nodes.find(n=>n.role.value==='button'&&n.name.value==='0:01.25 / 0:02.00 · 눌러서 전체 길이 표시/숨기기');
+ assert.equal(button?.properties.find(p=>p.name==='pressed')?.value.value,'false');
+ const slider=nodes.find(n=>n.role.value==='slider'&&n.name.value==='구간 시간');
+ assert(Math.abs(slider?.value.value-1.25)<.001);
+ const exposed=(nodes,text)=>nodes.some(n=>n.role.value==='StaticText'&&n.name.value===text);
+ for(const text of expected.slice(1))assert(exposed(nodes,text),'missing accessible readout '+text);
+ await page.locator('#bookmarkOpen').click();
+ assert.equal(await page.locator('.bookmark-time').textContent(),'0:01.25');
+ await page.locator('.bookmark-title').fill('test');
+ await seek(.5);
+ assert.equal(await page.locator('.bookmark-time').textContent(),'0:01.25');
+ await page.locator('.bookmark-now').click();
+ assert.equal(await page.locator('.bookmark-time').textContent(),'0:00.50');
+ assert(exposed(await tree(),'0:00.50'));
+ await page.locator('.bookmark-close').click();await cdp.detach();
+ const transitions=await page.evaluate(()=>{
+  const el=document.createElement('div'),observer=new MutationObserver(()=>{});
+  setTextIfChanged(el,0);const zero=el.textContent;
+  observer.observe(el,{subtree:true,characterData:true,childList:true});
+  setTextIfChanged(el,'0');const writes=observer.takeRecords().length;observer.disconnect();
+  setTextIfChanged(el,null);const empty=!el.firstChild;
+  el.append('a',document.createElement('small'));setTextIfChanged(el,'b');
+  const lane=document.getElementById('lane0'),mode=document.getElementById('boundaryDistance');
+  mode.click();const unit=lane.querySelector('small.unit');setTime(.6);
+  const reused=!!unit&&unit===lane.lastChild;
+  setTime(.7);const missing=lane.textContent;mode.click();
+  return {zero,writes,empty,mixed:el.innerHTML,reused,missing,probability:lane.innerHTML};
+ });
+ assert.deepEqual(transitions,{zero:'0',writes:0,empty:true,mixed:'b',reused:true,missing:'—',probability:'24.0%'});
+ console.log('READOUTS '+JSON.stringify(changes));
 }
 (async()=>{
  const browser=await chromium.launch({headless:true});
@@ -117,6 +189,7 @@ async function serve(route){
    assert(Math.abs(s.value-s.t)<1e-3,`#seek value synced at ${s.t}: ${JSON.stringify(s)}`);
    assert(Math.abs(s.width-s.expectedW)<=1.5,`#seekPlayed visual width matches ratio at ${s.t}: ${JSON.stringify(s)}`);
   }
+  await checkReadouts(page);
   assert.deepEqual(errors,[]);console.log('PASS: map labels by priority in traffic, folded tables, current values on open, row/cell reuse and empty states; fullscreen map suppression, live overlay/HUD and redraw on exit');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

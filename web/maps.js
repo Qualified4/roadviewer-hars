@@ -1020,6 +1020,7 @@
     if(!coarse.matches||!map.rvGlLayer)continue;
     map.rvStyleRequest=null;map.rvStyleApplied=null;map.rvStyleRetry?.cancel();
     map.removeLayer(map.rvGlLayer);map.rvGl=null;map.rvGlLayer=null;
+    map.rvSymbols=[];
    }
   });
   if(typeof onPageResume==='function')onPageResume(()=>{

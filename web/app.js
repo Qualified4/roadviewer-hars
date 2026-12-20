@@ -182,7 +182,7 @@ let timeTotal=false;try{timeTotal=localStorage.getItem('roadviewer-time-total')=
 let timeLabelAt=-Infinity;
 function renderTime(lazy=false){
  const el=$('time'),now=clock(t),total=clock(data?.duration||0),pressed=String(timeTotal),at=performance.now();
- if(el.children[0].textContent!==now)el.children[0].textContent=now;if(el.children[1].textContent!==total)el.children[1].textContent=total;
+ setTextIfChanged(el.children[0],now);setTextIfChanged(el.children[1],total);
  if(el.getAttribute('aria-pressed')!==pressed)el.setAttribute('aria-pressed',pressed);
  if(lazy&&at-timeLabelAt<1000)return;timeLabelAt=at;
  const label=`${now} / ${total} · 눌러서 전체 길이 표시/숨기기`;if(el.getAttribute('aria-label')!==label){el.title=label;el.setAttribute('aria-label',label)}
@@ -207,7 +207,7 @@ function renderRecordedTime(){
  if(second===null){recordedTime.textContent='';recordedTime.removeAttribute('datetime');return}
  const date=new Date(second*1000),pad=n=>String(n).padStart(2,'0');
  recordedTime.dateTime=date.toISOString();
- recordedTime.textContent=`${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+ setTextIfChanged(recordedTime,`${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`);
 }
 v.addEventListener('timeupdate',renderRecordedTime);
 let playedRatio='';
@@ -894,7 +894,14 @@ readMapPalette();
 window.addEventListener('rv:themechange',()=>{readMapPalette();renderedFrame='';render()});
 const targetStyle={center:{label:'중앙',color:'#d09aff',toggle:'radarCenter'},left:{label:'왼쪽',color:'#ffda76',toggle:'radarLeft'},right:{label:'오른쪽',color:'#ff91b5',toggle:'radarRight'}};
 function setAttrIfChanged(el,name,value){if(el.getAttribute(name)!==value)el.setAttribute(name,value)}
-function setTextIfChanged(el,value){if(el.textContent!==value)el.textContent=value}
+function setTextIfChanged(el,value){
+ const text=value==null?'':String(value);
+ if(el.textContent===text)return;
+ // Keep the accessibility tree stable for simple readouts. Mixed content still needs replacement.
+ const node=el.firstChild;
+ if(text!==''&&node?.nodeType===Node.TEXT_NODE&&!node.nextSibling)node.data=text;
+ else el.textContent=text;
+}
 function setHiddenIfChanged(el,value){if(el.hidden!==value)el.hidden=value}
 const wheelTextures=['','_critical'].map(suffix=>new URL(`../../assets/carrot_wheel${suffix}.png`,location.href).href);
 function renderSteering(f){
@@ -1181,7 +1188,7 @@ function renderDriveHud(frame,available){
   if(gear.getAttribute('aria-label')!==label){
    const slot=['P','R','N'].includes(letter)?letter:letter?'D':'';
    gear.dataset.position=slot;
-   $('videoGearLetter').textContent=slot==='D'?letter:'D';$('videoGearStep').textContent=stepText.slice(0,2);
+   setTextIfChanged($('videoGearLetter'),slot==='D'?letter:'D');setTextIfChanged($('videoGearStep'),stepText.slice(0,2));
    gear.setAttribute('aria-label',label);
   }
  }
@@ -1584,21 +1591,21 @@ function updateValueRows(body,values,empty,columns,colors=[]){
   values.forEach((value,j)=>{
    const cell=row.cells[j]||row.insertCell(),text=String(value);
    const span=values.length===1?columns:1;if(cell.colSpan!==span)cell.colSpan=span;
-   if(cell.textContent!==text)cell.textContent=text;
+   setTextIfChanged(cell,text);
    if(j===0){const color=colors[i]||'';if(cell.dataset.color!==color){cell.style.color=color;cell.dataset.color=color}}
   });
  });
 }
 function renderRadarValues(f,valid,rawTargets,rawVisible){
  const radar=$('radarRows'),raw=$('rawRows');
- const count=`· ${rawTargets.length}개`;if($('rawCount').textContent!==count)$('rawCount').textContent=count;
+ const count=`· ${rawTargets.length}개`;setTextIfChanged($('rawCount'),count);
  if(!roadShown())return;  // drawn again when the 주행 상황 tab or the panel comes back
  if(radar.closest('details').open){
   const targets=valid?(f.radarTargets||[]):[];
   updateValueRows(radar,targets.map(target=>[targetStyle[target.group].label+' '+(target.index+1),target.x.toFixed(2),target.yRel.toFixed(2),target.vRel.toFixed(2),target.radar?'예':'아니오',target.trackId]),'이 시점에 유효한 중앙·좌우 차량이 없습니다.',6,targets.map(target=>tone(targetStyle[target.group].color)));
  }
  if(raw.closest('details').open){
-  $('rawTiming').textContent=rawVisible?`메시지 시각 차이 ${f.liveTracksDeltaMs.toFixed(1)}ms`:'이 시점의 유효한 liveTracks 메시지가 없습니다.';
+  setTextIfChanged($('rawTiming'),rawVisible?`메시지 시각 차이 ${f.liveTracksDeltaMs.toFixed(1)}ms`:'이 시점의 유효한 liveTracks 메시지가 없습니다.');
   updateValueRows(raw,rawTargets.map(target=>[target.trackId,target.x.toFixed(2),target.yRel.toFixed(2),target.vRel.toFixed(2),target.measured?'예':'아니오',target.source,target.trackState]),'표시할 liveTracks 감지점이 없습니다.',7);
  }
 }
