@@ -1,3 +1,9 @@
+## 2.8.23
+
+- Playback now reuses text nodes for time, speed, frame, lane and other readings to avoid rebuilding the accessibility tree on text updates.
+- Opening playback from the library detaches the hidden library from the document. Returning reconnects it and restores scrolling, focus, map and disclosure states.
+- On touch devices, releasing the GL map layer also clears its symbol cache.
+
 ## 2.8.22
 
 - The progress bar now uses `scaleX`, and the minimap caches its dimensions to avoid forcing a layout recalculation on every playback frame.
