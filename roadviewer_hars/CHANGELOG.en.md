@@ -1,3 +1,8 @@
+## 2.8.22
+
+- The progress bar now uses `scaleX`, and the minimap caches its dimensions to avoid forcing a layout recalculation on every playback frame.
+- On phones and tablets, the minimap and robot face now refresh at up to 30 Hz during playback. Both update immediately when playback pauses or ends. Desktop refresh rates are unchanged.
+
 ## 2.8.21
 
 - Restored cleanup of temporary URLs for fully downloaded videos when leaving playback or switching videos.
