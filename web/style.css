@@ -172,7 +172,7 @@ i.model-path{background:var(--map-path)}
 .seekbar{position:relative;margin:10px 0 6px}
 .seek-track{position:absolute;left:8px;right:8px;top:10px;height:4px;border-radius:2px;background:var(--track);box-shadow:var(--track-shadow);overflow:hidden;pointer-events:none}
 #videoBuffered span{position:absolute;top:0;height:100%;background:color-mix(in srgb,var(--muted) 45%,transparent)}
-#seekPlayed{position:absolute;inset:0 auto 0 0;width:0;background:var(--accent)}
+#seekPlayed{position:absolute;inset:0;width:100%;transform-origin:left center;transform:scaleX(0);background:var(--accent);will-change:transform}
 .replay-page .seekbar #seek{position:relative;display:block;width:100%;height:24px;min-height:24px;margin:0;padding:0;appearance:none;-webkit-appearance:none;background:transparent;touch-action:none}
 #seek::-webkit-slider-runnable-track{height:4px;background:transparent}
 #seek::-moz-range-track{height:4px;background:transparent}

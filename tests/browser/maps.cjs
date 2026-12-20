@@ -384,6 +384,84 @@ async function assertMiniCarUpdates(page){
  },result.at);
  console.log('PASS: the small map skips unchanged car positions and fills a new style');
 }
+async function assertMiniPlaybackPerformance(page,{throttled}){
+ await page.waitForFunction(()=>!!window.rvTestMini?.getSource('rv-car'));
+ const result=await page.evaluate(async()=>{
+  const map=rvTestMini,source=map.getSource('rv-car'),box=map.getContainer();
+  const surface=document.querySelector('#videoMap .video-map-surface'),hud=document.querySelector('.video-hud');
+  const play=document.getElementById('play'),seek=document.getElementById('seek');
+  const origJumpTo=map.jumpTo,origSetData=source.setData;
+  const nextFrame=()=>new Promise(requestAnimationFrame);
+  const waitFrames=async n=>{for(let i=0;i<n;i++)await nextFrame()};
+
+  // 1) Stopped with no changes: 0 jumpTo and 0 setData calls.
+  if(play.dataset.playing==='true')play.click();
+  seek.value='14';seek.dispatchEvent(new Event('input'));
+  await waitFrames(4);
+  let idleJumpTo=0,idleSetData=0;
+  map.jumpTo=function(...args){idleJumpTo++;return origJumpTo.apply(this,args)};
+  source.setData=function(...args){idleSetData++;return origSetData.apply(this,args)};
+  await waitFrames(10);
+  map.jumpTo=origJumpTo;source.setData=origSetData;
+
+  // 2) Steady playback: 0 DOM layout reads on map container/surface/hud, and ~30 Hz throttle on pointer:coarse only.
+  play.click();
+  const from=seek.valueAsNumber;
+  for(let i=0;i<40&&seek.valueAsNumber<=from;i++)await nextFrame();
+  // Let initial play-state class/layout changes settle before measuring the steady window.
+  await waitFrames(4);
+  const reads={boxW:0,boxH:0,surfW:0,surfH:0,hudTop:0,hudH:0};
+  const wrap=(el,prop,key)=>{
+   const proto=Object.getPrototypeOf(el);
+   const desc=Object.getOwnPropertyDescriptor(Element.prototype,prop)||Object.getOwnPropertyDescriptor(HTMLElement.prototype,prop)||Object.getOwnPropertyDescriptor(proto,prop);
+   Object.defineProperty(el,prop,{configurable:true,get(){reads[key]++;return desc.get.call(this)}});
+  };
+  let playJumpTo=0,playFrames=0,advancedFrames=0,lastSeek=seek.valueAsNumber;
+  const started=performance.now();
+  wrap(box,'clientWidth','boxW');wrap(box,'clientHeight','boxH');
+  wrap(surface,'clientWidth','surfW');wrap(surface,'clientHeight','surfH');
+  wrap(hud,'offsetTop','hudTop');wrap(hud,'offsetHeight','hudH');
+  map.jumpTo=function(...args){playJumpTo++;return origJumpTo.apply(this,args)};
+  try{
+   while(performance.now()-started<650){
+    await nextFrame();playFrames++;
+    if(seek.valueAsNumber!==lastSeek){advancedFrames++;lastSeek=seek.valueAsNumber}
+   }
+  }finally{
+   for(const [el,prop] of [[box,'clientWidth'],[box,'clientHeight'],[surface,'clientWidth'],[surface,'clientHeight'],[hud,'offsetTop'],[hud,'offsetHeight']])delete el[prop];
+   map.jumpTo=origJumpTo;
+  }
+  const elapsedMs=performance.now()-started,advanced=seek.valueAsNumber-from;
+  if(play.dataset.playing==='true')play.click();
+  await waitFrames(2);
+
+  // 3) Explicit seek updates immediately (bypasses throttle).
+  let seekJumpTo=0;
+  map.jumpTo=function(...args){seekJumpTo++;return origJumpTo.apply(this,args)};
+  try{
+   seek.value='18';seek.dispatchEvent(new Event('input'));
+   await waitFrames(2);
+  }finally{map.jumpTo=origJumpTo}
+
+  return {coarse:matchMedia('(pointer:coarse)').matches,idleJumpTo,idleSetData,reads,playJumpTo,playFrames,advancedFrames,elapsedMs,advanced,seekJumpTo};
+ });
+ const info=JSON.stringify({throttled,...result});
+ assert.equal(result.coarse,throttled,'pointer:coarse matches expectation '+info);
+ assert.equal(result.idleJumpTo,0,'no jumpTo while paused without changes '+info);
+ assert.equal(result.idleSetData,0,'no setData while paused without changes '+info);
+ assert(result.advanced>.3,'playback advanced during steady window '+info);
+ assert(result.playJumpTo>0,'minimap updated during playback '+info);
+ const totalReads=Object.values(result.reads).reduce((a,b)=>a+b,0);
+ assert.equal(totalReads,0,'zero synchronous layout reads on map container/surface/hud during steady playback '+info);
+ if(throttled){
+  const maxJumpTo=Math.ceil(result.elapsedMs/32.3)+2;
+  assert(result.playJumpTo<=maxJumpTo,`mobile 30 Hz minimap throttle (${result.playJumpTo} <= ${maxJumpTo}) `+info);
+ }else{
+  assert(result.playJumpTo>=Math.max(1,Math.floor(result.advancedFrames*.8)),`desktop unthrottled minimap (${result.playJumpTo} >= ${Math.floor(result.advancedFrames*.8)}) `+info);
+ }
+ assert(result.seekJumpTo>=1,'seek updates minimap immediately '+info);
+ console.log(`PASS: minimap steady playback (${throttled?'mobile 30Hz':'desktop unthrottled'}) has 0 layout reads, 0 idle calls, and immediate seek `+info);
+}
 async function assertExpandedFade(page,mini){
  const probe=await page.addStyleTag({content:`
   #videoStage{background:#000}
@@ -1394,6 +1472,8 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    await settleLayout(page);
    await assertMiniClose(page,'close after the stage resizes');
    await seek(14);await waitSeek(page,14,.02);
+   await assertMiniPlaybackPerformance(page,{throttled:false});
+   await seek(14);await waitSeek(page,14,.02);
    const geometry=()=>page.locator('#videoStage').boundingBox();
    const frame=await geometry();
    await assertMiniOpen(page);
@@ -1482,6 +1562,7 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    await settleLayout(page);
    await assertMiniPixelRatio(page);
    await assertMiniCarUpdates(page);
+   await assertMiniPlaybackPerformance(page,{throttled:true});
    assert.deepEqual(errors,[]);
    await context.close();
   }

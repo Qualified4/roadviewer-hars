@@ -1090,8 +1090,12 @@
    if(!sameDrive(entry)){destroyParked(slot);return null}
    replayPool.parked.delete(slot);globalThis.clearTimeout(entry.timer);return entry;
   }
+  let hudClassWatch=null,hudPadTop=null,sizeDirty=true,maskDirty=true;
+  const coarse=matchMedia('(pointer:coarse)'),MINI_THROTTLE_MS=32.3;
+  let lastMiniAt=-Infinity,pendingMiniUpdate=false,pendingMiniDt=0,pendingMiniSnap=false;
   if(typeof onPageDispose==='function')onPageDispose(()=>{
    disposed=true;trackRequest?.abort();replayRetry.cancel();miniRetry.cancel();smallRetry.cancel();
+   hudClassWatch?.disconnect();
    for(const [slot,target] of [['big',big],['small',small]]){
     if(!target)continue;
     if(globalThis.__rvNavNext==='replay'&&driveKey)parkTarget(slot,target);
@@ -1127,7 +1131,7 @@
    }
    replayHeading=null;
    if(small){small.zoom=undefined;drawMiniRoute()}
-   lastKey='';
+   lastKey='';pendingMiniUpdate=false;pendingMiniDt=0;pendingMiniSnap=false;lastMiniAt=-Infinity;
    // The 지도 tab appears once this segment has a track; a saved 지도 tab (telemetry.js fell back to 주행 상황) returns.
    mapTab.hidden=false;let saved=null;try{saved=localStorage.getItem('roadviewer-analysis-tab')}catch{}
    if(saved==='map')window.selectAnalysisTab?.('map',false);syncMini();
@@ -1472,9 +1476,22 @@
    const key=pos.index+':'+pos.k.toFixed(4),moved=force||key!==lastKey||previous?.marker!==replayHeading.marker;lastKey=key;
    if(big&&mode==='map'&&moved)draw(big,pos,force);
    if(!small||mini.hidden||small.map.rvContextLost)return;
-   if(previous!==replayHeading||small.dirty||cameraTween)followMini(pos,dt,now);
+   const changed=previous!==replayHeading;
+   const immediate=force||small.dirty||!!cameraTween;
+   if(changed){
+    if(dt===null){pendingMiniSnap=true;pendingMiniDt=0}
+    else if(!pendingMiniSnap)pendingMiniDt+=dt;
+    pendingMiniUpdate=true;
+   }
+   if(!immediate&&!pendingMiniUpdate)return;
+   const isPlaying=typeof playing!=='undefined'&&playing;
+   if(coarse.matches&&isPlaying&&!immediate&&!pendingMiniSnap&&now-lastMiniAt<MINI_THROTTLE_MS)return;
+   const followDt=pendingMiniSnap?null:pendingMiniDt;
+   pendingMiniUpdate=false;pendingMiniDt=0;pendingMiniSnap=false;
+   lastMiniAt=now;
+   followMini(pos,followDt,now);
   }
-  window.addEventListener('rv:replayseek',()=>{replayHeading=null;lastKey='';if(small)small.zoom=undefined});
+  window.addEventListener('rv:replayseek',()=>{replayHeading=null;lastKey='';pendingMiniUpdate=false;pendingMiniDt=0;pendingMiniSnap=false;lastMiniAt=-Infinity;if(small)small.zoom=undefined});
   const loop=now=>{
    if(route&&current>=0&&hasVideo()!==miniVideo)syncMini();
    if((big&&mode==='map')||(small&&!mini.hidden))update(false,now);
@@ -1694,7 +1711,12 @@
   const radians=Math.PI/180;
   function smallPadding(width,height){
    // Keep the vehicle below the HUD and in the darker part of the corner fade.
-   return {top:Math.min(height*.22,hud.offsetTop+hud.offsetHeight+12),bottom:0,left:width*.4,right:0};
+   if(hudPadTop===null){
+    const h=hud.offsetHeight,raw=hud.offsetTop+h+12;
+    if(h>0)hudPadTop=raw;
+    return {top:Math.min(height*.22,raw),bottom:0,left:width*.4,right:0};
+   }
+   return {top:Math.min(height*.22,hudPadTop),bottom:0,left:width*.4,right:0};
   }
   function miniSize(){
    if(large)return [stage.clientWidth,stage.clientHeight];
@@ -1738,7 +1760,7 @@
    const [width,height]=small.held;
    mini.style.setProperty('--vmap-bleed','0px');
    box.classList.add('is-held');box.style.width=width+'px';box.style.height=height+'px';
-   resizeMini();
+   sizeDirty=true;resizeMini(true);
   }
   // The moving map draws into a lighter buffer. At rest it uses the same cap as the other maps.
   const miniPixelRatio=()=>Math.min(window.devicePixelRatio||1,small?.held?1.5:2);
@@ -1767,8 +1789,9 @@
    const {from,size}=tween,center=lngLat(pos),pitch=large?0:56;
    const bearing=large?0:replayHeading.camera,zoom=large?FOLLOW_ZOOM:small.zoom;
    if(!tween.duration||tween.ending){
-    cameraTween=null;maskBlend=Number(large);releaseCanvas();resizeMini();
-    const {clientWidth,clientHeight}=map.getContainer();
+    cameraTween=null;maskBlend=Number(large);releaseCanvas();sizeDirty=true;maskDirty=true;resizeMini(true);
+    const clientWidth=small.width>0?small.width:map.getContainer().clientWidth;
+    const clientHeight=small.height>0?small.height:map.getContainer().clientHeight;
     map.jumpTo({center,pitch,bearing,zoom,padding:large?flatPadding:smallPadding(clientWidth,clientHeight)});
     if(large)setExpandedInput(true);
     watchConversion();
@@ -1821,7 +1844,8 @@
     resizeMini();
     const center=lngLat(pos);
     if(!large){
-     const {clientWidth,clientHeight}=map.getContainer();
+     const clientWidth=small.width>0?small.width:map.getContainer().clientWidth;
+     const clientHeight=small.height>0?small.height:map.getContainer().clientHeight;
      map.jumpTo({center,pitch:56,bearing:replayHeading.camera,zoom:small.zoom,padding:smallPadding(clientWidth,clientHeight)});
     }else if(miniFollowing&&!map.isMoving()){
      const at=map.getCenter();
@@ -1861,6 +1885,7 @@
      scrollZoom:false,doubleClickZoom:false,keyboard:false,renderWorldCopies:false,
     });
     small={map,fov:map.getVerticalFieldOfView(),dirty:true,handlers:[],abort:new AbortController(),appliedStyle:reused?.styleKey};
+    sizeDirty=true;maskDirty=true;hudPadTop=null;
     smallRetry.reset();
     const ready=()=>{drawMiniCar();paintMiniRoute();small.dirty=true;if(selection)showPreview(selection)};
     if(!reused)watchMapContext(map,()=>map.fire('rv:contextrestored'));
@@ -1906,8 +1931,11 @@
   const surface=mini.querySelector('.video-map-surface');
   let maskWidth=0,maskHeight=0,maskBlend=0,lastMaskBlend=-1;
   function updateMiniMask(){
+   if(!maskDirty&&!cameraTween&&maskWidth>0&&maskHeight>0&&maskBlend===lastMaskBlend)return;
    const w=surface.clientWidth,h=surface.clientHeight;
-   if(!w||!h||(w===maskWidth&&h===maskHeight&&maskBlend===lastMaskBlend))return;
+   if(!w||!h)return;
+   maskDirty=false;
+   if(w===maskWidth&&h===maskHeight&&maskBlend===lastMaskBlend)return;
    maskWidth=w;maskHeight=h;lastMaskBlend=maskBlend;
    const short=Math.min(w,h),b=maskBlend;
    const collapsedBlur=short*.16,expandedBlur=Math.min(5,short*.012);
@@ -1935,15 +1963,18 @@
    if(!on&&(large||cameraTween))setLarge(false,true);
    mini.hidden=!on;stage.classList.toggle('has-video-map',on);
    if(on&&!document.body.hidden){
-    layoutDirty=true;
+    layoutDirty=true;sizeDirty=true;maskDirty=true;hudPadTop=null;
     if(small)small.dirty=true;else if(!smallRetry.pending)ensureSmall();
    }
   }
-  function resizeMini(){
+  function resizeMini(force=false){
    if(!small||mini.hidden)return false;
-   const box=small.map.getContainer(),width=box.clientWidth,height=box.clientHeight;
    const {map}=small,ratio=miniPixelRatio(),sharpness=!!map.setPixelRatio&&map.getPixelRatio()!==ratio;
-   if(!width||!height||(!sharpness&&small.width===width&&small.height===height))return false;
+   if(!force&&!sizeDirty&&!sharpness&&small.width>0&&small.height>0)return false;
+   const box=map.getContainer(),width=box.clientWidth,height=box.clientHeight;
+   if(!width||!height)return false;
+   sizeDirty=false;
+   if(!sharpness&&small.width===width&&small.height===height)return false;
    small.width=width;small.height=height;
    // setPixelRatio also resizes the map to its container.
    if(sharpness)map.setPixelRatio(ratio);else map.resize();
@@ -1951,7 +1982,8 @@
   }
   const resizeWatch=new ResizeObserver(entries=>{
    if(mini.hidden||document.body.hidden)return;
-   if(entries.some(({target})=>target!==mini))layoutDirty=true;
+   if(entries.some(({target})=>target!==mini)){layoutDirty=true;hudPadTop=null}
+   if(!cameraTween){sizeDirty=true;maskDirty=true}
    if(small){
     if(layoutDirty||!cameraTween)small.dirty=true;
    }else{
@@ -1960,9 +1992,17 @@
    }
   });
   resizeWatch.observe(stage);resizeWatch.observe(mini);resizeWatch.observe(hud);
+  hudClassWatch=new MutationObserver(()=>{
+   if(mini.hidden||document.body.hidden)return;
+   hudPadTop=null;if(small)small.dirty=true;
+  });
+  const pageRoot=stage.closest('.replay-page')||stage.ownerDocument.body;
+  if(pageRoot instanceof Node)hudClassWatch.observe(pageRoot,{attributes:true,attributeFilter:['class']});
+  const cameraPanel=stage.closest('.camera-panel');
+  if(cameraPanel instanceof Node)hudClassWatch.observe(cameraPanel,{attributes:true,attributeFilter:['class']});
   addEventListener('pageshow',syncMini);
   miniToggle.addEventListener('change',()=>{smallRetry.reset();syncMini()});
-  addEventListener('fullscreenchange',()=>{layoutDirty=true;if(small)small.dirty=true;applyMiniStyle()});
+  addEventListener('fullscreenchange',()=>{layoutDirty=true;sizeDirty=true;maskDirty=true;hudPadTop=null;if(small)small.dirty=true;applyMiniStyle()});
   function setExpandedInput(enabled){
    const map=small.map,canvas=map.getCanvas();
    for(const handler of [map.scrollZoom,map.keyboard]){
@@ -1982,7 +2022,7 @@
    openMap.hidden=large;openMap.setAttribute('aria-expanded',String(large));controls.hidden=!large;
    credit.open=false;
    setExpandedInput(false);setMiniFollow(true);showPreview(null);
-   layoutDirty=true;
+   layoutDirty=true;hudPadTop=null;
    const duration=instant||reduced()?0:MINI_TRANSITION_MS;
    cameraTween={from,duration,start:null,size:null};
    if(duration)holdCanvas();

@@ -264,7 +264,7 @@ async function assertFade(page,label){
   // Before ten seconds of log exist, its first state stands in, so no greeting plays mid-drive.
   assert(Math.abs(steps[0].now-(MONO-5))<.051,`got ${steps[0].now}`);
 
-  // Playing: one drawing per animation frame, and time never goes back.
+  // Playing on desktop (pointer: fine): unthrottled (one drawing per animation frame), and time never goes back.
   await page.evaluate(()=>setTime(.1));await takeCalls(page);
   const frames=await page.evaluate(async()=>{
    toggle();const from=t;let frames=0;
@@ -273,9 +273,65 @@ async function assertFade(page,label){
   });
   calls=await takeCalls(page);steps=calls.filter(c=>c.name==='step');
   const drawn=calls.filter(c=>c.name==='render').length;
-  assert(drawn>=frames*.8,`drawn ${drawn} times in ${frames} frames`);
+  assert(drawn>=frames*.8,`desktop unthrottled playback: drawn ${drawn} times in ${frames} frames`);
   assert(steps.every((c,i)=>!i||c.now>steps[i-1].now),'playback steps forward only');
   assert.equal(calls.filter(c=>c.name==='restart').length,0);
+
+  // Mobile/tablet (pointer: coarse): 30 Hz throttle during continuous playback, and pause/end/toggle/track-swap flush immediately.
+  const mobileVp={width:390,height:844,mobile:true,scale:3};
+  const mobile=await open(browser,mobileVp,{...payload,faceSignals:faceSignals()},{onPage:true});
+  await waitForFace(mobile.page);await record(mobile.page);
+  await mobile.page.evaluate(()=>setTime(.1));await takeCalls(mobile.page);
+  const playRun=await mobile.page.evaluate(async()=>{
+   toggle();const from=t,started=performance.now();let frames=0;
+   await new Promise(resolve=>{const count=()=>{if(t>from)frames++;if(t>=from+1||frames>600)resolve();else requestAnimationFrame(count)};count()});
+   const elapsedMs=performance.now()-started;
+   pause();return {frames,elapsedMs,pausedAt:t,coarse:matchMedia('(pointer:coarse)').matches};
+  });
+  assert.equal(playRun.coarse,true,'mobile context matches pointer:coarse');
+  let mCalls=await takeCalls(mobile.page),mSteps=mCalls.filter(c=>c.name==='step');
+  const mDrawn=mCalls.filter(c=>c.name==='render').length;
+  const maxAllowed=Math.ceil(playRun.elapsedMs/32.3)+2;
+  assert(mDrawn>0&&mDrawn<=maxAllowed,`mobile 30 Hz throttle: drawn ${mDrawn} times in ${playRun.frames} frames (${Math.round(playRun.elapsedMs)} ms, max ${maxAllowed})`);
+  assert(mDrawn>=Math.min(playRun.frames*.8,Math.max(8,Math.floor(playRun.elapsedMs/55))),`mobile drawn ${mDrawn} times in ${playRun.frames} frames (${Math.round(playRun.elapsedMs)} ms)`);
+  assert(mSteps.every((c,i)=>!i||c.now>mSteps[i-1].now),'mobile playback steps forward only');
+  assert.equal(mCalls.filter(c=>c.name==='restart').length,0);
+  assert(Math.abs(mSteps.at(-1).now-(MONO+playRun.pausedAt))<.051,`mobile pause flushes latest face sample (${mSteps.at(-1).now} vs ${MONO+playRun.pausedAt})`);
+
+  const flushes=await mobile.page.evaluate(DURATION=>{
+   const lastStep=()=>{const s=window.faceCalls.filter(c=>c.name==='step');return s.length?s.at(-1).now:null};
+   const lastRenders=()=>window.faceCalls.filter(c=>c.name==='render').length;
+   // 1) Pause within 33 ms of a render after a lazy playback tick.
+   setTime(2);toggle();window.faceCalls.length=0;
+   setTime(2.05,false,true);const beforePauseRenders=lastRenders();
+   setTime(2.08,false,true);const midPauseRenders=lastRenders();
+   pause();
+   const pauseNow=lastStep(),pauseRenders=lastRenders();
+   // 2) End of log within 33 ms of a render.
+   setTime(DURATION-.05);toggle();window.faceCalls.length=0;
+   setTime(DURATION-.02,false,true);
+   setTime(DURATION,false,true);
+   const endNow=lastStep();
+   // 3) Toggle off/on within 33 ms.
+   setTime(4);window.faceCalls.length=0;
+   const box=document.getElementById('miciFaceShow');
+   box.checked=false;box.dispatchEvent(new Event('change'));
+   setTime(4.1,false,true);
+   box.checked=true;box.dispatchEvent(new Event('change'));
+   const toggleNow=lastStep();
+   // 4) Track/data replacement within 33 ms.
+   setTime(6);window.faceCalls.length=0;
+   data={...data,faceSignals:{...data.faceSignals}};
+   setTime(6.05,false,true);
+   const swapNow=lastStep();
+   return {beforePauseRenders,midPauseRenders,pauseRenders,pauseNow,endNow,toggleNow,swapNow};
+  },DURATION);
+  assert(flushes.pauseRenders>flushes.midPauseRenders||Math.abs(flushes.pauseNow-(MONO+2.08))<1e-4,`pause flushes throttled tick: ${JSON.stringify(flushes)}`);
+  assert(Math.abs(flushes.pauseNow-(MONO+2.08))<1e-4,`pause final time matches: ${JSON.stringify(flushes)}`);
+  assert(Math.abs(flushes.endNow-(MONO+DURATION))<1e-4,`end-of-log final time matches: ${JSON.stringify(flushes)}`);
+  assert(Math.abs(flushes.toggleNow-(MONO+4.1))<1e-4,`toggle re-show flushes immediately: ${JSON.stringify(flushes)}`);
+  assert(Math.abs(flushes.swapNow-(MONO+6.05))<1e-4,`track replacement flushes immediately: ${JSON.stringify(flushes)}`);
+  assert.deepEqual(mobile.errors,[]);await mobile.page.close();
 
   // The switch, and what it keeps.
   await page.locator('#overlayHeightSettings').click();

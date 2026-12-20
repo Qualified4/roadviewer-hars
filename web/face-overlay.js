@@ -14,8 +14,9 @@
   panel.firstElementChild.textContent=prompt?.title||'';
   panel.lastElementChild.textContent=prompt?.reason||'';
  }
+ const FACE_THROTTLE_MS=32.3,coarse=matchMedia('(pointer:coarse)');
  let replay=null,track=null,player=null,loading=null,failed=false,disposed=false,worker=null;
- let shown=NaN,size='';  // the log time and the canvas size last given to the player
+ let shown=NaN,size='',lastSentAt=-Infinity;  // the log time, canvas size, and last send timestamp
 
  const bundled=typeof env!=='undefined'&&env.assetsBase,base=bundled||new URL('../../assets/',location.href).href;
  const version=bundled?env.assetVersion:new URL(document.querySelector('script[src*="face-overlay.js"]')?.src||base).search;
@@ -66,9 +67,10 @@
   if(!player||!width||!height||size===(size=width+'x'+height))return;
   try{player.resize(width,height)}catch(error){stop(error)}
  }
- function render(){
-  if(replay!==data){
-   const source=data?.faceSignals;replay=data;shown=NaN;
+ function render(lazy=false){
+  const changed=replay!==data;
+  if(changed){
+   const source=data?.faceSignals;replay=data;shown=NaN;lastSentAt=-Infinity;
    track=source?.hz>0&&Number.isFinite(source.mono)&&Number.isFinite(source.t)&&source.samples?.length?source:null;
    if(track)player?.open(track,data.timelineStartedAt);
   }
@@ -78,15 +80,18 @@
   if(!on||!player){
    displayPrompt(null);
    if(!canvas.hidden){canvas.hidden=true;if(!failed)player.clear()}
-   shown=NaN;if(on)load();
+   shown=NaN;lastSentAt=-Infinity;if(on)load();
    return;
   }
-  if(canvas.hidden){canvas.hidden=false;place()}
+  const revealed=canvas.hidden;
+  if(revealed){canvas.hidden=false;place()}
   // Prompt ranges are independent of animation preroll and end immediately on Critical.
   displayPrompt(track.prompts?.find(p=>p.start<=i&&i<p.end)??null);
   const time=Math.max(t,track.t);
   if(time===shown)return;
-  shown=time;
+  const now=performance.now();
+  if(coarse.matches&&lazy===true&&!changed&&!revealed&&Number.isFinite(shown)&&now-lastSentAt<FACE_THROTTLE_MS)return;
+  shown=time;lastSentAt=now;
   try{player.show(time)}catch(error){stop(error)}
  }
  // Always at the top centre, over the clock, title, sign or map: only the collision banner moves it down, to right below

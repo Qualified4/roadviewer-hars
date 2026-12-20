@@ -100,6 +100,23 @@ async function serve(route){
   assert(!crowd.overlaps,'label boxes do not overlap');
   if(process.env.RV_AUDIT_SHOTS)for(const scheme of ['light','dark']){await page.emulateMedia({colorScheme:scheme});await page.evaluate(()=>render());await page.locator('#road').screenshot({path:require('path').join(process.env.RV_AUDIT_SHOTS,'labels-'+scheme+'.png')})}
   console.log('CROWD '+crowd.count+' of '+crowd.targets);assert(crowd.count>=8,`as many labels as fit are still shown (${crowd.count} of ${crowd.targets})`);
+  // #seekPlayed uses compositor-only scaleX while staying synced with #seek across start, middle, end, and backward seeks.
+  const seekCheck=await page.evaluate(()=>{
+   const seek=document.getElementById('seek'),played=document.getElementById('seekPlayed'),track=played.parentElement;
+   const trackW=track.getBoundingClientRect().width;
+   return [0,1,2,.5].map(time=>{
+    setTime(time);
+    const ratio=data.duration>0?Math.max(0,Math.min(1,t/data.duration)):0;
+    return {t,ratio,value:seek.valueAsNumber,inlineW:played.style.width,inlineT:played.style.transform,
+     width:played.getBoundingClientRect().width,expectedW:trackW*ratio};
+   });
+  });
+  for(const s of seekCheck){
+   assert.equal(s.inlineW,'',`#seekPlayed does not animate width: ${JSON.stringify(s)}`);
+   assert(s.inlineT.startsWith('scaleX('),`#seekPlayed uses scaleX transform: ${JSON.stringify(s)}`);
+   assert(Math.abs(s.value-s.t)<1e-3,`#seek value synced at ${s.t}: ${JSON.stringify(s)}`);
+   assert(Math.abs(s.width-s.expectedW)<=1.5,`#seekPlayed visual width matches ratio at ${s.t}: ${JSON.stringify(s)}`);
+  }
   assert.deepEqual(errors,[]);console.log('PASS: map labels by priority in traffic, folded tables, current values on open, row/cell reuse and empty states; fullscreen map suppression, live overlay/HUD and redraw on exit');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

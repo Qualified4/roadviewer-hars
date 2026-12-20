@@ -29,7 +29,7 @@ function morphPlayIcon(on){
  playIconFrame=requestAnimationFrame(step);
 }
 function playLabel(on){const button=$('play'),was=button.dataset.playing==='true';button.querySelector('.play-label').textContent=on?'일시정지':'재생';button.dataset.playing=String(on);if(was!==on)morphPlayIcon(on)}
-function pause(){resetWatch();playing=false;pauseVideo();playLabel(false);renderTime()}
+function pause(){resetWatch();playing=false;pauseVideo();playLabel(false);renderTime();window.renderMiciFace?.(false)}
 let videoPlayPending=false,videoPauseRevision=0,videoSource=null,resumeAfterVideo=false;
 const failedVideos=new Set();
 let pendingVideoSeek=null,seekPointer=null,seekReleased=false;
@@ -210,7 +210,7 @@ function renderRecordedTime(){
  recordedTime.textContent=`${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 v.addEventListener('timeupdate',renderRecordedTime);
-let playedWidth='';
+let playedRatio='';
 function setTime(time,seekVideo=true,lazy=false){
  if(!data)return;const previous=t;t=Math.max(0,Math.min(time,data.duration));idx=nearest(t);
  if(seekVideo&&!videoReadyPending)resetWatch();
@@ -224,11 +224,11 @@ function setTime(time,seekVideo=true,lazy=false){
  render(lazy);
  if(advancing){renderTransportTime(lazy);renderRecordedTime()}
  window.renderBookmarks?.();
- window.renderMiciFace?.();
+ window.renderMiciFace?.(lazy===true&&playing&&t<data.duration);
 }
 function renderTransportTime(lazy){
- const seek=$('seek'),width=`${data.duration>0?(t/data.duration*100).toFixed(3):0}%`;
- if(Math.abs(seek.valueAsNumber-t)>=5e-4)seek.value=t;if(width!==playedWidth){playedWidth=width;$('seekPlayed').style.width=width}
+ const seek=$('seek'),ratio=data.duration>0?Math.max(0,Math.min(1,t/data.duration)).toFixed(5):'0';
+ if(Math.abs(seek.valueAsNumber-t)>=5e-4)seek.value=t;if(ratio!==playedRatio){playedRatio=ratio;$('seekPlayed').style.transform=`scaleX(${ratio})`}
  renderTime(lazy);
 }
 function step(n){if(loading)return;pause();if(data)setTime(data.frames[Math.max(0,Math.min(data.frames.length-1,idx+n))].t)}
