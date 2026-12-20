@@ -1,3 +1,7 @@
+## 2.8.20
+
+- Reverted the playback optimizations in 2.8.19 because videos failed to play on some devices.
+
 ## 2.8.19
 
 - Fixed stuttering during consecutive playback by releasing fully downloaded videos from memory when a log closes.
