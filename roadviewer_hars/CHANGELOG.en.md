@@ -1,3 +1,9 @@
+## 2.8.24
+
+- Synced the robot face (`mici_face.wasm`) with openpilot `0926177d5`. The face now has 11 calm variations and plays the first greeting before other expressions.
+- Fixed driving expressions and transitions. The EGPU icon now appears and disappears as needed.
+- The countdown continues when a speed camera slowdown changes to a school zone alert.
+
 ## 2.8.23
 
 - Playback now reuses text nodes for time, speed, frame, lane and other readings to avoid rebuilding the accessibility tree on text updates.
