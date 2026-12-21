@@ -6,7 +6,8 @@ const PREROLL=10;  // seconds of inputs the scenes need before a jump shows what
 export class FacePlayer{
  #face;#canvas;#context;#track=null;
  #cursor=-1;#clock=NaN;  // the last sample stepped, and the log time stepped to
- constructor(face,canvas){this.#face=face;this.#canvas=canvas;this.#context=canvas.getContext('2d')}
+ #scene=-1;#told=-1;#onScene;  // the engine's scene after the last step, and the last one passed on
+ constructor(face,canvas,onScene=()=>{}){this.#face=face;this.#canvas=canvas;this.#context=canvas.getContext('2d');this.#onScene=onScene}
  // Samples hold only what changed. Unchanged fields share their values, so a whole log costs little.
  open(source,startedAt){
   let held={};
@@ -19,7 +20,7 @@ export class FacePlayer{
   const signals=this.#track.samples[i],wall=this.#track.startedAt;
   // The greeting at ignition depends on the hour, which the log keeps in UTC.
   if(signals.local_hour===undefined&&Number.isFinite(wall))signals.local_hour=new Date((wall+time)*1000).getHours();
-  this.#face.step(this.#monotonic(time),signals);this.#clock=time;this.#cursor=i;
+  this.#scene=this.#face.step(this.#monotonic(time),signals);this.#clock=time;this.#cursor=i;
  }
  #advance(time){
   const {hz,start,samples}=this.#track,i=Math.max(0,Math.min(Math.floor((time-start)*hz+1e-6),samples.length-1));
@@ -40,9 +41,14 @@ export class FacePlayer{
   this.#context.clearRect(0,0,width,height);
   this.#face.render({x:0,y:0,width,height});
  }
- show(time){if(time!==this.#clock){this.#advance(time);this.#paint()}}
+ // The page hides the steering-limit prompt while the scene shows the yoke, as the device does.
+ show(time){
+  if(time===this.#clock)return;
+  this.#advance(time);this.#paint();
+  if(this.#scene!==this.#told)this.#onScene(this.#told=this.#scene);
+ }
  // The picture goes; the next time shown starts over.
- clear(){this.#clock=NaN;this.#context.clearRect(0,0,this.#canvas.width,this.#canvas.height)}
+ clear(){this.#clock=NaN;this.#told=-1;this.#context.clearRect(0,0,this.#canvas.width,this.#canvas.height)}
  // A new size clears the canvas. The scene itself goes on from where it was.
  resize(width,height){
   if(this.#canvas.width===width&&this.#canvas.height===height)return;
@@ -65,7 +71,7 @@ if(typeof document==='undefined'){
    new library.MiciFace(module,new OffscreenCanvas(1,1)).free();
    postMessage({type:'ready'});
   },
-  canvas({canvas}){player=new FacePlayer(new library.MiciFace(module,canvas),canvas)},
+  canvas({canvas}){player=new FacePlayer(new library.MiciFace(module,canvas),canvas,scene=>postMessage({type:'scene',scene}))},
   open({source,startedAt}){time=null;player.open(source,startedAt)},
   show(message){if(time===null)turn.port2.postMessage(0);time=message.time},
   clear(){time=null;player.clear()},

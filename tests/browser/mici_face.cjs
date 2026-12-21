@@ -12,7 +12,11 @@ function faceSignals(){
   gear:'Drive',v_ego:20,a_ego:0,set_kph:80,v_cruise:80,steering_deg:0,events:0,pass_obs:Array(8).fill(none),live_pose:null,yaw_rate:0});
  Object.assign(samples[FCW_FROM*HZ],{fcw:true,events:1});
  Object.assign(samples[FCW_TO*HZ],{fcw:false,events:0});
- return {hz:HZ,mono:MONO,t:0,samples,prompts:[{start:5*HZ,end:6*HZ,title:'수동 조작',reason:'위치 오류'}]};
+ // A steering-limit event (Events::STEER_SAT) from 8 s: the face shows the yoke, and the device hides that prompt.
+ Object.assign(samples[8*HZ],{events:8});
+ Object.assign(samples[8.5*HZ],{events:0});
+ return {hz:HZ,mono:MONO,t:0,samples,prompts:[{start:5*HZ,end:6*HZ,title:'수동 조작',reason:'위치 오류'},
+  {start:7*HZ,end:9*HZ,title:'조향 한계',reason:'핸들을 잡으세요',steerSat:true}]};
 }
 function frame(i,hz=2){
  const t=i/hz,fcw=t>=FCW_FROM&&t<=FCW_TO;
@@ -212,6 +216,14 @@ async function assertFade(page,label){
    assert(await prompt.isVisible());
    await page.evaluate(()=>setTime(4));
    assert(await prompt.isHidden());
+   // The steering-limit prompt shows until the face turns to the yoke, then stays hidden under it.
+   await page.evaluate(()=>setTime(7.5));
+   await prompt.waitFor({state:'visible',timeout:3000});
+   assert.deepEqual(await prompt.locator('>*').allTextContents(),['조향 한계','핸들을 잡으세요']);
+   await page.evaluate(()=>setTime(8.3));
+   await prompt.waitFor({state:'hidden',timeout:3000});
+   await page.evaluate(()=>setTime(5));
+   await prompt.waitFor({state:'visible',timeout:3000});
    await page.evaluate(()=>setTime(12));
    assert((await assertPlace(page,`${vp.name} FCW`)).others['#videoFcw'],`${vp.name}: the FCW banner is up`);
 

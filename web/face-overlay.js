@@ -6,7 +6,11 @@
  // In the app document.body is a stand-in for the page's root, which an observer refuses.
  const stage=el('videoStage'),canvas=el('miciFace'),show=el('miciFaceShow');
  const panel=el('miciPrompt');
- let currentPrompt=null;
+ // Scene::SteerSat (openpilot-mici-face scene.rs): while the face shows the yoke, its steering-limit prompt stays hidden.
+ const STEER_SAT=49;
+ let currentPrompt=null,promptAt=null,scene=-1;
+ function setPrompt(prompt){promptAt=prompt;displayPrompt(prompt?.steerSat&&scene===STEER_SAT?null:prompt)}
+ function setScene(next){scene=next;setPrompt(promptAt)}
  function displayPrompt(prompt){
   if(prompt===currentPrompt)return;
   currentPrompt=prompt;
@@ -35,6 +39,7 @@
    worker.onerror=event=>{event.preventDefault?.();reject(new Error(event.message||'worker did not start'))};
    worker.onmessage=({data})=>{
     if(data.type==='failed'){reject(new Error(data.message));if(player)stop(data.message);return}
+    if(data.type==='scene'){setScene(data.scene);return}
     const surface=canvas.transferControlToOffscreen();
     post('canvas',{canvas:surface},[surface]);
     worker.onerror=event=>stop(event.message);
@@ -48,7 +53,7 @@
  }
  async function pagePlayer({library,module}){
   const {FacePlayer}=await import(asset('mici-face-player.js'));
-  return new FacePlayer(new library.MiciFace(module,canvas),canvas);
+  return new FacePlayer(new library.MiciFace(module,canvas),canvas,setScene);
  }
  function load(){
   loading??=engine().then(async engine=>{
@@ -61,7 +66,7 @@
    player=made;replay=null;render();
   }).catch(stop);
  }
- function stop(error){failed=true;canvas.hidden=true;displayPrompt(null);console.warn('robot face unavailable',error)}
+ function stop(error){failed=true;canvas.hidden=true;setPrompt(null);console.warn('robot face unavailable',error)}
  function resize(){
   const scale=window.devicePixelRatio||1,width=Math.round(canvas.offsetWidth*scale),height=Math.round(canvas.offsetHeight*scale);
   if(!player||!width||!height||size===(size=width+'x'+height))return;
@@ -78,7 +83,7 @@
   // Samples start and stop within a few frames of the log's ends.
   const on=!!track&&show.checked&&!failed&&i>=-track.hz/2&&i<track.samples.length+track.hz/2;
   if(!on||!player){
-   displayPrompt(null);
+   scene=-1;setPrompt(null);
    if(!canvas.hidden){canvas.hidden=true;if(!failed)player.clear()}
    shown=NaN;lastSentAt=-Infinity;if(on)load();
    return;
@@ -86,7 +91,7 @@
   const revealed=canvas.hidden;
   if(revealed){canvas.hidden=false;place()}
   // Prompt ranges are independent of animation preroll and end immediately on Critical.
-  displayPrompt(track.prompts?.find(p=>p.start<=i&&i<p.end)??null);
+  setPrompt(track.prompts?.find(p=>p.start<=i&&i<p.end)??null);
   const time=Math.max(t,track.t);
   if(time===shown)return;
   const now=performance.now();

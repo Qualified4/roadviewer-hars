@@ -35,23 +35,28 @@ struct Prompt {
     end: usize,
     title: String,
     reason: String,
+    /// A steering-limit warning, not a takeover: the device hides it while the face shows its yoke (steer_sat).
+    #[serde(rename = "steerSat", skip_serializing_if = "std::ops::Not::not")]
+    steer_sat: bool,
 }
 
-fn prompt(ss: &Value) -> Option<(&str, &str)> {
+/// (`title`, `reason`, `steer_sat`).
+fn prompt(ss: &Value) -> Option<(&str, &str, bool)> {
     let status = ss["alertStatus"].as_str()?;
     let size = ss["alertSize"].as_str()?;
+    let takeover = size == "full" && ss["alertHudVisual"] == "steerRequired";
     if !matches!(size, "small" | "mid" | "full")
-        || !(status == "userPrompt"
-            || (status == "normal" && size == "full" && ss["alertHudVisual"] == "steerRequired"))
+        || !(status == "userPrompt" || (status == "normal" && takeover))
     {
         return None;
     }
+    let steer_sat = !takeover && ss["alertType"] == "steerSaturated/warning";
     let title = ss["alertText1"].as_str().unwrap_or_default().trim();
     let reason = ss["alertText2"].as_str().unwrap_or_default().trim();
     match (title, reason) {
         ("", "") => None,
-        ("", reason) => Some((reason, "")),
-        lines => Some(lines),
+        ("", reason) => Some((reason, "", steer_sat)),
+        (title, reason) => Some((title, reason, steer_sat)),
     }
 }
 
@@ -651,11 +656,16 @@ pub fn signals(decoded: &Decoded) -> Option<FaceSignals> {
         // Keep the latest message across frames, but never across an ignition cycle.
         if let Some(start) = started_ns
             && selfdrive.last().is_some_and(|row| row.stamp >= start)
-            && let Some((title, reason)) = prompt(ss)
+            && let Some((title, reason, steer_sat)) = prompt(ss)
         {
             let i = samples.len();
             match prompts.last_mut() {
-                Some(last) if last.end == i && last.title == title && last.reason == reason => {
+                Some(last)
+                    if last.end == i
+                        && last.title == title
+                        && last.reason == reason
+                        && last.steer_sat == steer_sat =>
+                {
                     last.end += 1;
                 }
                 _ => prompts.push(Prompt {
@@ -663,6 +673,7 @@ pub fn signals(decoded: &Decoded) -> Option<FaceSignals> {
                     end: i + 1,
                     title: title.into(),
                     reason: reason.into(),
+                    steer_sat,
                 }),
             }
         }
@@ -828,6 +839,10 @@ mod tests {
                     if i == 3 || i == 5 {
                         ss.set_alert_hud_visual(VisualAlert::SteerRequired);
                     }
+                    // A takeover keeps its prompt; a plain steering-limit warning is marked.
+                    if matches!(i, 3 | 7) {
+                        ss.set_alert_type("steerSaturated/warning");
+                    }
                     ss.set_alert_text1(if i == 3 { " " } else { " 수동 조작 " });
                     ss.set_alert_text2(" 위치 오류 ");
                 });
@@ -839,7 +854,7 @@ mod tests {
             json!([
                 {"start":0,"end":3,"title":"수동 조작","reason":"위치 오류"},
                 {"start":3,"end":4,"title":"위치 오류","reason":""},
-                {"start":7,"end":8,"title":"수동 조작","reason":"위치 오류"}
+                {"start":7,"end":8,"title":"수동 조작","reason":"위치 오류","steerSat":true}
             ])
         );
         assert_eq!(replay["samples"][5]["critical"], true);
