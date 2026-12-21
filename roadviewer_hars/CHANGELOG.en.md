@@ -1,3 +1,8 @@
+## 2.8.25
+
+- Synced the robot face (`mici_face.wasm`) with openpilot `cfa6197f1`. In the normal engaged state, the top-left eGPU icon no longer has a ring or glow and is enlarged to 52px.
+- The Korean prompt panel at the bottom is hidden while the steering limit (`steerSaturated`) alert is shown. Logs converted before this change need reconversion to pick this up.
+
 ## 2.8.24
 
 - Synced the robot face (`mici_face.wasm`) with openpilot `0926177d5`. The face now has 11 calm variations and plays the first greeting before other expressions.
