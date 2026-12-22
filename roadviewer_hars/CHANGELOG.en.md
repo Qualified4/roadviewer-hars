@@ -1,3 +1,7 @@
+## 2.8.28
+
+- Added **Drive time** to the replay minimap color settings. The map uses the recording time and GPS position to estimate the sun’s altitude and choose a light or dark map. It starts with a −3° threshold, then switches to dark below −3.5° and back to light at −2.5° or higher to prevent flicker around dawn and dusk.
+
 ## 2.8.27
 
 - Synced the robot face (`mici_face.wasm`) with openpilot `3330f6925`. The number morph played when the curve `vturn` target speed clears now lasts 0.60 seconds instead of 0.24.
