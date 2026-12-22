@@ -15,6 +15,9 @@ function faceSignals(){
  // A steering-limit event (Events::STEER_SAT) from 8 s.
  Object.assign(samples[8*HZ],{events:8});
  Object.assign(samples[8.5*HZ],{events:0});
+ // A request to steer by hand from 14 s.
+ Object.assign(samples[14*HZ],{steer_required:true});
+ Object.assign(samples[15*HZ],{steer_required:false});
  // Logs converted by 2.8.17 to 2.8.28 still carry alert text, which must not be shown.
  return {hz:HZ,mono:MONO,t:0,samples,prompts:[{start:5*HZ,end:6*HZ,title:'수동 조작',reason:'위치 오류'},
   {start:7*HZ,end:9*HZ,title:'조향 한계',reason:'핸들을 잡으세요',steerSat:true}]};
@@ -265,6 +268,23 @@ async function assertFade(page,label){
   assert.notEqual(steps.at(-1).result,jumped,'no collision warning at 5 s');
   // Before ten seconds of log exist, its first state stands in, so no greeting plays mid-drive.
   assert(Math.abs(steps[0].now-(MONO-5))<.051,`got ${steps[0].now}`);
+
+  // A request to steer by hand is Scene::Hands (37) with an amber wheel, and only while it lasts.
+  // The wheel's brightness pulses, so its hue is what counts.
+  const amber=()=>page.evaluate(()=>{
+   const c=document.getElementById('miciFace'),{data}=c.getContext('2d').getImageData(0,0,c.width,c.height);let n=0;
+   for(let i=0;i<data.length;i+=4)if(data[i+3]>200&&data[i]>120&&data[i+1]>.75*data[i]&&data[i+2]<.4*data[i])n++;
+   return n;
+  });
+  const wheel=[];
+  for(const at of [13.9,14.9,15.9]){
+   await page.evaluate(at=>setTime(at),at);
+   const last=(await takeCalls(page)).filter(c=>c.name==='step').at(-1);
+   wheel.push({at,scene:last.result,amber:await amber()});
+  }
+  console.log('steer_required',JSON.stringify(wheel));
+  assert.deepEqual(wheel.map(w=>w.scene===37),[false,true,false],JSON.stringify(wheel));
+  assert(wheel[1].amber>wheel[0].amber+100,`the wheel is amber ${JSON.stringify(wheel)}`);
 
   // Playing on desktop (pointer: fine): unthrottled (one drawing per animation frame), and time never goes back.
   await page.evaluate(()=>setTime(.1));await takeCalls(page);

@@ -198,6 +198,18 @@ fn events(active: &Value) -> (u32, u8, u8) {
     (bits, device, refusal)
 }
 
+/// A request to steer by hand, short of a critical one. Driver monitoring and the steering limit
+/// ask for the wheel too, but have scenes of their own.
+fn steer_required(ss: &Value) -> bool {
+    let kind = ss["alertType"].as_str().unwrap_or("");
+    ss["alertStatus"] != "critical"
+        && ss["alertHudVisual"] == "steerRequired"
+        && (ss["alertStatus"] == "userPrompt" || ss["alertSize"] == "full")
+        && !kind.starts_with("driverDistracted")
+        && !kind.starts_with("driverUnresponsive")
+        && kind != "steerSaturated/warning"
+}
+
 /// `openpilot_mici_face::signals::resolve_valid_road_limit`: the posted limit, 0 unless it is confirmed.
 fn valid_road_limit(man: &Value) -> i64 {
     let posted = |v: i64| (20..=140).contains(&v).then_some(v);
@@ -621,6 +633,12 @@ pub fn signals(decoded: &Decoded) -> Option<FaceSignals> {
         });
         set("started", json!(started));
         set(
+            "steer_required",
+            json!(selfdrive.last().is_some_and(|row| {
+                started_ns.is_some_and(|start| row.stamp >= start) && steer_required(&row.value)
+            })),
+        );
+        set(
             "started_time",
             json!(r(started_ns.unwrap_or(0) as f64 / 1e9, 3)),
         );
@@ -746,6 +764,83 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["School", "Hda", "Hda", "Hda", "Hda", "School", "Atc"]
         );
+    }
+
+    #[test]
+    fn only_a_manual_takeover_request_asks_for_the_wheel() {
+        use crate::car_capnp::car_control::h_u_d_control::VisualAlert::{self, SteerRequired};
+        use log_capnp::selfdrive_state::{
+            AlertSize::{self, Full, Mid},
+            AlertStatus::{self, Critical, Normal, UserPrompt},
+        };
+        const SOFT: &str = "locationdTemporaryError/softDisable";
+        type Alert = (AlertStatus, AlertSize, VisualAlert, &'static str);
+        let cases: [(Alert, bool); 9] = [
+            ((UserPrompt, Mid, SteerRequired, SOFT), true),
+            ((Normal, Full, SteerRequired, SOFT), true),
+            ((Critical, Full, SteerRequired, SOFT), false),
+            ((Normal, Mid, SteerRequired, SOFT), false),
+            ((UserPrompt, Full, VisualAlert::None, SOFT), false),
+            (
+                (
+                    UserPrompt,
+                    Mid,
+                    SteerRequired,
+                    "driverDistracted2/permanent",
+                ),
+                false,
+            ),
+            (
+                (
+                    UserPrompt,
+                    Mid,
+                    SteerRequired,
+                    "driverUnresponsive2/permanent",
+                ),
+                false,
+            ),
+            (
+                (UserPrompt, Mid, SteerRequired, "steerSaturated/warning"),
+                false,
+            ),
+            (
+                (UserPrompt, Mid, SteerRequired, "steerSaturated/other"),
+                true,
+            ),
+        ];
+        // (`deviceState.started`, `startedMonoTime`): an alert from before the drive is not shown.
+        for (started, since, driving) in [
+            (true, START, true),
+            (true, START + 10 * STEP_NS, false),
+            (false, 0, false),
+        ] {
+            let decoded = log(|emit| {
+                emit(START, &|event| {
+                    let mut device = event.init_device_state();
+                    device.set_started(started);
+                    device.set_started_mono_time(since);
+                });
+                for (i, ((status, size, visual, kind), _)) in cases.iter().enumerate() {
+                    let stamp = START + i as u64 * STEP_NS;
+                    emit(stamp, &|event| event.init_car_state().set_can_valid(true));
+                    emit(stamp, &|event| {
+                        let mut state = event.init_selfdrive_state();
+                        state.set_alert_status(*status);
+                        state.set_alert_size(*size);
+                        state.set_alert_hud_visual(*visual);
+                        state.set_alert_type(*kind);
+                    });
+                }
+            });
+            let frames = unfold(signals(&decoded).unwrap());
+            assert_eq!(frames.len(), cases.len());
+            for (frame, (alert, asked)) in frames.iter().zip(&cases) {
+                let label = format!("{alert:?} started={started} since={since}");
+                assert_eq!(frame["steer_required"], *asked && driving, "{label}");
+                assert_eq!(frame["critical"], alert.0 == Critical, "{label}");
+                assert_eq!(frame["dm_level"], 0, "{label}");
+            }
+        }
     }
 
     #[test]
