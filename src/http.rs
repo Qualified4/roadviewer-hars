@@ -1423,6 +1423,29 @@ async fn prepared(
 fn no_telemetry() -> Response {
     (StatusCode::NOT_FOUND, Json(json!({"error":"차량 정보가 없는 변환 데이터입니다. 로그 목록에서 제거 후 변환해 주세요."}))).into_response()
 }
+/// Seconds to add to the stored replay's `timelineStartedAt`, from the other segments of its drive.
+async fn clock_shift(app: &App, id: &str) -> Result<f64> {
+    let key = crate::track::route_order(&app.store.meta(id).await?).0;
+    let drive: Vec<_> = app
+        .store
+        .records
+        .read()
+        .await
+        .values()
+        .filter(|m| m["status"] == "ready" && crate::track::route_order(m).0 == key)
+        .cloned()
+        .collect();
+    let (root, id) = (app.store.root.clone(), id.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let rows = drive
+            .iter()
+            .map(|m| crate::listing::row(&root.join(m["id"].as_str().unwrap_or("")), m))
+            .collect();
+        crate::listing::clock_shift(rows, &id, crate::store::now())
+    })
+    .await
+    .map_err(|_| bad("invalid_list"))
+}
 async fn data(
     State(app): State<App>,
     Path(id): Path<String>,
@@ -1430,7 +1453,15 @@ async fn data(
     request: Request,
 ) -> Result<Response> {
     let mut response = prepared(&app, &id, "data", &q, request).await?;
-    if response.status().is_success() {
+    let status = response.status();
+    if status.is_success() || status == StatusCode::NOT_MODIFIED {
+        // Always sent, also with a 304: it replaces the value a browser stored with the body.
+        response.headers_mut().insert(
+            "x-roadviewer-clock-shift",
+            clock_shift(&app, &id).await?.to_string().parse().unwrap(),
+        );
+    }
+    if status.is_success() {
         response.headers_mut().insert(
             "x-roadviewer-playback",
             axum::http::HeaderValue::from_static("1"),

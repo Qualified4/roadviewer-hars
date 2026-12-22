@@ -4,11 +4,32 @@ const frames=Array.from({length:41},(_,id)=>({t:id/20,id,valid:true,egoSpeedKph:
  radarTargets:[{group:'center',index:0,x:20+id,y:0,yRel:0,vRel:-1,trackId:1,radar:true}],
  liveTracksValid:true,liveTracksDeltaMs:2,liveTracks:[{trackId:1,x:30+id,y:0,yRel:0,vRel:-1,source:'radar',trackState:'tracked',measured:true}],
  roadSignals:{blindspotLeft:true},overlay:{lanes:[],edges:[],path:[[.5,.6],[.5,.9]],markers:[]}}));
+// Recorded at 16:02:10 KST with the device clock at 23:43:26 of the day before.
+const CLOCK_SHIFT=58724,SLOW_START=Date.parse('2026-12-20T23:43:26+09:00')/1000;
+async function checkRecordedClock(browser){
+ const context=await browser.newContext({viewport:{width:1440,height:900},timezoneId:'Asia/Seoul'}),page=await context.newPage(),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));await page.route('https://rv.test/**',serve);
+ // The library list in serve() is empty, so the clock comes from the replay's own response.
+ const shown=async(id,time,iso)=>{
+  await page.waitForFunction(id=>location.pathname.includes('/'+id+'/')&&document.querySelector('#play')?.disabled===false,id);
+  await page.waitForFunction(time=>document.getElementById('recordedTime')?.textContent===time,time,{timeout:5000}).catch(async()=>
+   assert.equal(await page.locator('#recordedTime').textContent(),time,id));
+  assert.equal(await page.locator('#recordedTime').getAttribute('datetime'),iso);
+ };
+ const slow=['slow','16:02:10','2026-12-21T07:02:10.000Z'],normal=['one','12:33:20','2025-11-06T03:33:20.000Z'];
+ await page.goto('https://rv.test/view/slow/');await shown(...slow);
+ for(const step of [normal,slow]){
+  await page.evaluate(id=>goToLog({id}),step[0]);await shown(...step);
+ }
+ assert.deepEqual(errors,[]);await context.close();
+ console.log('PASS: the recorded time follows the drive when the device clock was wrong');
+}
 async function serve(route){
  const p=new URL(route.request().url()).pathname;
  if(p.endsWith('/bookmarks'))return route.fulfill({json:{bookmarks:[]}});
  if(p.endsWith('/telemetry'))return route.fulfill({status:404,json:{error:'none'}});
  if(p==='/api/logs')return route.fulfill({json:{logs:[]}});
+ if(p.endsWith('/slow/data'))return route.fulfill({headers:{'X-RoadViewer-Clock-Shift':String(CLOCK_SHIFT)},json:{route:'test',key:'slow-clock',timelineStartedAt:SLOW_START,duration:2,warnings:[],video:{start:0,duration:2},frames}});
  if(p.endsWith('/data'))return route.fulfill({json:{route:'test',key:'render-audit',timelineStartedAt:1762400000,duration:2,warnings:[],video:{start:0,duration:2},frames}});
  if(p.endsWith('/video'))return route.fulfill({body:fs.readFileSync(process.env.RV_TEST_VIDEO||'/tmp/roadviewer-test.mp4'),contentType:'video/mp4'});
  const name=p.startsWith('/view/')?'index.html':p.replace('/assets/','');
@@ -190,6 +211,7 @@ async function checkReadouts(page){
    assert(Math.abs(s.width-s.expectedW)<=1.5,`#seekPlayed visual width matches ratio at ${s.t}: ${JSON.stringify(s)}`);
   }
   await checkReadouts(page);
+  await checkRecordedClock(browser);
   assert.deepEqual(errors,[]);console.log('PASS: map labels by priority in traffic, folded tables, current values on open, row/cell reuse and empty states; fullscreen map suppression, live overlay/HUD and redraw on exit');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

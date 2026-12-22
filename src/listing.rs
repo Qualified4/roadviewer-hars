@@ -42,6 +42,8 @@ const INTERNAL: [&str; 5] = [
     "imported_from",
 ];
 const EARLIEST: f64 = 1420070400.;
+/// Seconds between a segment's own start and the one its drive gives it that mean a wrong clock.
+const WRONG_CLOCK: f64 = 60.;
 const RACY_NS: u128 = 2_000_000_000;
 
 type Signature = Vec<Option<(u128, u64, u64)>>;
@@ -546,6 +548,27 @@ pub fn route_starts(items: &mut [Map<String, Value>], now: f64) {
     }
 }
 
+/// Seconds `route_starts` moves the start of recording `id`, given the rows of its drive.
+/// Only a wrong device clock counts: clocks of one drive also drift by a little, and a replay
+/// recorded with a good clock keeps its own time.
+pub fn clock_shift(mut items: Vec<Map<String, Value>>, id: &str, now: f64) -> f64 {
+    let Some(at) = items
+        .iter()
+        .position(|m| m.get("id").is_some_and(|v| v == id))
+    else {
+        return 0.;
+    };
+    let start = |items: &[Map<String, Value>]| items[at].get("started_at").and_then(number);
+    let recorded = start(&items);
+    route_starts(&mut items, now);
+    match (recorded, start(&items)) {
+        (Some(recorded), Some(actual)) if (actual - recorded).abs() >= WRONG_CLOCK => {
+            round3(actual - recorded)
+        }
+        _ => 0.,
+    }
+}
+
 pub fn sort(items: &mut [Map<String, Value>]) {
     items.sort_by_cached_key(|m| std::cmp::Reverse(RecordingOrder::from_row(m)));
 }
@@ -593,6 +616,49 @@ mod tests {
         route_starts(&mut clocks, 2e9);
         assert_eq!(clocks[0]["started_at"], json!(1.6e9));
         assert_eq!(clocks[0]["start_source"], "clock");
+    }
+
+    #[test]
+    fn clock_shift_moves_only_segments_recorded_with_a_wrong_clock() {
+        let slow = 58_724.;
+        let row = |n: u32, offset: f64, source: &str| {
+            let mono = 100_000_000_000u64 + u64::from(n) * 60_000_000_000;
+            let mut m = json!({"id":n.to_string(),"name":format!("000004f0--4b53431cb5--{n}"),
+                "first_mono":mono,"start_source":source,"started_at":round3(offset + mono as f64 / 1e9)});
+            m[if source == "gps" {
+                "gps_offset"
+            } else {
+                "clock_offset"
+            }] = json!(offset);
+            m.as_object().unwrap().clone()
+        };
+        let shift = |rows: &[Map<String, Value>], id: &str| clock_shift(rows.to_vec(), id, 2e9);
+        let drive = [
+            row(8, 1.7e9 - slow, "clock"),
+            row(15, 1.7e9, "clock"),
+            row(16, 1.7e9 + 0.021, "clock"),
+        ];
+        assert_eq!(shift(&drive, "8"), slow + 0.021);
+        // The list also moves segment 15 by the clocks' drift; the replay keeps its own time.
+        let mut listed = drive.to_vec();
+        route_starts(&mut listed, 2e9);
+        assert_ne!(listed[1]["started_at"], drive[1]["started_at"]);
+        assert_eq!(shift(&drive, "15"), 0.);
+        assert_eq!(shift(&drive, "16"), 0.);
+        assert_eq!(
+            shift(&drive[..1], "8"),
+            0.,
+            "nothing to correct a lone segment with"
+        );
+        assert_eq!(shift(&drive, "missing"), 0.);
+
+        let gps = [row(8, 1.7e9 - slow, "clock"), row(9, 1.7e9, "gps")];
+        assert_eq!(shift(&gps, "8"), slow);
+        assert_eq!(shift(&gps, "9"), 0.);
+        let fast = [row(8, 1.7e9 + slow, "clock"), row(9, 1.7e9, "clock")];
+        assert_eq!(shift(&fast, "8"), -slow);
+        let edge = |by: f64| shift(&[row(0, 1.7e9 - by, "clock"), row(1, 1.7e9, "clock")], "0");
+        assert_eq!((edge(59.), edge(60.)), (0., 60.));
     }
 
     #[test]

@@ -499,7 +499,7 @@ async function assertDriveTone(browser,base,id,video,scheme){
  const kst=time=>Date.parse(time+'+09:00')/1000,dusk=kst('2026-12-21T17:24:00');
  const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,isMobile:true,colorScheme:scheme,reducedMotion:'reduce'});
  const page=await context.newPage(),errors=[];page.on('pageerror',error=>errors.push(error.message));
- let startedAt=null;
+ let startedAt=null,clockShift=0;
  await context.addInitScript(hookMaps);
  await context.addInitScript(()=>{
   localStorage.setItem('roadviewer-analysis-tab','road');
@@ -510,7 +510,7 @@ async function assertDriveTone(browser,base,id,video,scheme){
  await context.route(`**/api/logs/${id}/video**`,route=>route.fulfill({body:video,contentType:'video/mp4'}));
  const edit=change=>async route=>{
   const headers={...route.request().headers()};delete headers['if-none-match'];
-  const response=await route.fetch({headers}),json=await response.json();change(json);await route.fulfill({response,json});
+  const response=await route.fetch({headers}),json=await response.json();change(json);await route.fulfill({response,json,headers:{...response.headers(),'x-roadviewer-clock-shift':String(clockShift)}});
  };
  await context.route(url=>url.pathname.endsWith(`/api/logs/${id}/data`),edit(json=>{json.duration=1200;if(startedAt===null)delete json.timelineStartedAt;else json.timelineStartedAt=startedAt}));
  // The synthetic drive, moved to Seoul.
@@ -518,7 +518,7 @@ async function assertDriveTone(browser,base,id,video,scheme){
   for(const segment of json.segments)for(const point of segment.points){point[1]+=37.5665-ORIGIN[0];point[2]+=126.978-ORIGIN[1]}
  }));
  const choice=page.locator('#videoMiniMapTone button[data-tone=drive]');
- const load=async at=>{startedAt=at;await page.goto(base+'view/'+id+'/');await page.locator('#play:enabled').waitFor()};
+ const load=async(at,shift=0)=>{startedAt=at;clockShift=shift;await page.goto(base+'view/'+id+'/');await page.locator('#play:enabled').waitFor()};
  const shown=tone=>page.waitForFunction(tone=>document.getElementById('videoMap').dataset.tone===tone&&window.rvTestMini?.getLayer('background')&&
   rvTestMini.getPaintProperty('background','background-color')===(tone==='dark'?'#0E1219':'#f0eeea'),tone);
  const settings=async()=>{await page.locator('#overlayHeightSettings').click();await page.locator('#overlayHeightDialog[open]').waitFor()};
@@ -556,6 +556,17 @@ async function assertDriveTone(browser,base,id,video,scheme){
  await load(kst('2026-07-15T19:00:00'));await shown('light');
  assert.equal(await choice.getAttribute('aria-pressed'),'true','the choice is restored after a reload');
  await load(kst('2026-07-15T21:00:00'));await shown('dark');
+ // The device clock said 23:43 while it was 16:02: the clock and the tone both follow the real time.
+ const corrected=async()=>{
+  await shown('light');
+  assert.equal(await page.locator('#recordedTime').getAttribute('datetime'),new Date(kst('2026-12-21T16:02:10')*1000).toISOString());
+ };
+ await load(kst('2026-12-20T23:43:26'),58724);await corrected();
+ // The same from the library, without a page load.
+ await page.goto(base);await page.locator('#list .log-row').first().waitFor({state:'attached'});
+ await page.evaluate(id=>{window.rvSameDocument=true;const link=document.createElement('a');link.href='view/'+id+'/';document.body.append(link);link.click();link.remove()},id);
+ await page.locator('#play:enabled').waitFor();await corrected();
+ assert.equal(await page.evaluate(()=>window.rvSameDocument),true,'the replay opened in the same document');
  await load(null);await shown(scheme);  // No recorded time: the app's theme.
 
  // Dusk: the sun is at -2.06 degrees at 0 s, -2.40 at 120 s, -2.75 at 240 s, -3.37 at 450 s and -3.63 at 540 s.

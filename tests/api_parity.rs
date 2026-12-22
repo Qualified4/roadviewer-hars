@@ -1163,3 +1163,58 @@ async fn list_summary_and_full_are_cached_as_separate_representations() {
         1
     );
 }
+
+#[tokio::test]
+async fn replay_data_carries_the_clock_shift_of_its_drive() {
+    let root = tempfile::tempdir().unwrap();
+    let a = app(root.path()).await;
+    let mut ids = vec![];
+    for (name, offset) in [
+        ("000004f0--4b53431cb5--8", 1.7e9 - 58_724.),
+        ("000004f0--4b53431cb5--15", 1.7e9),
+        ("000004f1--4b53431cb5--0", 1.7e9 - 58_724.),
+    ] {
+        let id = recording(&a, name, json!({"status":"ready"})).await;
+        let prepared = root.path().join(&id).join("prepared");
+        std::fs::create_dir_all(&prepared).unwrap();
+        let summary = json!({"first_mono":1_000_000_000u64,"clock_offset":offset,
+            "started_at":offset + 1.,"start_source":"clock"});
+        std::fs::write(
+            prepared.join("summary.json"),
+            serde_json::to_vec(&summary).unwrap(),
+        )
+        .unwrap();
+        roadviewer_hars::logs::write_gzip(
+            &prepared.join("data.json.gz"),
+            &json!({"timelineStartedAt":offset + 1.25}),
+        )
+        .unwrap();
+        ids.push((id, offset));
+    }
+    for ((id, offset), expected) in ids.iter().zip(["58724", "0", "0"]) {
+        let path = format!("/api/logs/{id}/data");
+        let (status, headers, data) = send(ingress(a.clone()), "GET", &path, vec![], &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["x-roadviewer-clock-shift"], expected);
+        assert_eq!(
+            data["timelineStartedAt"],
+            json!(offset + 1.25),
+            "the stored replay is unchanged"
+        );
+        let path = format!("{path}?format=gzip");
+        let (_, headers, _) = send(ingress(a.clone()), "GET", &path, vec![], &[]).await;
+        assert_eq!(headers["x-roadviewer-clock-shift"], expected);
+        // A browser that kept the replay from before the other segments arrived takes the header from the 304.
+        let since = headers["last-modified"].to_str().unwrap();
+        let (status, headers, _) = send(
+            ingress(a.clone()),
+            "GET",
+            &path,
+            vec![],
+            &[("if-modified-since", since)],
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        assert_eq!(headers["x-roadviewer-clock-shift"], expected);
+    }
+}
