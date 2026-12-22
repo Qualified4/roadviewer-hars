@@ -1,3 +1,7 @@
+## 2.8.26
+
+- Synced the robot face (`mici_face.wasm`) with the latest openpilot `b2e8639a7`, applying smooth morphing when the curve `vturn` target speed clears and adjusting the top-left eGPU icon size and position.
+
 ## 2.8.25
 
 - Synced the robot face (`mici_face.wasm`) with openpilot `cfa6197f1`. In the normal engaged state, the top-left eGPU icon no longer has a ring or glow and is enlarged to 52px.
