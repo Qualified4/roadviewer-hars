@@ -12,9 +12,10 @@ function faceSignals(){
   gear:'Drive',v_ego:20,a_ego:0,set_kph:80,v_cruise:80,steering_deg:0,events:0,pass_obs:Array(8).fill(none),live_pose:null,yaw_rate:0});
  Object.assign(samples[FCW_FROM*HZ],{fcw:true,events:1});
  Object.assign(samples[FCW_TO*HZ],{fcw:false,events:0});
- // A steering-limit event (Events::STEER_SAT) from 8 s: the face shows the yoke, and the device hides that prompt.
+ // A steering-limit event (Events::STEER_SAT) from 8 s.
  Object.assign(samples[8*HZ],{events:8});
  Object.assign(samples[8.5*HZ],{events:0});
+ // Logs converted by 2.8.17 to 2.8.28 still carry alert text, which must not be shown.
  return {hz:HZ,mono:MONO,t:0,samples,prompts:[{start:5*HZ,end:6*HZ,title:'수동 조작',reason:'위치 오류'},
   {start:7*HZ,end:9*HZ,title:'조향 한계',reason:'핸들을 잡으세요',steerSat:true}]};
 }
@@ -206,24 +207,13 @@ async function assertFade(page,label){
    const paused=await assertPlace(page,`${vp.name} paused`);
    assert(paused.others['.video-title']&&paused.others['#videoGearRow']&&paused.others['#roadLimitHud']&&paused.clock,`${vp.name}: the HUD is up ${JSON.stringify(paused.others)}`);
    await assertFade(page,vp.name);
-   const prompt=page.locator('#miciPrompt');
-   await page.evaluate(()=>setTime(5));
-   assert.deepEqual(await prompt.locator('>*').allTextContents(),['수동 조작','위치 오류']);
-   assert(await prompt.isVisible());
-   await page.evaluate(()=>setTime(6));
-   assert(await prompt.isHidden());
-   await page.evaluate(()=>setTime(5.5));
-   assert(await prompt.isVisible());
-   await page.evaluate(()=>setTime(4));
-   assert(await prompt.isHidden());
-   // The steering-limit prompt shows until the face turns to the yoke, then stays hidden under it.
-   await page.evaluate(()=>setTime(7.5));
-   await prompt.waitFor({state:'visible',timeout:3000});
-   assert.deepEqual(await prompt.locator('>*').allTextContents(),['조향 한계','핸들을 잡으세요']);
-   await page.evaluate(()=>setTime(8.3));
-   await prompt.waitFor({state:'hidden',timeout:3000});
-   await page.evaluate(()=>setTime(5));
-   await prompt.waitFor({state:'visible',timeout:3000});
+   for(const at of [4,5,5.5,7.5,8.3]){
+    await page.evaluate(at=>setTime(at),at);await settle(page);
+    assert.equal(await page.locator('#miciPrompt').count(),0,`${vp.name} ${at} s: no alert text panel`);
+    const text=await page.locator('#videoStage').textContent();
+    for(const alert of ['수동 조작','위치 오류','조향 한계','핸들을 잡으세요'])assert(!text.includes(alert),`${vp.name} ${at} s: "${alert}" is not shown`);
+    assert(await page.locator('#miciFace').isVisible(),`${vp.name} ${at} s: the face stays up`);
+   }
    await page.evaluate(()=>setTime(12));
    assert((await assertPlace(page,`${vp.name} FCW`)).others['#videoFcw'],`${vp.name}: the FCW banner is up`);
 

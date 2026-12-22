@@ -854,13 +854,10 @@ select,.rv-choice-trigger{font-weight:500}
 /* The robot face: nothing but its own pixels over the picture. It stays at the top centre, over whatever
    is there; face-overlay.js sets --face-top, lower only while the collision banner is up. */
 #miciFace{position:absolute;top:0;left:50%;z-index:3;width:clamp(104px,27cqw,300px);height:auto;aspect-ratio:536/240;background:none;pointer-events:none;translate:-50% var(--face-top,8px);transition:translate .3s var(--m2-standard,ease)}
-#miciPrompt{position:absolute;top:0;left:50%;z-index:3;translate:-50% var(--face-top);pointer-events:none;max-width:92%;width:max-content;padding:4px 12px;background:black;color:white;text-align:center;font-size:clamp(12px,2cqw,16px);line-height:1.4}
-#miciPrompt>*{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#miciPrompt strong{color:var(--warn);font-size:1.15em}
-#miciFace[hidden],#miciPrompt[hidden]{display:none}
-.video-wrap.video-map-large :is(#miciFace,#miciPrompt){visibility:hidden}
-.camera-panel:fullscreen :is(#miciFace,#miciPrompt){top:env(safe-area-inset-top)}
-.camera-panel.is-turned:fullscreen :is(#miciFace,#miciPrompt){top:env(safe-area-inset-right)}
+#miciFace[hidden]{display:none}
+.video-wrap.video-map-large #miciFace{visibility:hidden}
+.camera-panel:fullscreen #miciFace{top:env(safe-area-inset-top)}
+.camera-panel.is-turned:fullscreen #miciFace{top:env(safe-area-inset-right)}
 @media(prefers-reduced-motion:reduce){#miciFace{transition:none}}
 /* The clock sits in the top left corner, behind the title while the controls are up. */
 .recorded-time{

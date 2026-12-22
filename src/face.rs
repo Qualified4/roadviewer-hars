@@ -25,46 +25,13 @@ pub struct FaceSignals {
     start_ns: u64,
     /// The first sample in full, then the changed fields of each later one.
     samples: Vec<Value>,
-    prompts: Vec<Prompt>,
-}
-
-// Live text belongs to the display, outside the animation state. Sample ranges are half-open.
-#[derive(serde::Serialize)]
-struct Prompt {
-    start: usize,
-    end: usize,
-    title: String,
-    reason: String,
-    /// A steering-limit warning, not a takeover: the device hides it while the face shows its yoke (steer_sat).
-    #[serde(rename = "steerSat", skip_serializing_if = "std::ops::Not::not")]
-    steer_sat: bool,
-}
-
-/// (`title`, `reason`, `steer_sat`).
-fn prompt(ss: &Value) -> Option<(&str, &str, bool)> {
-    let status = ss["alertStatus"].as_str()?;
-    let size = ss["alertSize"].as_str()?;
-    let takeover = size == "full" && ss["alertHudVisual"] == "steerRequired";
-    if !matches!(size, "small" | "mid" | "full")
-        || !(status == "userPrompt" || (status == "normal" && takeover))
-    {
-        return None;
-    }
-    let steer_sat = !takeover && ss["alertType"] == "steerSaturated/warning";
-    let title = ss["alertText1"].as_str().unwrap_or_default().trim();
-    let reason = ss["alertText2"].as_str().unwrap_or_default().trim();
-    match (title, reason) {
-        ("", "") => None,
-        ("", reason) => Some((reason, "", steer_sat)),
-        (title, reason) => Some((title, reason, steer_sat)),
-    }
 }
 
 impl FaceSignals {
     /// `origin` is the log clock, in seconds, at replay time zero.
     pub fn replay(self, origin: f64) -> Value {
         let mono = self.start_ns as f64 / 1e9;
-        json!({"hz":HZ,"mono":r(mono, 6),"t":r(mono - origin, 6),"samples":self.samples,"prompts":self.prompts})
+        json!({"hz":HZ,"mono":r(mono, 6),"t":r(mono - origin, 6),"samples":self.samples})
     }
 }
 
@@ -339,7 +306,6 @@ pub fn signals(decoded: &Decoded) -> Option<FaceSignals> {
     let empty = Value::Null;
     let mut ids = TrackIds::default();
     let mut started_ns = None;
-    let mut prompts: Vec<Prompt> = Vec::new();
     let mut previous = Map::new();
     let mut samples = Vec::with_capacity(((end_ns - start_ns) / STEP_NS + 1) as usize);
     let mut now = start_ns;
@@ -653,30 +619,6 @@ pub fn signals(decoded: &Decoded) -> Option<FaceSignals> {
                 .or(started_ns)
                 .unwrap_or(now)
         });
-        // Keep the latest message across frames, but never across an ignition cycle.
-        if let Some(start) = started_ns
-            && selfdrive.last().is_some_and(|row| row.stamp >= start)
-            && let Some((title, reason, steer_sat)) = prompt(ss)
-        {
-            let i = samples.len();
-            match prompts.last_mut() {
-                Some(last)
-                    if last.end == i
-                        && last.title == title
-                        && last.reason == reason
-                        && last.steer_sat == steer_sat =>
-                {
-                    last.end += 1;
-                }
-                _ => prompts.push(Prompt {
-                    start: i,
-                    end: i + 1,
-                    title: title.into(),
-                    reason: reason.into(),
-                    steer_sat,
-                }),
-            }
-        }
         set("started", json!(started));
         set(
             "started_time",
@@ -721,11 +663,7 @@ pub fn signals(decoded: &Decoded) -> Option<FaceSignals> {
         previous = s;
         now += STEP_NS;
     }
-    Some(FaceSignals {
-        start_ns,
-        samples,
-        prompts,
-    })
+    Some(FaceSignals { start_ns, samples })
 }
 
 #[cfg(test)]
@@ -808,56 +746,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["School", "Hda", "Hda", "Hda", "Hda", "School", "Atc"]
         );
-    }
-
-    #[test]
-    fn prompts_stop_at_critical_and_do_not_survive_restart() {
-        use crate::car_capnp::car_control::h_u_d_control::VisualAlert;
-        use log_capnp::selfdrive_state::{AlertSize, AlertStatus};
-        let decoded = log(|emit| {
-            car_for(emit, 500);
-            for i in [0, 8, 9] {
-                emit(START + i * STEP_NS, &|event| {
-                    let mut ds = event.init_device_state();
-                    ds.set_started(i != 8);
-                    ds.set_started_mono_time(START + i * STEP_NS);
-                });
-            }
-            for i in [0, 3, 4, 5, 6, 7] {
-                emit(START + i * STEP_NS, &|event| {
-                    let mut ss = event.init_selfdrive_state();
-                    ss.set_alert_status(match i {
-                        3 | 4 => AlertStatus::Normal,
-                        5 => AlertStatus::Critical,
-                        _ => AlertStatus::UserPrompt,
-                    });
-                    ss.set_alert_size(match i {
-                        0 => AlertSize::Mid,
-                        6 => AlertSize::None,
-                        _ => AlertSize::Full,
-                    });
-                    if i == 3 || i == 5 {
-                        ss.set_alert_hud_visual(VisualAlert::SteerRequired);
-                    }
-                    // A takeover keeps its prompt; a plain steering-limit warning is marked.
-                    if matches!(i, 3 | 7) {
-                        ss.set_alert_type("steerSaturated/warning");
-                    }
-                    ss.set_alert_text1(if i == 3 { " " } else { " 수동 조작 " });
-                    ss.set_alert_text2(" 위치 오류 ");
-                });
-            }
-        });
-        let replay = signals(&decoded).unwrap().replay(5.);
-        assert_eq!(
-            replay["prompts"],
-            json!([
-                {"start":0,"end":3,"title":"수동 조작","reason":"위치 오류"},
-                {"start":3,"end":4,"title":"위치 오류","reason":""},
-                {"start":7,"end":8,"title":"수동 조작","reason":"위치 오류","steerSat":true}
-            ])
-        );
-        assert_eq!(replay["samples"][5]["critical"], true);
     }
 
     #[test]
