@@ -24,7 +24,7 @@ RUN cargo build --locked --release && strip target/release/roadviewer-hars
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends nginx ca-certificates && rm -rf /var/lib/apt/lists/*
-ARG BUILD_VERSION=2.8.26
+ARG BUILD_VERSION=2.8.27
 ARG BUILD_ARCH=amd64
 LABEL io.hass.version="${BUILD_VERSION}" \
       io.hass.type="app" \

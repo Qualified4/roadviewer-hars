@@ -1,3 +1,8 @@
+## 2.8.27
+
+- Synced the robot face (`mici_face.wasm`) with openpilot `3330f6925`. The number morph played when the curve `vturn` target speed clears now lasts 0.60 seconds instead of 0.24.
+- Container release builds now use a Docker BuildKit registry cache. App behavior is unaffected.
+
 ## 2.8.26
 
 - Synced the robot face (`mici_face.wasm`) with the latest openpilot `b2e8639a7`, applying smooth morphing when the curve `vturn` target speed clears and adjusting the top-left eGPU icon size and position.

@@ -1233,7 +1233,7 @@ dependencies = [
 
 [[package]]
 name = "roadviewer-hars"
-version = "2.8.26"
+version = "2.8.27"
 dependencies = [
  "anyhow",
  "axum",
