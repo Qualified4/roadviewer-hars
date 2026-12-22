@@ -53,6 +53,18 @@
  const PALETTE=['mint','blue','amber','violet','rose','cyan','lime','coral','indigo','yellow','red','slate'];
  const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
  const theme=()=>window.RoadViewerTheme?.theme?.()==='light'?'light':'dark';
+ // The sun's height above the horizon in degrees (without refraction), from the Astronomical Almanac's low-precision
+ // formula: within about 0.01 degrees from 1950 to 2050.
+ function solarAltitude(epochSec,latDeg,lonDeg){
+  const rad=Math.PI/180,sin=deg=>Math.sin(deg*rad),cos=deg=>Math.cos(deg*rad);
+  const days=epochSec/86400+2440587.5-2451545;  // Julian days since J2000
+  const meanLongitude=280.46+.9856474*days,anomaly=357.528+.9856003*days;
+  const longitude=meanLongitude+1.915*sin(anomaly)+.02*sin(2*anomaly),tilt=23.439-4e-7*days;
+  const declination=Math.asin(sin(tilt)*sin(longitude))/rad;
+  const rightAscension=Math.atan2(cos(tilt)*sin(longitude),cos(longitude))/rad;
+  const hourAngle=280.46061837+360.98564736629*days+lonDeg-rightAscension;
+  return Math.asin(sin(latDeg)*sin(declination)+cos(latDeg)*cos(declination)*cos(hourAngle))/rad;
+ }
  const css=name=>getComputedStyle(document.documentElement).getPropertyValue(name).trim();
  // Drive lines on the all-drives map: the tag colour picker's pastel tones in both themes, each over a thin darker
  // casing so a light pastel still reads on the light basemap.
@@ -1130,7 +1142,7 @@
     big.layerGroup.addLayer(big.bookmarks);
     drawRouteBookmarks();
    }
-   replayHeading=null;
+   replayHeading=null;resetDriveTone();
    if(small){small.zoom=undefined;drawMiniRoute()}
    lastKey='';pendingMiniUpdate=false;pendingMiniDt=0;pendingMiniSnap=false;lastMiniAt=-Infinity;
    // The 지도 tab appears once this segment has a track; a saved 지도 tab (telemetry.js fell back to 주행 상황) returns.
@@ -1477,6 +1489,7 @@
    const key=pos.index+':'+pos.k.toFixed(4),moved=force||key!==lastKey||previous?.marker!==replayHeading.marker;lastKey=key;
    if(big&&mode==='map'&&moved)draw(big,pos,force);
    if(!small||mini.hidden||small.map.rvContextLost)return;
+   if(miniTone==='drive'&&currentDriveTone()!==shownTone)applyMiniStyle();
    const changed=previous!==replayHeading;
    const immediate=force||small.dirty||!!cameraTween;
    if(changed){
@@ -1492,7 +1505,7 @@
    lastMiniAt=now;
    followMini(pos,followDt,now);
   }
-  window.addEventListener('rv:replayseek',()=>{replayHeading=null;lastKey='';pendingMiniUpdate=false;pendingMiniDt=0;pendingMiniSnap=false;lastMiniAt=-Infinity;if(small)small.zoom=undefined});
+  window.addEventListener('rv:replayseek',()=>{replayHeading=null;solarAt=NaN;lastKey='';pendingMiniUpdate=false;pendingMiniDt=0;pendingMiniSnap=false;lastMiniAt=-Infinity;if(small)small.zoom=undefined});
   const loop=now=>{
    if(route&&current>=0&&hasVideo()!==miniVideo)syncMini();
    if((big&&mode==='map')||(small&&!mini.hidden))update(false,now);
@@ -1551,12 +1564,29 @@
   const toneSwitch=document.getElementById('videoMiniMapTone'),miniPlain=document.getElementById('videoMiniMapPlain');
   const miniGrey=document.getElementById('videoMiniMapGrey'),TONE_KEY='roadviewer-minimap-tone';
   let miniTone='dark';
-  try{const saved=localStorage.getItem(TONE_KEY);if(['auto','light','dark'].includes(saved))miniTone=saved}catch{}
+  try{const saved=localStorage.getItem(TONE_KEY);if(['auto','light','dark','drive'].includes(saved))miniTone=saved}catch{}
+  // 주행 시간: light by day and dark by night at the moment being replayed, from the recording's clock and GPS. The sun is
+  // worked out again every SOLAR_STEP of the drive and after a seek; around the edge the tone shown is kept (SOLAR_HOLD).
+  const SOLAR_EDGE=-3,SOLAR_HOLD=.5,SOLAR_STEP=30,SEOUL=[37.5665,126.978];
+  let driveTone=null,solarAt=NaN,shownTone=null;
+  const resetDriveTone=()=>{driveTone=null;solarAt=NaN};
+  function currentDriveTone(){
+   const start=typeof data==='undefined'?null:data?.timelineStartedAt;
+   if(!validRecordedTime(start)){resetDriveTone();return theme()}
+   const epoch=start+t;
+   if(driveTone&&Math.abs(epoch-solarAt)<SOLAR_STEP)return driveTone;
+   const altitude=solarAltitude(epoch,...(route?position(t).latlng:SEOUL));
+   const edge=SOLAR_EDGE+(driveTone==='light'?-SOLAR_HOLD:driveTone==='dark'?SOLAR_HOLD:0);
+   solarAt=epoch;
+   return driveTone=altitude>=edge?'light':'dark';
+  }
+  toneSwitch.classList.replace('view-switch-3','view-switch-4');
+  toneSwitch.insertAdjacentHTML('beforeend','<button type="button" data-tone="drive" aria-pressed="false" title="녹화한 시각과 위치의 해 높이에 따라 낮에는 라이트, 밤에는 다크로 표시합니다.">주행 시간</button>');
   const showTone=()=>{for(const button of toneSwitch.querySelectorAll('button'))button.setAttribute('aria-pressed',String(button.dataset.tone===miniTone))};
   showTone();
   toneSwitch.addEventListener('click',event=>{
    const button=event.target.closest('button[data-tone]');if(!button)return;
-   miniTone=button.dataset.tone;showTone();
+   miniTone=button.dataset.tone;resetDriveTone();showTone();
    try{localStorage.setItem(TONE_KEY,miniTone)}catch{}
    applyMiniStyle();
   });
@@ -1604,13 +1634,13 @@
   const miniRetry=retryTask(applyMiniStyle);
   const smallRetry=retryTask(ensureSmall,3);
   function miniStyleChoice(){
-   const tone=miniTone==='auto'?(mini.closest(':fullscreen')?'dark':theme()):miniTone;
+   const tone=miniTone==='auto'?(mini.closest(':fullscreen')?'dark':theme()):miniTone==='drive'?currentDriveTone():miniTone;
    return {tone,url:(miniGrey.checked?SIMPLE_STYLES:STYLES)[tone],key:[tone,miniGrey.checked,miniPlain.checked].join(':')};
   }
   async function applyMiniStyle(){
    const target=small;if(!target||target.map.rvContextLost)return;
    const {tone,url,key}=miniStyleChoice();
-   mini.dataset.tone=tone;
+   mini.dataset.tone=shownTone=tone;
    if(target.requestedStyle!==key){target.requestedStyle=key;target.styleRequest=null;miniRetry.reset()}
    if(target.appliedStyle===key||target.styleRequest)return;
    const request=target.styleRequest={};

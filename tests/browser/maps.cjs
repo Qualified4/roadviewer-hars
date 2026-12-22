@@ -494,6 +494,95 @@ async function assertMiniPlaybackPerformance(page,{throttled}){
  assert(result.classChangeHudTop>=1,'actual hud-idle class change still invalidates hudPadTop '+info);
  console.log(`PASS: minimap steady playback (${throttled?'mobile 30Hz':'desktop unthrottled'}) has 0 layout reads, 0 idle/pointermove calls, and immediate seek `+info);
 }
+// 작은 지도 색상 › 주행 시간: day or night at the recorded time and place, whatever the clock and the app's theme are now.
+async function assertDriveTone(browser,base,id,video,scheme){
+ const kst=time=>Date.parse(time+'+09:00')/1000,dusk=kst('2026-12-21T17:24:00');
+ const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,isMobile:true,colorScheme:scheme,reducedMotion:'reduce'});
+ const page=await context.newPage(),errors=[];page.on('pageerror',error=>errors.push(error.message));
+ let startedAt=null;
+ await context.addInitScript(hookMaps);
+ await context.addInitScript(()=>{
+  localStorage.setItem('roadviewer-analysis-tab','road');
+  const parse=JSON.parse;  // the replay's own data object, to move its recorded start
+  JSON.parse=function(...args){const value=parse.apply(this,args);if(value?.timelineStartedAt)window.rvReplayData=value;return value};
+ });
+ if(!REAL)await context.route(OFM+'**',stubTiles);
+ await context.route(`**/api/logs/${id}/video**`,route=>route.fulfill({body:video,contentType:'video/mp4'}));
+ const edit=change=>async route=>{
+  const headers={...route.request().headers()};delete headers['if-none-match'];
+  const response=await route.fetch({headers}),json=await response.json();change(json);await route.fulfill({response,json});
+ };
+ await context.route(url=>url.pathname.endsWith(`/api/logs/${id}/data`),edit(json=>{json.duration=1200;if(startedAt===null)delete json.timelineStartedAt;else json.timelineStartedAt=startedAt}));
+ // The synthetic drive, moved to Seoul.
+ await context.route(url=>url.pathname.endsWith(`/api/logs/${id}/track`),edit(json=>{
+  for(const segment of json.segments)for(const point of segment.points){point[1]+=37.5665-ORIGIN[0];point[2]+=126.978-ORIGIN[1]}
+ }));
+ const choice=page.locator('#videoMiniMapTone button[data-tone=drive]');
+ const load=async at=>{startedAt=at;await page.goto(base+'view/'+id+'/');await page.locator('#play:enabled').waitFor()};
+ const shown=tone=>page.waitForFunction(tone=>document.getElementById('videoMap').dataset.tone===tone&&window.rvTestMini?.getLayer('background')&&
+  rvTestMini.getPaintProperty('background','background-color')===(tone==='dark'?'#0E1219':'#f0eeea'),tone);
+ const settings=async()=>{await page.locator('#overlayHeightSettings').click();await page.locator('#overlayHeightDialog[open]').waitFor()};
+
+ await load(kst('2026-12-21T17:40:00'));
+ await settings();await page.locator('#videoMiniMap').check();await choice.click();
+ assert.equal(await choice.getAttribute('aria-pressed'),'true');
+ assert.equal(await page.locator('#videoMiniMapTone button[aria-pressed=true]').count(),1,'one tone is chosen');
+ assert.equal(await page.evaluate(()=>localStorage.getItem('roadviewer-minimap-tone')),'drive');
+ assert.equal(await page.evaluate(()=>localStorage.getItem('roadviewer-map-tone')),null,'the other maps keep their own theme');
+ for(const width of [360,390,476,1280]){
+  await page.setViewportSize({width,height:844});await choice.scrollIntoViewIfNeeded();await settleLayout(page);
+  const layout=await page.locator('#videoMiniMapTone').evaluate(group=>{
+   const box=el=>{const {left,right,top,bottom}=el.getBoundingClientRect();return {left,right,top,bottom}},range=document.createRange();
+   const thumb=getComputedStyle(group,'::before'),row=group.parentElement;
+   return {row:box(row),group:box(group),thumb:{left:new DOMMatrix(thumb.transform).m41+3,width:parseFloat(thumb.width)},background:getComputedStyle(group.lastElementChild).backgroundColor,
+    buttons:[...group.children].map(button=>{range.selectNodeContents(button);return {...box(button),lines:new Set([...range.getClientRects()].map(rect=>rect.top)).size,text:box(range)}})};
+  }),info=width+' '+JSON.stringify(layout);
+  const {row,group,buttons,thumb}=layout;
+  assert.equal(buttons.length,4,info);
+  assert(group.left>=row.left&&group.right<=row.right&&group.top>=row.top&&group.bottom<=row.bottom,'the four tones fit their row '+info);
+  buttons.forEach((button,i)=>{
+   assert(button.lines===1&&button.text.left>=button.left&&button.text.right<=button.right,'a tone name is on one line and not cut '+info);
+   assert.equal(button.top,buttons[0].top,info);if(i)assert(button.left>=buttons[i-1].right,'the tones do not overlap '+info);
+  });
+  assert(Math.abs(group.left+thumb.left-buttons[3].left)<1&&Math.abs(thumb.width-(buttons[3].right-buttons[3].left))<1,'the raised thumb lies under 주행 시간 '+info);
+  assert.equal(layout.background,'rgba(0, 0, 0, 0)','no coloured active background '+info);
+  if(process.env.RV_TONE_SHOTS)await page.screenshot({path:path.join(process.env.RV_TONE_SHOTS,`tone-${scheme}-${width}.png`)});
+ }
+ await page.setViewportSize({width:390,height:844});
+ await page.locator('#overlayHeightClose').click();
+ await shown('dark');
+ if(scheme==='light'){await assertMiniPlaybackPerformance(page,{throttled:true});await shown('dark')}
+
+ await load(kst('2026-07-15T19:00:00'));await shown('light');
+ assert.equal(await choice.getAttribute('aria-pressed'),'true','the choice is restored after a reload');
+ await load(kst('2026-07-15T21:00:00'));await shown('dark');
+ await load(null);await shown(scheme);  // No recorded time: the app's theme.
+
+ // Dusk: the sun is at -2.06 degrees at 0 s, -2.40 at 120 s, -2.75 at 240 s, -3.37 at 450 s and -3.63 at 540 s.
+ await load(dusk);await shown('light');
+ await page.evaluate(()=>{const map=rvTestMini,setStyle=map.setStyle;window.rvStyles=0;map.setStyle=function(...args){rvStyles++;return setStyle.apply(this,args)}});
+ const at=async(time,tone,styles,why)=>{
+  await page.locator('#seek').evaluate(async(el,time)=>{el.value=time;el.dispatchEvent(new Event('input'));for(let i=0;i<6;i++)await new Promise(requestAnimationFrame)},time);
+  await shown(tone);assert.equal(await page.evaluate(()=>rvStyles),styles,why);
+ };
+ for(const time of [240,450,240,450])await at(time,'light',0,'light is kept down to -3.5 degrees');
+ await at(540,'dark',1,'dark below -3.5 degrees');
+ for(const time of [450,240,450,240])await at(time,'dark',1,'dark is kept up to -2.5 degrees');
+ await at(120,'light',2,'light again above -2.5 degrees');
+ // Without a seek the sun is looked at again only after 30 s of the drive; moving the start moves the replayed moment.
+ const later=(seconds,tone,why)=>page.evaluate(async seconds=>{
+  rvReplayData.timelineStartedAt+=seconds;for(let i=0;i<6;i++)await new Promise(requestAnimationFrame);return document.getElementById('videoMap').dataset.tone;
+ },seconds).then(shown=>assert.equal(shown,tone,why));
+ await at(485,'light',2,'light is kept just above -3.5 degrees');
+ await later(25,'light','not looked at again within 30 s');
+ await later(10,'dark','the tone follows playback across dusk');
+ await shown('dark');
+ // Choosing the mode again decides afresh at -3 degrees: at 240 s the sun is above it.
+ await page.evaluate(()=>{rvReplayData.timelineStartedAt-=35});await at(240,'dark',3,'dark is kept before the mode is chosen again');
+ await settings();await choice.click();await shown('light');
+ assert.deepEqual(errors,[]);await context.close();
+ console.log(`PASS: minimap 주행 시간 tone follows the recorded sun (${scheme})`);
+}
 async function assertExpandedFade(page,mini){
  const probe=await page.addStyleTag({content:`
   #videoStage{background:#000}
@@ -1273,6 +1362,7 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    assert.deepEqual(errors,[]);
    await context.close();
   }
+  for(const scheme of PARTS.includes('main')||PARTS.includes('tone')?SCHEMES:[])await assertDriveTone(browser,base,withVideo,video,scheme);
   if(PARTS.includes('clock')||(PARTS.includes('main')&&SCHEMES.includes('dark'))){
    const context=await browser.newContext({hasTouch:true,isMobile:true,colorScheme:'dark',reducedMotion:'reduce'});
    const clockShots=process.env.MOBILE_CLOCK_SHOTS;

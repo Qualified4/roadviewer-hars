@@ -1097,6 +1097,9 @@ button.fcw-jump{display:inline-flex;align-items:center;gap:5px;min-height:28px;p
 .view-switch>button:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
 @media(pointer:coarse){.view-switch>button{min-height:38px;padding-inline:14px}}
 @media(prefers-reduced-motion:reduce){.view-switch::before{transition:none}}
+.view-switch-4{max-width:100%}.view-switch-4::before{width:calc((100% - 12px) / 4)}.view-switch-4:has(>button:nth-of-type(3)[aria-pressed=true])::before{transform:translateX(calc(200% + 4px))}.view-switch-4:has(>button:nth-of-type(4)[aria-pressed=true])::before{transform:translateX(calc(300% + 6px))}
+.view-switch-4>button{padding-inline:6px;white-space:nowrap}
+@media(max-width:600px){.set-list>.minimap-tone:has(>.view-switch-4){padding-block:8px;row-gap:6px}}
 .rv-map.leaflet-container{isolation:isolate;background:var(--well);font:12px/1.4 "Pretendard Variable",system-ui,sans-serif;border-radius:inherit;outline:0}
 .rv-map[data-tiles=dark].leaflet-container{background:#1b1d22}.rv-map[data-tiles=light].leaflet-container{background:#e8eaed}
 .rv-map.leaflet-container .leaflet-control-attribution{padding:1px 6px;border-radius:6px 0 0 0;background:var(--glass-bg);-webkit-backdrop-filter:var(--glass-filter);backdrop-filter:var(--glass-filter);color:var(--muted);font-size:10px;line-height:1.5}
