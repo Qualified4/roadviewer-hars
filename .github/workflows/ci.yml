@@ -121,8 +121,28 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      # Reads the public layer cache HARS release writes; never writes it.
       - name: Build native architecture image
-        run: docker build --build-arg BUILD_ARCH=${{ matrix.arch }} --tag hars-ci .
+        run: |
+          set -o pipefail
+          python3 scripts/normalize_deps_manifest.py --out "$RUNNER_TEMP/deps-manifest"
+          docker buildx build --load --provenance=false --sbom=false --progress=plain \
+            --build-context "deps-manifest=$RUNNER_TEMP/deps-manifest" \
+            --cache-from "type=registry,ref=ghcr.io/qualified4/roadviewer-hars:buildcache-${{ matrix.arch }}" \
+            --build-arg BUILD_ARCH=${{ matrix.arch }} \
+            --tag hars-ci \
+            . 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Report the layer cache
+        if: ${{ always() }}
+        run: |
+          {
+            echo "### Layer cache (${{ matrix.arch }})"
+            echo '```'
+            grep -A2 -E '(importing|exporting) cache|^#[0-9]+ \[builder .*RUN' "$RUNNER_TEMP/build.log" | grep -E 'cache|RUN|CACHED|DONE|ERROR' | cut -c1-160 || echo 'no cache lines'
+            echo "crates compiled: $(grep -c ' Compiling ' "$RUNNER_TEMP/build.log" || true)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: No FFmpeg executable, library or link in the image; image size
         run: python3 scripts/image_report.py hars-ci --require-no-ffmpeg --summary "$GITHUB_STEP_SUMMARY" > image-report-${{ matrix.arch }}.json
       - name: Keep the image size report
@@ -302,7 +322,7 @@ jobs:
   # Push to main only: save the caches the pull request jobs restore, with the same keys and paths. Each Rust
   # job first looks its key up without downloading; on a hit (Cargo.lock, Cargo.toml, rust-toolchain.toml
   # unchanged) it stops there. On a miss it compiles what the checks compile, without running a test, a browser
-  # or a container. The container jobs keep no cache (plain docker build), so there is nothing to refresh.
+  # or a container. The container jobs read the layer cache in GHCR that HARS release writes, so nothing is refreshed here.
   cache-rust-lint:
     name: Cache refresh (Rust lint)
     if: ${{ github.event_name == 'push' }}

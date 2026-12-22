@@ -12,8 +12,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # The tag must name the version the tree carries. fmt, clippy and the tests are not run again: a tag goes only
-      # on a main commit whose tree passed `HARS required` in its pull request (one person works on this repository,
-      # so no other merge lands untested in between). The images are still built and checked below.
+      # on a main commit that was checked before, by a manual `HARS CI` run on that commit or, for the wasm, document
+      # and small web changes the owner exempted, by local checks. The images are still built and checked below.
       - run: python3 scripts/check_release.py --tag "$GITHUB_REF_NAME"
       - run: python3 scripts/extract_release_notes.py --tag "$GITHUB_REF_NAME" > /dev/null
   image:
@@ -37,9 +37,35 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - run: docker build --build-arg BUILD_ARCH=${{ matrix.arch }} --build-arg BUILD_VERSION="$GITHUB_REF_NAME" --tag "ghcr.io/qualified4/roadviewer-hars:$GITHUB_REF_NAME-${{ matrix.arch }}" .
+      - uses: docker/setup-buildx-action@v3
+      # The cache lives in the image's own package, one tag per architecture, and is overwritten by each release. A
+      # missing cache or a failed cache upload only costs time; the summary below shows which layers were reused.
+      - name: Build native architecture image
+        run: |
+          set -o pipefail
+          python3 scripts/normalize_deps_manifest.py --out "$RUNNER_TEMP/deps-manifest"
+          docker buildx build --load --provenance=false --sbom=false --progress=plain \
+            --build-context "deps-manifest=$RUNNER_TEMP/deps-manifest" \
+            --cache-from "type=registry,ref=ghcr.io/qualified4/roadviewer-hars:buildcache-${{ matrix.arch }}" \
+            --cache-to "type=registry,ref=ghcr.io/qualified4/roadviewer-hars:buildcache-${{ matrix.arch }},mode=max,ignore-error=true" \
+            --build-arg BUILD_ARCH=${{ matrix.arch }} \
+            --build-arg BUILD_VERSION="$GITHUB_REF_NAME" \
+            --tag "ghcr.io/qualified4/roadviewer-hars:$GITHUB_REF_NAME-${{ matrix.arch }}" \
+            . 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Report the layer cache
+        if: ${{ always() }}
+        run: |
+          {
+            echo "### Layer cache (${{ matrix.arch }})"
+            echo '```'
+            grep -A2 -E '(importing|exporting) cache|^#[0-9]+ \[builder .*RUN' "$RUNNER_TEMP/build.log" | grep -E 'cache|RUN|CACHED|DONE|ERROR' | cut -c1-160 || echo 'no cache lines'
+            echo "crates compiled: $(grep -c ' Compiling ' "$RUNNER_TEMP/build.log" || true)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - run: python3 scripts/image_report.py "ghcr.io/qualified4/roadviewer-hars:$GITHUB_REF_NAME-${{ matrix.arch }}" --require-no-ffmpeg --summary "$GITHUB_STEP_SUMMARY" > /dev/null
       - run: python3 scripts/container_smoke.py "ghcr.io/qualified4/roadviewer-hars:$GITHUB_REF_NAME-${{ matrix.arch }}"
+      # A reused layer must not ship an older executable under the new tag.
+      - run: docker run --rm --entrypoint grep "ghcr.io/qualified4/roadviewer-hars:$GITHUB_REF_NAME-${{ matrix.arch }}" -qaF "$GITHUB_REF_NAME" /usr/local/bin/roadviewer-hars
       - run: docker push "ghcr.io/qualified4/roadviewer-hars:$GITHUB_REF_NAME-${{ matrix.arch }}"
   manifest:
     needs: [gate, image]
