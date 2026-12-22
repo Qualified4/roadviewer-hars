@@ -1,3 +1,9 @@
+## 2.8.29
+
+- Remove the alert text strip (`UserPrompt` panel) below the mici face
+- Sync `mici_face.wasm` with openpilot `3eb3d313` and map non-critical manual steering requests (`steer_required`) to the amber steering wheel
+- Align the top-left replay clock and minimap drive-time mode with the corrected drive time when the device clock was wrong (no log re-conversion needed)
+
 ## 2.8.28
 
 - Added **Drive time** to the replay minimap color settings. The map uses the recording time and GPS position to estimate the sun’s altitude and choose a light or dark map. It starts with a −3° threshold, then switches to dark below −3.5° and back to light at −2.5° or higher to prevent flicker around dawn and dusk.
