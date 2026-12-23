@@ -21,10 +21,14 @@ import urllib.error
 import urllib.request
 import uuid
 
+from smoke_version import check_served_version, package_version
+
 def command(*args, **kw):
     return subprocess.check_output(args, text=True, **kw).strip()
 
 image = sys.argv[1]
+# The version the image was built for: the package version unless the build was given another BUILD_VERSION.
+expected = sys.argv[2] if len(sys.argv) > 2 else package_version()
 name = "hars-smoke-" + uuid.uuid4().hex[:10]
 with tempfile.TemporaryDirectory(prefix="hars-tls-") as temp:
     root = Path(temp)
@@ -79,6 +83,7 @@ with tempfile.TemporaryDirectory(prefix="hars-tls-") as temp:
             time.sleep(.25)
         else:
             raise RuntimeError("container did not become healthy")
+        check_served_version(lambda path: request(ui + path), expected)
         status, body = request(ui + "/api/logs")
         assert status == 200 and json.loads(body)["logs"] == []
         assert request(ui + "/api/device/test")[0] == 404
@@ -123,7 +128,7 @@ with tempfile.TemporaryDirectory(prefix="hars-tls-") as temp:
             assert signature(mp4, mp4_kind) == original and signature(restored, kind) == original, kind
             hars("__thumbnail", mp4, "/tmp/thumbnail-" + kind + ".jpg")
             jpeg("/tmp/thumbnail-" + kind + ".jpg")
-        print("Container boot, trusted TLS, API isolation, Python- and FFmpeg-free runtime, pure-engine VFR HEVC "
+        print(f"Container boot as {expected}, trusted TLS, API isolation, Python- and FFmpeg-free runtime, pure-engine VFR HEVC "
               "and H.264 TS conversion, original-format export and thumbnails: PASS")
     except Exception:
         if started:

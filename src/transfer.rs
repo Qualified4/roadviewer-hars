@@ -16,6 +16,7 @@ use crate::{
     storage,
     store::{atomic_json, now, read_json, valid_id},
     upload::{UploadFile, file_hash, remove_session},
+    version::app_version,
 };
 use axum::{
     Json,
@@ -286,7 +287,7 @@ pub async fn export(
     }
     plans.sort_by_cached_key(|p| RecordingOrder::of(&p.meta));
     let manifest = dumps(
-        &json!({"format":FORMAT,"version":VERSION,"app_version":env!("CARGO_PKG_VERSION"),"exported_at":now(),
+        &json!({"format":FORMAT,"version":VERSION,"app_version":app_version(),"exported_at":now(),
         "recordings":plans.iter().map(|p|json!({"id":p.meta["id"],"name":p.meta.get("name").cloned().unwrap_or(json!("")),
             "files":p.files.iter().map(|f|f.0).collect::<Vec<_>>(),"bytes":p.files.iter().map(|f|f.1).sum::<u64>()})).collect::<Vec<_>>()}),
     );

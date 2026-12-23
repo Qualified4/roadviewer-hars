@@ -56,9 +56,26 @@ Rust 구조화 로그는 요청 ID, 경로, 서버 진입, 인증/파일 락 대
 
 `HARS CI`는 PR과 수동 실행(`workflow_dispatch`)에서 다음 작업을 병렬로 돌린다: `Rust lint`(fmt, clippy), `Rust tests`(nextest), `Compatibility`(`Browser build`의 debug 실행 파일로 `ccnc_compat.py`·`uploader_faults.py`), `Repository checks`(`check_release.py`·`check_coexistence.py`), amd64/aarch64 네이티브 컨테이너 빌드·기동 검사, 브라우저 테스트(`Browser build` → `Browser shard 1~9` → `Browser checks`). `HARS required`는 `always()`와 모든 의존 결과의 `success` 검사를 사용하므로 실패·취소·생략이 성공으로 바뀌지 않는다. 이 작업은 `push`가 아닌 모든 이벤트에서 돈다.
 
-`main` 푸시에서는 검사를 다시 돌리지 않는다(병합되는 트리는 PR에서 `HARS required`를 통과한 트리다). 대신 `Cache refresh (Rust lint)`·`Cache refresh (Rust tests)`·`Cache refresh (browser)`가 PR 작업이 복원하는 캐시를 같은 키·경로로 저장한다. PR은 자기 브랜치와 `main`의 캐시만 읽을 수 있기 때문이다. Rust 캐시는 `hars-rust-lint-v1-*`(clippy 산출물)와 `hars-rust-test-v1-*`(nextest 테스트 프로그램과 `Browser build`의 실행 파일) 두 개이고, 키는 `Cargo.lock`·`Cargo.toml`·`rust-toolchain.toml`의 해시다. 키가 이미 있으면 refresh 작업은 내려받지 않고 확인만 한 뒤 끝난다. 테스트용 패키지(capnproto, ffmpeg CLI)는 `.github/actions/test-packages`가 설치하며, 받은 .deb 파일을 러너 이미지별 캐시(`hars-apt-v1-*`)에 두고 `Cache refresh (packages)`가 main 푸시에서 저장한다. `Rust tests`는 읽기만 한다. 2026-11-18부터 러너의 Ubuntu 미러가 ffmpeg 65 MB를 약 100 kB/s로 내려 이 단계가 10~16분 걸렸기 때문이다(캐시 후에는 패키지 목록만 미러에서 받는다). PR과 수동 실행은 Rust 캐시를 복원만 하고 저장하지 않는다. `Cargo.lock`이나 `Cargo.toml`을 바꾼 PR(버전을 올리는 릴리스 PR 포함)은 같은 키가 없으므로 `restore-keys`로 main의 가장 최근 캐시를 복원해, 받아 둔 crate와 의존 라이브러리 빌드를 재사용하고 바뀐 부분만 다시 빌드한다. 컨테이너 작업은 캐시를 쓰지 않는다. main 보호 규칙은 `HARS required`를 요구한다.
+`main` 푸시에서는 검사를 다시 돌리지 않는다(병합되는 트리는 PR에서 `HARS required`를 통과한 트리다). 대신 `Cache refresh (Rust lint)`·`Cache refresh (Rust tests)`·`Cache refresh (browser)`가 PR 작업이 복원하는 캐시를 같은 키·경로로 저장한다. PR은 자기 브랜치와 `main`의 캐시만 읽을 수 있기 때문이다. Rust 캐시는 `hars-rust-lint-v1-*`(clippy 산출물)와 `hars-rust-test-v1-*`(nextest 테스트 프로그램과 `Browser build`의 실행 파일) 두 개이고, 키는 `Cargo.lock`·`Cargo.toml`·`rust-toolchain.toml`의 해시다. 키가 이미 있으면 refresh 작업은 내려받지 않고 확인만 한 뒤 끝난다. 테스트용 패키지(capnproto, ffmpeg CLI)는 `.github/actions/test-packages`가 설치하며, 받은 .deb 파일을 러너 이미지별 캐시(`hars-apt-v1-*`)에 두고 `Cache refresh (packages)`가 main 푸시에서 저장한다. `Rust tests`는 읽기만 한다. 2026-11-18부터 러너의 Ubuntu 미러가 ffmpeg 65 MB를 약 100 kB/s로 내려 이 단계가 10~16분 걸렸기 때문이다(캐시 후에는 패키지 목록만 미러에서 받는다). PR과 수동 실행은 Rust 캐시를 복원만 하고 저장하지 않는다. `Cargo.lock`이나 `Cargo.toml`을 바꾼 PR(버전을 올리는 릴리스 PR 포함)은 같은 키가 없으므로 `restore-keys`로 main의 가장 최근 캐시를 복원해, 받아 둔 crate와 의존 라이브러리 빌드를 재사용하고 바뀐 부분만 다시 빌드한다. 컨테이너 작업은 `HARS release`가 GHCR에 쓰는 레이어 캐시(`buildcache-<아키텍처>`)를 읽기만 한다. main 보호 규칙은 `HARS required`를 요구한다.
 
 컨테이너 builder는 이미지에 들어 있는 Rust 1.100 stable compiler를 사용한다. root의 개발용 toolchain 설정은 builder에 복사하지 않아 별도 stable/rustfmt/clippy toolchain을 중복 다운로드하지 않는다. Rust CI는 최신 stable을 검증한다.
+
+### 이미지 빌드와 레이어 캐시
+
+builder는 `scripts/normalize_deps_manifest.py`가 자기 버전을 `0.0.0`으로 고정한 `Cargo.toml`·`Cargo.lock`만 받는다. 버전 범프나 `web/` 변경은 builder의 입력을 바꾸지 않으므로 Rust를 다시 컴파일하지 않는다. `src/`를 바꾸면 루트 크레이트만 다시 컴파일한다.
+
+이미지의 버전은 런타임 스테이지 끝의 `HARS_VERSION`이다. 실행 파일은 서버를 열기 전에 이 값을 검사한다(`src/version.rs`). 값이 비었거나 형식이 틀리면, 또는 버전 없이 빌드된 실행 파일인데 값이 없으면 기동하지 않는다. 웹 자산이 버전 주소로 1년간 캐시되기 때문이다. `HARS_VERSION` 없이 실행한 개발 빌드는 `Cargo.toml`의 버전을 쓴다.
+
+실행 파일에 버전이 없으므로, 새 실행 파일이 나갔는지는 `HARS release`와 캐시 워밍업 요약의 SHA-256으로 구별한다. `web/`이나 버전만 바뀐 릴리스에서는 직전과 같아야 하고, `src/`를 바꾼 릴리스에서는 달라야 한다.
+
+`HARS cache warm-up`(`.github/workflows/cache-warmup.yml`)은 릴리스 없이 레이어 캐시를 채우고 확인하는 수동 workflow다. GitHub는 이 파일이 `main`에 올라간 뒤부터 수동 실행을 받는다.
+
+```sh
+gh workflow run cache-warmup.yml --ref BRANCH -f sha=FULL_SHA                      # buildcache-test-<아키텍처>
+gh workflow run cache-warmup.yml --ref BRANCH -f sha=FULL_SHA -f cache=production  # 릴리스가 읽는 buildcache-<아키텍처>
+```
+
+두 아키텍처에서 릴리스와 같은 옵션으로 빌드하고 이미지 검사를 통과한 뒤에만 캐시를 내보낸다. 이어서 새 builder가 그 캐시만으로 버전이 다른 이미지를 빌드해, 모든 레이어의 재사용과 컴파일 0건, 같은 실행 파일 SHA-256을 확인한다. 내보내기가 실패하면 job도 실패한다. `web/`이나 `src/`만 바꾼 커밋을 같은 테스트 캐시로 이어서 돌리면 각 변경이 무엇을 다시 만드는지 볼 수 있다. 운영 캐시는 진행 중인 릴리스가 없을 때만 쓴다.
 
 프리릴리스 workflow는 HARS 저장소의 `2.0.0-alpha.N`, `beta.N`, `rc.N` 태그만 처리한다. Cargo/HA 버전이 태그와 일치해야 하며 HARS 전용 GHCR 이미지를 게시한다. `2.0.0` 정식 태그는 이 workflow로 게시할 수 없다. 현재 작업에서 태그·Release·배포는 수행하지 않는다.
 

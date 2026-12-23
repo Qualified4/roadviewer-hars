@@ -1,6 +1,7 @@
 use roadviewer_hars::{
     http::{App, device, ingress},
     logs,
+    version::{app_version, check_app_version},
 };
 use std::{net::SocketAddr, path::PathBuf};
 
@@ -268,6 +269,7 @@ async fn run() -> anyhow::Result<()> {
         println!("{out}");
         return Ok(());
     }
+    check_app_version()?;
     let root = PathBuf::from(
         std::env::var_os("HARS_DATA").unwrap_or_else(|| "/data/roadviewer-hars".into()),
     );
@@ -328,7 +330,7 @@ async fn run() -> anyhow::Result<()> {
     };
     let _background = app.background();
     let archive = app.archive.clone();
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), "hars_started");
+    tracing::info!(version = app_version(), "hars_started");
     let ui = axum::serve(
         ui_listener,
         ingress(app.clone()).into_make_service_with_connect_info::<SocketAddr>(),

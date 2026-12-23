@@ -6,6 +6,7 @@ use crate::{
     prepared::{self as prepared_storage, NasLocation},
     store::{Store, atomic_json, id, read_json},
     upload::Uploads,
+    version::app_version,
 };
 use axum::{
     Json, Router,
@@ -604,7 +605,7 @@ async fn diagnostics(mut request: Request, next: Next) -> Response {
     response
 }
 async fn health() -> Json<Value> {
-    Json(json!({"product":"Road Viewer","version":env!("CARGO_PKG_VERSION"),"release_ready":true}))
+    Json(json!({"product":"Road Viewer","version":app_version(),"release_ready":true}))
 }
 async fn page(
     State(app): State<App>,
@@ -612,7 +613,7 @@ async fn page(
 ) -> Result<Response> {
     let fragment = q.get("fragment").is_some_and(|v| v == "1");
     let mut response = page_body(&app, false, fragment).await?;
-    if fragment && q.get("v").is_some_and(|v| v == env!("CARGO_PKG_VERSION")) {
+    if fragment && q.get("v").is_some_and(|v| v == app_version()) {
         response
             .headers_mut()
             .insert(h::CACHE_CONTROL, IMMUTABLE.parse().unwrap());
@@ -661,7 +662,7 @@ fn upstream_version(library: &str) -> Option<&str> {
 /// The product name on the pages stays the preserved "Road Viewer": this app is the Road Viewer
 /// that replaces the Python one, and the wordmark is sized for those letters.
 fn page_html(template: &str, upstream: Option<&str>, replay: bool) -> String {
-    const VERSION: &str = env!("CARGO_PKG_VERSION");
+    let version = app_version();
     let mut html = template
         .replace(
             "__LIBRARY_PRELOAD__",
@@ -675,12 +676,12 @@ fn page_html(template: &str, upstream: Option<&str>, replay: bool) -> String {
             "__ASSETS__",
             if replay { "../../assets/" } else { "assets/" },
         )
-        .replace("__VERSION__", VERSION)
+        .replace("__VERSION__", version)
         .replace("__LIBRARY__", if replay { "false" } else { "true" });
     if let Some(upstream) = upstream {
         html = html
-            .replace(&format!("?v={upstream}"), &format!("?v={VERSION}"))
-            .replace(&format!(">v{upstream}<"), &format!(">v{VERSION}<"));
+            .replace(&format!("?v={upstream}"), &format!("?v={version}"))
+            .replace(&format!(">v{upstream}<"), &format!(">v{version}<"));
     }
     html
 }
@@ -733,7 +734,7 @@ async fn asset(
         let cache = if name.starts_with("tab-")
             && request.uri().query().is_some_and(|q| {
                 q.split('&')
-                    .any(|p| p.strip_prefix("v=") == Some(env!("CARGO_PKG_VERSION")))
+                    .any(|p| p.strip_prefix("v=") == Some(app_version()))
             }) {
             IMMUTABLE
         } else {
@@ -748,7 +749,7 @@ async fn asset(
     if name == "navigation.js" {
         let source = tokio::fs::read_to_string(app.web.join(&name))
             .await?
-            .replace("__VERSION__", env!("CARGO_PKG_VERSION"));
+            .replace("__VERSION__", app_version());
         return Ok((
             [
                 (h::CONTENT_TYPE, "application/javascript"),

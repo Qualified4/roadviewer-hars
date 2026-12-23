@@ -38,6 +38,7 @@ pub mod track;
 pub mod transfer;
 pub mod updates;
 pub mod upload;
+pub mod version;
 
 // Generated schemas reference each other through crate-level modules.
 #[allow(clippy::all, clippy::pedantic, unused_parens)]

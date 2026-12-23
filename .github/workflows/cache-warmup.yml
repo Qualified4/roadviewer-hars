@@ -1,0 +1,123 @@
+name: HARS cache warm-up
+# Fills and proves the layer cache HARS release reads, without a release: no image, tag, manifest, GitHub release or
+# Home Assistant step. Manual only. GitHub offers a manual workflow only after this file is on main.
+#   gh workflow run cache-warmup.yml --ref BRANCH -f sha=FULL_SHA                      (test cache)
+#   gh workflow run cache-warmup.yml --ref BRANCH -f sha=FULL_SHA -f cache=production  (the cache releases use)
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full commit SHA to build. It must be the head of the branch this run was started on.
+        required: true
+        type: string
+      cache:
+        description: test writes buildcache-test-ARCH; production writes buildcache-ARCH, which HARS release reads.
+        required: true
+        default: test
+        type: choice
+        options: [test, production]
+permissions:
+  contents: read
+concurrency:
+  group: hars-cache-warmup
+  cancel-in-progress: false
+jobs:
+  gate:
+    if: github.repository == 'Qualified4/roadviewer-hars'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: The run builds the commit it was asked for
+        env:
+          WANTED: ${{ inputs.sha }}
+        run: |
+          [[ "$WANTED" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full commit SHA"; exit 1; }
+          [[ "$WANTED" == "$GITHUB_SHA" ]] || { echo "::error::this run is on $GITHUB_SHA, not $WANTED"; exit 1; }
+      - name: No release is writing the production cache
+        if: ${{ inputs.cache == 'production' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          active=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?per_page=30" \
+            --jq '[.workflow_runs[] | select(.status != "completed")] | length')
+          [[ "$active" == 0 ]] || { echo "::error::$active HARS release run(s) in progress"; exit 1; }
+  warm:
+    name: Warm (${{ matrix.arch }})
+    needs: gate
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env:
+      CACHE_REF: ghcr.io/qualified4/roadviewer-hars:${{ inputs.cache == 'production' && 'buildcache' || 'buildcache-test' }}-${{ matrix.arch }}
+      # A version no release has: the read-back build differs from the first one in the version only.
+      OTHER_VERSION: 9.9.9-rc.1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v3
+      # The build of HARS release: the same context, manifests, arguments and options.
+      - name: Build native architecture image
+        run: |
+          set -o pipefail
+          python3 scripts/normalize_deps_manifest.py --out "$RUNNER_TEMP/deps-manifest"
+          docker buildx build --load --provenance=false --sbom=false --progress=plain \
+            --build-context "deps-manifest=$RUNNER_TEMP/deps-manifest" \
+            --cache-from "type=registry,ref=$CACHE_REF" \
+            --build-arg BUILD_ARCH=${{ matrix.arch }} \
+            --tag hars-warm \
+            . 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - run: python3 scripts/image_report.py hars-warm --require-no-ffmpeg --summary "$GITHUB_STEP_SUMMARY" > /dev/null
+      - run: python3 scripts/container_smoke.py hars-warm
+      # Only a build that passed the checks reaches the cache. Its layers are still in this builder. Unlike a release,
+      # a failed upload fails the job: filling the cache is all this run is for.
+      - name: Export the layer cache
+        run: |
+          set -o pipefail
+          docker buildx build --output type=cacheonly --provenance=false --sbom=false --progress=plain \
+            --build-context "deps-manifest=$RUNNER_TEMP/deps-manifest" \
+            --cache-to "type=registry,ref=$CACHE_REF,mode=max,ignore-error=false" \
+            --build-arg BUILD_ARCH=${{ matrix.arch }} \
+            . 2>&1 | tee "$RUNNER_TEMP/export.log"
+      # What the next release does: a new builder that has only the registry cache, and another version.
+      - name: Read the cache back with another version
+        run: |
+          set -o pipefail
+          docker buildx create --name readback --driver docker-container
+          docker buildx build --builder readback --load --provenance=false --sbom=false --progress=plain \
+            --build-context "deps-manifest=$RUNNER_TEMP/deps-manifest" \
+            --cache-from "type=registry,ref=$CACHE_REF" \
+            --build-arg BUILD_ARCH=${{ matrix.arch }} \
+            --build-arg BUILD_VERSION="$OTHER_VERSION" \
+            --tag hars-readback \
+            . 2>&1 | tee "$RUNNER_TEMP/readback.log"
+          python3 scripts/check_layer_cache.py "$RUNNER_TEMP/readback.log"
+      - run: python3 scripts/container_smoke.py hars-readback "$OTHER_VERSION"
+      - name: Both images carry the same executable
+        run: |
+          set -o pipefail
+          sum() { docker run --rm --entrypoint sha256sum "$1" /usr/local/bin/roadviewer-hars | cut -d' ' -f1; }
+          first=$(sum hars-warm)
+          again=$(sum hars-readback)
+          {
+            echo "### Cache warm-up (${{ matrix.arch }})"
+            echo "- commit: $GITHUB_SHA"
+            echo "- cache: $CACHE_REF $(docker buildx imagetools inspect "$CACHE_REF" --raw | sha256sum | cut -d' ' -f1)"
+            echo "- executable SHA-256: $first"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ -n "$first" && "$first" == "$again" ]]

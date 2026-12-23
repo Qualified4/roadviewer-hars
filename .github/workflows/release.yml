@@ -12,8 +12,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # The tag must name the version the tree carries. fmt, clippy and the tests are not run again: a tag goes only
-      # on a main commit that was checked before, by a manual `HARS CI` run on that commit or, for the wasm, document
-      # and small web changes the owner exempted, by local checks. The images are still built and checked below.
+      # on a commit that was checked before, by a manual `HARS CI` run on that commit or by the recorded local gate.
+      # main moves to the tagged commit after this workflow succeeds, so Home Assistant never sees a version whose
+      # image is missing. The images are still built and checked below.
       - run: python3 scripts/check_release.py --tag "$GITHUB_REF_NAME"
       - run: python3 scripts/extract_release_notes.py --tag "$GITHUB_REF_NAME" > /dev/null
   image:
@@ -63,10 +64,17 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - run: python3 scripts/image_report.py "ghcr.io/qualified4/roadviewer-hars:$GITHUB_REF_NAME-${{ matrix.arch }}" --require-no-ffmpeg --summary "$GITHUB_STEP_SUMMARY" > /dev/null
-      - run: python3 scripts/container_smoke.py "ghcr.io/qualified4/roadviewer-hars:$GITHUB_REF_NAME-${{ matrix.arch }}"
-      # A reused layer must not ship an older executable under the new tag.
-      - run: docker run --rm --entrypoint grep "ghcr.io/qualified4/roadviewer-hars:$GITHUB_REF_NAME-${{ matrix.arch }}" -qaF "$GITHUB_REF_NAME" /usr/local/bin/roadviewer-hars
-      - run: docker push "ghcr.io/qualified4/roadviewer-hars:$GITHUB_REF_NAME-${{ matrix.arch }}"
+      - run: python3 scripts/container_smoke.py "ghcr.io/qualified4/roadviewer-hars:$GITHUB_REF_NAME-${{ matrix.arch }}" "$GITHUB_REF_NAME"
+      # The executable carries no version. Its hash tells whether a release shipped a new one: it stays the same while
+      # only web files, documents or the version change.
+      - name: Report the executable
+        run: |
+          set -o pipefail
+          docker run --rm --entrypoint sha256sum "ghcr.io/qualified4/roadviewer-hars:$GITHUB_REF_NAME-${{ matrix.arch }}" /usr/local/bin/roadviewer-hars \
+            | sed 's/^/executable (${{ matrix.arch }}) SHA-256 /' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Push the architecture image
+        timeout-minutes: 12
+        run: python3 scripts/push_image.py "ghcr.io/qualified4/roadviewer-hars:$GITHUB_REF_NAME-${{ matrix.arch }}"
   manifest:
     needs: [gate, image]
     permissions:
