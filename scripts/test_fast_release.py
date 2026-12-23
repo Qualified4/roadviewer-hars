@@ -5,6 +5,8 @@ test reaches the network. Skipped where the command is not installed. ROADVIEWER
 """
 import contextlib
 import copy
+import datetime as dt
+import hashlib
 import importlib.machinery
 import importlib.util
 import io
@@ -15,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -42,6 +45,11 @@ def git(cwd, *args):
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
+def failure(label, line, message="overlap 1,2"):
+    return {"label": label, "file": f"{label}.cjs", "line": line, "message": message,
+            "message_sha256": hashlib.sha256(message.encode()).hexdigest()}
+
+
 def result(label, line=None, message="overlap 1,2", **changed):
     file = label.split("[")[0] + ".cjs"
     row = {"label": label, "file": file, "outcome": "pass", "gate": "pass", "exit": 0, "leftover_processes": [],
@@ -54,11 +62,11 @@ def result(label, line=None, message="overlap 1,2", **changed):
     return row | changed
 
 
-def write_browser_run(root, failing=KNOWN, edit=lambda shards, gate: None):
+def write_browser_run(root, failing=KNOWN, edit=lambda shards, gate: None, attempt=1):
     """The folders nine shards and the aggregation leave behind; `edit` changes them before they are written."""
     def gate_of(rows):
-        failed = [f"{row['label']} fail ({row['outcome']}, ...)" for row in rows if row["gate"] == "fail"]
-        return {"ok": not failed, "reasons": failed}
+        failed = [f"{row['label']} fail ({row['outcome']}, {row['failure']})" for row in rows if row["gate"] == "fail"]
+        return {"ok": not failed, "reasons": failed, "counts": {"pass": len(rows) - len(failed), "fail": len(failed)}}
     shards = {}
     for number in range(1, 10):
         rows = [result(label, failing.get(label)) for label in LABELS[f"g{number}"]]
@@ -70,12 +78,14 @@ def write_browser_run(root, failing=KNOWN, edit=lambda shards, gate: None):
     gate["exit_code"] = int(not gate["gate"]["ok"])
     edit(shards, gate)
     for number, shard in shards.items():
-        folder = root / f"browser-summary-{number}-attempt-1"
+        folder = root / f"browser-summary-{number}-attempt-{attempt}"
         folder.mkdir(parents=True)
         (folder / "exit-code").write_text(str(shard.pop("code")))
         (folder / "summary.json").write_text(json.dumps(shard))
     (root / "browser-gate").mkdir()
+    code = gate.pop("code", gate["exit_code"])
     (root / "browser-gate/summary.json").write_text(json.dumps(gate))
+    return code
 
 
 class Quiet(unittest.TestCase):
@@ -136,10 +146,10 @@ class Grades(unittest.TestCase):
 class BrowserEvidence(Quiet):
     def evidence(self, failing=KNOWN, edit=lambda shards, gate: None):
         root = Path(tempfile.mkdtemp(dir=self.temp))
-        write_browser_run(root, failing, edit)
+        code = write_browser_run(root, failing, edit)
         folders = {n: root / f"browser-summary-{n}-attempt-1" for n in range(1, 10)
                    if (root / f"browser-summary-{n}-attempt-1").is_dir()}
-        failures, problems = fr.browser_evidence(LABELS, EXPECTATIONS, folders, root / "browser-gate")
+        failures, problems = fr.browser_evidence(LABELS, EXPECTATIONS, folders, root / "browser-gate", code)
         return {"failures": failures, "problems": problems}
 
     def test_the_same_known_failures_are_exempt(self):
@@ -153,7 +163,7 @@ class BrowserEvidence(Quiet):
         found = self.evidence()
         self.assertTrue(fr.exemption_problems(found, None))
         other = copy.deepcopy(found)
-        other["failures"][0]["message"] = "overlap 1,3"
+        other["failures"][0] = failure("replay_layout", 48, "overlap 1,3")
         self.assertTrue(fr.exemption_problems(found, other))
 
     def test_a_new_failure_stays_new_even_when_the_reference_has_it(self):
@@ -168,8 +178,10 @@ class BrowserEvidence(Quiet):
         def change(number, index=0, **changed):
             def edit(shards, gate):
                 shards[number]["results"][index].update(changed)
-                failed = [f"{r['label']} fail (" for r in shards[number]["results"] if r["gate"] == "fail"]
-                shards[number]["gate"] = {"ok": not failed, "reasons": failed}
+                rows = shards[number]["results"]
+                failed = [f"{r['label']} fail ({r['outcome']}, {r['failure']})" for r in rows if r["gate"] == "fail"]
+                shards[number]["gate"] = {"ok": not failed, "reasons": failed,
+                                          "counts": {"pass": len(rows) - len(failed), "fail": len(failed)}}
                 shards[number]["code"] = shards[number]["exit_code"] = int(bool(failed))
             return edit
 
@@ -193,6 +205,14 @@ class BrowserEvidence(Quiet):
             "not isolated": lambda shards, gate: shards[4].update(isolate="off"),
             "extra aggregate reason": add_reason,
             "aggregate lacks an entry": lambda shards, gate: gate["results"].pop(),
+            "aggregate has another message": lambda shards, gate: gate["results"][0]["failure"].update(message="other"),
+            "aggregate has another outcome": lambda shards, gate: gate["results"][3].update(outcome="timeout"),
+            "aggregate reason names another failure": lambda shards, gate: gate["gate"]["reasons"].__setitem__(
+                0, gate["gate"]["reasons"][0].replace("overlap", "other")),
+            "aggregate counts differ": lambda shards, gate: gate["gate"]["counts"].update({"pass": 1}),
+            "aggregate process ended with 0": lambda shards, gate: gate.update(code=0),
+            "aggregate process crashed": lambda shards, gate: gate.update(code=2),
+            "aggregate summary has another exit code": lambda shards, gate: gate.update(exit_code=0, code=1),
             "unreadable field": lambda shards, gate: shards[4].pop("gate"),
         }
         reference = self.evidence()
@@ -203,7 +223,10 @@ class BrowserEvidence(Quiet):
                 self.assertTrue(fr.exemption_problems(found, reference))
 
     def test_an_allowed_restart_is_no_trouble(self):
-        found = self.evidence(edit=lambda shards, gate: shards[9]["results"][0].update(shim={"restarts": 2, "refused_restarts": 0}))
+        def restart(shards, gate):
+            for row in (shards[9]["results"][0], gate["results"][-1]):
+                row.update(shim={"restarts": 2, "refused_restarts": 0})
+        found = self.evidence(edit=restart)
         self.assertEqual(found["problems"], [])
 
 
@@ -226,6 +249,11 @@ class Repository(Quiet):
         git(self.work, "fetch", "-q", "origin")
         self.base = git(self.work, "rev-parse", "HEAD")
         self.github = GitHub(self)
+        first = self.github.runs[-1]
+        self.enterContext(mock.patch.object(fr, "FIRST_BASELINE", {
+            "version": "2.8.29", "sha": self.base, "url": first["url"],
+            "failures": [{key: value for key, value in failure(label, line).items() if key != "message"}
+                         for label, line in KNOWN.items()]}))
         self.ha = mock.Mock()
         self.ha.addon.return_value = {"version": "2.8.29", "state": "started"}
         self.idle = mock.Mock()
@@ -320,7 +348,8 @@ class GitHub:
         number = 100 + len(self.runs)
         self.runs.append({"workflow": workflow, "event": event, "headSha": sha, "headBranch": branch, "databaseId": number,
                           "status": status, "conclusion": conclusion if status == "completed" else "",
-                          "createdAt": f"2999-01-01T00:{len(self.runs):02}:00Z", "url": f"https://example.invalid/runs/{number}",
+                          "createdAt": dt.datetime.fromtimestamp(time.time() + len(self.runs), dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                          "workflowName": "HARS CI" if workflow == "ci.yml" else "HARS release", "attempt": 1, "url": f"https://example.invalid/runs/{number}",
                           "failing": failing or {}, "edit": edit})
         return self.runs[-1]
 
@@ -337,9 +366,9 @@ class GitHub:
         red = {f"Browser shard {g[1:]}" for g, labels in LABELS.items() if set(labels) & set(run["failing"])}
         red |= fr.CI_AGGREGATES if red else set()
         jobs = [{"name": name, "conclusion": "failure" if name in red else "success",
-                 "steps": [{"name": fr.CI_FAILING_STEP.get(name, "x"), "conclusion": "failure" if name in red else "success"}]}
+                 "steps": [{"name": "Set up job", "conclusion": "success"}, {"name": fr.CI_FAILING_STEP.get(name, "x"), "conclusion": "failure" if name in red else "success"}]}
                 for name in fr.CI_REQUIRED] + [{"name": name, "conclusion": "skipped", "steps": []} for name in fr.CI_SKIPPED]
-        view = {**run, "conclusion": "failure" if red else run["conclusion"], "attempt": 1, "updatedAt": run["createdAt"], "jobs": jobs}
+        view = {**run, "conclusion": "failure" if red else run["conclusion"], "updatedAt": run["createdAt"], "jobs": jobs}
         if run["edit"]:
             run["edit"](view)
         return view
@@ -356,16 +385,19 @@ class GitHub:
         elif cmd[:2] == ["run", "view"]:
             text = json.dumps(self.view(self.find(cmd[2])), default=str)
         elif cmd[:2] == ["run", "download"]:
-            write_browser_run(Path(cmd[cmd.index("-D") + 1]), self.find(cmd[2])["failing"])
+            run = self.find(cmd[2])
+            write_browser_run(Path(cmd[cmd.index("-D") + 1]), run["failing"], attempt=run["attempt"])
         elif cmd[:2] == ["workflow", "run"]:
             ref = cmd[cmd.index("--ref") + 1]
             self.dispatched.append(ref)
             sha = self.repo.remote(f"refs/heads/{ref}") or self.repo.remote(f"refs/tags/{ref}")
-            self.add("ci.yml", "workflow_dispatch", sha, ref, failing=self.next_ci if ref.startswith("check/") else {},
-                     status="completed" if ref.startswith("check/") else "in_progress")
+            made = self.add("ci.yml", "workflow_dispatch", sha, ref, failing=self.next_ci if ref.startswith("check/") else {},
+                            status="completed" if ref.startswith("check/") else "in_progress")
+            text = made["url"].replace("/runs/", "/actions/runs/") if self.shows_url else ""
         return subprocess.CompletedProcess(cmd, 0, text, "")
 
     next_ci = KNOWN
+    shows_url = True
 
     def tag_pushed(self):
         """GitHub starts HARS release for a tag; the stand-in is told so by the wrapped push."""
@@ -403,22 +435,24 @@ class Flow(Repository):
         record = fr.read_record(fr.state_path("2.8.30"))
         self.assertEqual((record["route"], record["grade"], record["sha"]), ("direct", "GATED", head))
         self.assertEqual(self.github.dispatched, ["2.8.30"], "one CI run, after the release")
-        self.assertEqual(record["post_ci"]["run_id"], self.github.runs[-1]["databaseId"])
+        self.assertEqual(record["post_ci"]["run"]["run_id"], self.github.runs[-1]["databaseId"])
 
     def test_gated_change_without_usable_records_waits_for_the_remote_ci(self):
         self.change()
         self.release()
-        self.assertEqual(self.github.dispatched, ["check/rv-release-2.8.30"], "its own run is the post-release run too")
-        self.assertEqual(fr.read_record(fr.state_path("2.8.30"))["route"], "remote")
+        self.assertEqual(self.github.dispatched, ["check/rv-release-2.8.30"], "a checked commit needs no second run")
+        record = fr.read_record(fr.state_path("2.8.30"))
+        self.assertEqual((record["route"], record["ci"]["ref"]), ("remote", "check/rv-release-2.8.30"))
+        head = git(self.work, "rev-parse", "HEAD")
+        self.assertEqual(fr.approved_ci(self.tree, "2.8.30", head)[1], "approved")
         self.assertEqual(self.remote("refs/heads/check/rv-release-2.8.30"), "")
 
     def test_every_gap_in_the_records_blocks_a_direct_release(self):
         self.change()
         gates = {"old policy": {"policy": 0}, "wasm only": {"profile": "wasm"}, "failed command": {"commands": {"fmt": 1}},
                  "wrong tool": {"tools": {"node": "v24"}}, "browser trouble": {"problems": ["g3: x"]}, "other tree": {"tree": "x"},
-                 "new failure": {"failures": [{"label": "a", "file": "a.cjs", "line": 1, "message": ""}]},
-                 "known failure without a local reference": {
-                     "failures": [{"label": "replay_layout", "file": "replay_layout.cjs", "line": 48, "message": "m"}]},
+                 "new failure": {"failures": [failure("a", 1)]},
+                 "known line with another message": {"failures": [failure("replay_layout", 48, "moved")]},
                  "missing part": {"tools": None}}
         self.record_audit()
         for name, changed in gates.items():
@@ -436,16 +470,30 @@ class Flow(Repository):
         self.assertEqual(self.remote("refs/tags/2.8.30"), "")
         self.assertEqual(git(self.work, "status", "--porcelain"), "")
 
-    def test_a_known_failure_needs_the_same_one_in_the_last_release_record(self):
-        known = {"label": "replay_layout", "file": "replay_layout.cjs", "line": 48, "message": "m"}
-        self.record_gate("HEAD^", [known])
+    def test_no_record_becomes_its_own_reference(self):
+        """The first baseline is fixed in the command; equal records of the last release cannot stand in for it."""
+        self.record_gate("HEAD", [failure("replay_layout", 48, "new coordinates")])
         self.change()
         self.record_audit()
-        self.record_gate(failures=[known | {"message": "moved"}])
+        self.record_gate(failures=[failure("replay_layout", 48, "new coordinates")])
         self.stops("기준과 다르다", self.release, "--skip-remote-ci")
-        self.record_gate(failures=[known])
+        self.record_gate(failures=[failure("replay_layout", 48)])
         self.release("--skip-remote-ci")
         self.assertEqual(self.github.dispatched, ["2.8.30"])
+
+    def test_a_release_without_its_record_is_no_reference(self):
+        run = self.github.add("ci.yml", "workflow_dispatch", self.base, "x", failing={"replay_layout": (48, "different coordinates")})
+        self.assertEqual(fr.approved_ci(self.tree, "2.8.28", self.base)[:2], (None, "unknown"))
+        evidence = fr.run_evidence(self.tree, run["databaseId"])
+        self.assertTrue(fr.exemption_problems(evidence, fr.FIRST_BASELINE))
+        self.ready_gated()
+        self.release()
+        self.github.runs[-1].update(status="completed", conclusion="success")
+        head = git(self.work, "rev-parse", "HEAD")
+        self.assertEqual(fr.approved_ci(self.tree, "2.8.30", head)[1], "approved")
+        fr.state_path("2.8.30").unlink()
+        self.assertEqual(fr.approved_ci(self.tree, "2.8.30", head)[:2], (None, "unknown"), "not even from the cached approval")
+        self.assertIsNone(fr.ci_reference(self.tree, fr.Release("2.8.30", head)))
 
     def test_a_record_of_an_earlier_tree_does_not_count(self):
         self.ready_gated()
@@ -466,16 +514,57 @@ class Flow(Repository):
     def test_documents_go_direct_and_the_wasm_needs_its_test_and_origin(self):
         self.change("docs/hars/NOTE.md")
         self.release("--dry-run", "--skip-remote-ci")
+        self.assertFalse(fr.state_path("2.8.30").exists())
         content = "wasm2"
         self.change(fr.WASM, content)
-        digest = __import__("hashlib").sha256(content.encode()).hexdigest()
+        digest = hashlib.sha256(content.encode()).hexdigest()
         origin = ("--wasm-commit", "a" * 40, "--wasm-sha256", digest)
         self.stops("게이트 기록이 없다", self.release, "--skip-remote-ci", *origin)
         self.record_gate(profile="wasm")
         self.stops("--wasm-commit", self.release, "--skip-remote-ci")
         self.stops("--wasm-sha256", self.release, "--skip-remote-ci", "--wasm-commit", "a" * 40, "--wasm-sha256", "0" * 64)
         self.release("--skip-remote-ci", *origin)
-        self.assertEqual(fr.read_record(fr.state_path("2.8.30"))["grade"], "LIGHT")
+        record = fr.read_record(fr.state_path("2.8.30"))
+        self.assertEqual((record["grade"], record["wasm"]), ("LIGHT", {"commit": "a" * 40, "sha256": digest}))
+
+    def test_a_wasm_without_its_origin_is_not_released_on_any_route(self):
+        self.change(fr.WASM, "wasm2")
+        for route in ((), ("--remote-ci",), ("--dry-run",), ("--remote-ci", "--wasm-commit", "a" * 40)):
+            with self.subTest(route):
+                self.stops("상류 근거가 없다", self.release, *route)
+        self.assertEqual(self.github.dispatched, [])
+
+    # M4: what was checked is what is tagged
+    def commit_when_idle_is_asked(self, name):
+        def idle(_):
+            self.idle.side_effect = None
+            self.change(name)
+        self.idle.side_effect = idle
+
+    def test_a_commit_made_after_the_checks_is_not_released(self):
+        self.ready_gated()
+        self.commit_when_idle_is_asked("scripts/other.py")
+        self.stops("HEAD가 바뀌었다", self.release)
+        self.assertEqual((self.remote("refs/tags/2.8.30"), self.github.dispatched), ("", []))
+        self.assertEqual(git(self.work, "log", "-1", "--format=%s"), "change", "stopped before the bump")
+
+    def test_a_commit_made_after_a_finished_bump_was_checked_is_not_released(self):
+        self.ready_gated()
+        self.bump("2.8.30")
+        self.commit_when_idle_is_asked("scripts/other.py")
+        self.stops("HEAD가 바뀌었다", self.release)
+        self.assertEqual(self.remote("refs/tags/2.8.30"), "")
+
+    def test_the_bump_must_sit_on_the_checked_commit(self):
+        self.change()
+        inspected = self.tree.freeze()
+        self.change(text="3\n")
+        self.bump("2.8.30")
+        self.stops("검사한 커밋 바로 위", fr.require_bump_of, self.tree, self.tree.freeze(), inspected)
+        self.stops("검사한 커밋 바로 위", fr.push_tag, self.tree, "2.8.30", self.tree.freeze(), inspected, {})
+        self.assertEqual(self.remote("refs/tags/2.8.30"), "")
+        other_tree = fr.Frozen(git(self.work, "rev-parse", "HEAD^"), "0" * 40)
+        self.stops("검사한 커밋 바로 위", fr.require_bump_of, self.tree, self.tree.freeze(), other_tree)
 
     # M8 on the remote path
     def test_a_new_failure_in_the_remote_ci_publishes_nothing(self):
@@ -502,6 +591,7 @@ class Flow(Repository):
             run = self.github.add("ci.yml", "workflow_dispatch", self.base, "x", failing=KNOWN, edit=edit)
             self.assertTrue(fr.run_evidence(self.tree, run["databaseId"])["problems"])
         run = self.github.add("ci.yml", "workflow_dispatch", self.base, "x", failing=KNOWN)
+        run["attempt"] = 2
         self.assertEqual(fr.run_evidence(self.tree, run["databaseId"])["problems"], [])
 
     # M7: a new failure found after a release never becomes the next release's excuse
@@ -512,8 +602,7 @@ class Flow(Repository):
         self.change(text="3\n")
         self.record_gate()
         self.record_audit(base=git(self.work, "rev-parse", "2.8.30"))
-        self.release("--dry-run", "--skip-remote-ci", version="2.8.31")
-        self.assertIn("실행 중이다", self.shown.getvalue())
+        self.stops("(running)", self.release, "--skip-remote-ci", version="2.8.31")
         post.update(status="completed", conclusion="failure", failing=KNOWN | {"test3": 7})
         self.stops("새 실패 test3.cjs:7", self.release, "--skip-remote-ci", version="2.8.31")
         self.github.next_ci = KNOWN | {"test3": 7}
@@ -526,20 +615,101 @@ class Flow(Repository):
         self.ready_gated()
         self.release()
         self.github.runs[-1].update(status="completed", conclusion="failure", failing=KNOWN | {"replay_layout": (48, "moved")})
-        evidence, reason = fr.approved_ci(self.tree, "2.8.30", git(self.work, "rev-parse", "2.8.30"))
-        self.assertIsNone(evidence)
+        evidence, state, reason = fr.approved_ci(self.tree, "2.8.30", git(self.work, "rev-parse", "2.8.30"))
+        self.assertEqual((evidence, state), (None, "rejected"))
         self.assertIn("기준과 다르다", reason)
+
+    def released(self):
+        """2.8.30 went direct; returns its commit, its post-release run and a checked change on top of it."""
+        self.ready_gated()
+        self.release()
+        head, post = git(self.work, "rev-parse", "HEAD"), self.github.runs[-1]
+        self.change(text="3\n")
+        self.record_gate()
+        self.record_audit(base=head)
+        return head, post
+
+    def post_state(self):
+        return fr.read_record(fr.state_path("2.8.30"))["post_ci"]
+
+    def test_only_the_recorded_run_is_judged(self):
+        head, post = self.released()
+        post.update(status="completed", conclusion="failure", failing={"test3": 7})
+        self.github.add("ci.yml", "workflow_dispatch", head, "other-ref")
+        self.github.add("ci.yml", "workflow_dispatch", head, "2.8.30")
+        self.assertEqual(fr.approved_ci(self.tree, "2.8.30", head)[1], "rejected")
+        self.stops("새 실패 test3.cjs:7", self.release, "--skip-remote-ci", version="2.8.31")
+        self.assertEqual(self.post_state()["run"]["run_id"], post["databaseId"])
+        self.assertEqual(self.github.dispatched, ["2.8.30"], "a judged run is not asked for again")
+
+    def test_a_run_that_is_not_the_recorded_one_any_more_is_not_judged(self):
+        head, post = self.released()
+        post.update(status="completed", conclusion="success")
+        for key, value in {"attempt": 2, "headBranch": "main", "headSha": self.base, "event": "push",
+                           "workflowName": "Other", "createdAt": "2001-01-01T00:00:00Z"}.items():
+            with self.subTest(key), mock.patch.dict(post, {key: value}):
+                self.assertEqual(fr.approved_ci(self.tree, "2.8.30", head)[1], "changed")
+        self.assertEqual(fr.approved_ci(self.tree, "2.8.30", head)[1], "approved")
+        post.update(conclusion="failure", failing={"test3": 7})
+        self.assertEqual(fr.approved_ci(self.tree, "2.8.30", head)[1], "approved", "a judged run is not fetched again")
+        fr.write_record(fr.ci_path(head), fr.read_record(fr.ci_path(head)) | {"run_id": 1})
+        self.assertEqual(fr.approved_ci(self.tree, "2.8.30", head)[1], "rejected", "a stored approval of another run")
+
+    def test_a_cancelled_run_stays_open_and_is_asked_for_again(self):
+        _, post = self.released()
+        post.update(status="completed", conclusion="cancelled")
+        self.stops("(cancelled)", self.release, "--skip-remote-ci", version="2.8.31")
+        state = self.post_state()
+        self.assertEqual([(old["state"], old["run"]["run_id"]) for old in state["history"]], [("cancelled", post["databaseId"])])
+        self.assertNotEqual(state["run"]["run_id"], post["databaseId"])
+        self.assertEqual(self.github.dispatched, ["2.8.30", "2.8.30"])
+        self.stops("(running)", self.release, "--skip-remote-ci", version="2.8.31")
+        self.github.runs[-1].update(status="completed", conclusion="success")
+        self.release("--skip-remote-ci", version="2.8.31")
+
+    def test_a_dry_run_asks_for_nothing(self):
+        _, post = self.released()
+        post.update(status="completed", conclusion="cancelled")
+        before = self.post_state()
+        self.release("--dry-run", version="2.8.31")
+        self.assertEqual((self.post_state(), self.github.dispatched), (before, ["2.8.30"]))
+
+    def test_a_run_that_never_appears_is_missing_not_replaced(self):
+        self.github.shows_url = False
+        hidden = mock.patch.object(fr, "list_runs", side_effect=lambda workflow, event, sha: [
+            row for row in real(workflow, event, sha) if workflow != "ci.yml" or row["headBranch"] == "other-ref"])
+        real = fr.list_runs
+        with hidden:
+            head, _ = self.released()
+            self.github.add("ci.yml", "workflow_dispatch", head, "other-ref")
+            self.assertEqual(self.post_state()["state"], "requested")
+            self.stops("(missing)", self.release, "--skip-remote-ci", version="2.8.31")
+            self.assertEqual(self.github.dispatched, ["2.8.30"], "too early to ask again")
+            record = fr.read_record(fr.state_path("2.8.30"))
+            record["post_ci"]["requested"] -= 3600
+            fr.write_record(fr.state_path("2.8.30"), record)
+            self.stops("(missing)", self.release, "--skip-remote-ci", version="2.8.31")
+            self.assertEqual([old["state"] for old in self.post_state()["history"]], ["missing"])
+            self.assertEqual(self.github.dispatched, ["2.8.30", "2.8.30"])
+        self.release("--dry-run", version="2.8.31")
+
+    def test_without_the_address_the_first_run_of_this_request_is_taken(self):
+        self.github.shows_url = False
+        self.ready_gated()
+        self.release()
+        self.assertEqual(self.post_state()["run"]["run_id"], self.github.runs[-1]["databaseId"])
+        self.assertEqual(self.post_state()["run"]["ref"], "2.8.30")
 
     def test_a_missing_post_release_run_is_requested_by_the_next_release(self):
         self.ready_gated()
         with mock.patch.object(self.github, "command", side_effect=self.failing_dispatch()):
             self.release()
-        self.assertNotIn("run_id", fr.read_record(fr.state_path("2.8.30"))["post_ci"])
+        self.assertEqual((self.post_state()["state"], self.post_state().get("run")), ("missing", None))
         fr.settle_post_ci("2.8.30")
         fr.settle_post_ci("2.8.30")
         fr.settle_post_ci("2.8.30")
         self.assertEqual(self.github.dispatched, ["2.8.30"])
-        self.assertIn("run_id", fr.read_record(fr.state_path("2.8.30"))["post_ci"])
+        self.assertEqual(self.post_state()["run"]["run_id"], self.github.runs[-1]["databaseId"])
 
     def failing_dispatch(self):
         real = self.github.command
@@ -582,6 +752,23 @@ class Flow(Repository):
         self.release("--resume-haos")
         self.assertIn("main에 이미 들어 있다", self.shown.getvalue())
         self.assertEqual(self.github.dispatched, ["2.8.30"])
+
+    def test_a_published_tag_without_its_record_is_not_installed(self):
+        self.ready_gated()
+        self.updated.side_effect = fr.Stop("설치 실패")
+        self.stops("설치 실패", self.release)
+        self.updated.reset_mock(side_effect=True)
+        record = fr.read_record(fr.state_path("2.8.30"))
+        fr.state_path("2.8.30").unlink()
+        for extra in (("--resume-haos",), ()):
+            self.stops("검증한 기록이 없다", self.release, *extra)
+        for changed in ({"sha": self.base}, {"policy": 0}):
+            fr.write_record(fr.state_path("2.8.30"), record | changed)
+            self.stops("검증한 기록이 없다", self.release, "--resume-haos")
+        self.updated.assert_not_called()
+        fr.write_record(fr.state_path("2.8.30"), record)
+        self.release("--resume-haos")
+        self.updated.assert_called_once()
 
     def other_clone(self):
         clone = self.temp / "other"
@@ -728,7 +915,7 @@ class Inputs(Repository):
 
 class LocalGate(Repository):
     """--local-gate with recorded command results instead of real builds and browsers."""
-    def gate(self, failing=KNOWN, code=lambda cmd: 0, during=lambda: None):
+    def gate(self, failing=KNOWN, code=lambda cmd: 0, during=lambda: None, aggregate=None):
         def logged(cmd, log, cwd, env, timeout=0):
             Path(log).write_text(" ".join(cmd))
             if "--groups" in cmd or "--aggregate" in cmd:
@@ -741,7 +928,7 @@ class LocalGate(Repository):
                 shutil.copy(source / name / "summary.json", out)
                 if "--aggregate" in cmd:
                     during()
-                    return 0
+                    return int(bool(failing)) if aggregate is None else aggregate
                 return int((source / name / "exit-code").read_text())
             return code(cmd)
         with mock.patch.object(fr, "logged", logged), mock.patch.object(fr, "install_gate_tools", return_value="python"), \
@@ -753,12 +940,18 @@ class LocalGate(Repository):
 
     def test_the_record_is_accepted_for_this_tree_only(self):
         self.assertEqual(self.gate(), 0)
-        reference = fr.gate_reference(self.tree, self.base)
-        self.assertEqual(len(reference["failures"]), 2)
+        reference = fr.FIRST_BASELINE
+        self.assertEqual(len(fr.read_record(fr.gate_path(self.tree_id()))["failures"]), 2)
         self.assertEqual(fr.gate_problems(self.tree, "HEAD", "full", reference), [])
         self.change()
         self.assertTrue(fr.gate_problems(self.tree, "HEAD", "full", reference))
         self.assertFalse(str(fr.STATE).startswith(str(self.work)), "the record outlives the work tree")
+
+    def test_the_exit_status_of_the_aggregation_counts(self):
+        for aggregate in (0, 2, 124):
+            with self.subTest(aggregate):
+                self.assertEqual(self.gate(aggregate=aggregate), 1)
+                self.assertTrue(fr.gate_problems(self.tree, "HEAD", "full", fr.FIRST_BASELINE))
 
     def test_a_failed_command_or_a_moved_head_leaves_no_record(self):
         with contextlib.redirect_stderr(io.StringIO()):
