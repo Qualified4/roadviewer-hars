@@ -1,3 +1,7 @@
+## 2.8.30
+
+- Sync mici_face.wasm with openpilot 3461f27aa (fix 31/60 transition overlap and landing gap)
+
 ## 2.8.29
 
 - Remove the alert text strip (`UserPrompt` panel) below the mici face

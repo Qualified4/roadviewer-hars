@@ -28,7 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends nginx ca-certif
 COPY --from=builder /build/target/release/roadviewer-hars /usr/local/bin/roadviewer-hars
 COPY web /app/web
 # Below both COPY lines: a new version changes the image settings only.
-ARG BUILD_VERSION=2.8.29
+ARG BUILD_VERSION=2.8.30
 ARG BUILD_ARCH=amd64
 LABEL io.hass.version="${BUILD_VERSION}" \
       io.hass.type="app" \

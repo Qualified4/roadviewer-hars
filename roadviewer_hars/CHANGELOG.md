@@ -1,3 +1,7 @@
+## 2.8.30
+
+- openpilot 3461f27aa 기준 mici_face.wasm 동기화 (31/60 전환 겹침 및 착지 간격 수정 반영)
+
 ## 2.8.29
 
 - mici 페이스 하단 알림 텍스트 띠(`UserPrompt` 패널) 제거
