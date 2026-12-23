@@ -2,7 +2,10 @@ name: HARS cache warm-up
 # Fills and proves the layer cache HARS release reads, without a release: no image, tag, manifest, GitHub release or
 # Home Assistant step. Manual only. GitHub offers a manual workflow only after this file is on main.
 #   gh workflow run cache-warmup.yml --ref BRANCH -f sha=FULL_SHA                      (test cache)
-#   gh workflow run cache-warmup.yml --ref BRANCH -f sha=FULL_SHA -f cache=production  (the cache releases use)
+#   gh workflow run cache-warmup.yml --ref main -f sha=FULL_SHA -f cache=production    (the cache releases use)
+# production needs a commit that is on main and that a test run has already warmed and read back.
+# The gate finds that test run by this title.
+run-name: "HARS cache warm-up: ${{ inputs.cache }} ${{ inputs.sha }}"
 on:
   workflow_dispatch:
     inputs:
@@ -35,14 +38,21 @@ jobs:
         run: |
           [[ "$WANTED" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full commit SHA"; exit 1; }
           [[ "$WANTED" == "$GITHUB_SHA" ]] || { echo "::error::this run is on $GITHUB_SHA, not $WANTED"; exit 1; }
-      - name: No release is writing the production cache
+      - name: The production cache takes only a commit on main
         if: ${{ inputs.cache == 'production' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          active=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?per_page=30" \
-            --jq '[.workflow_runs[] | select(.status != "completed")] | length')
-          [[ "$active" == 0 ]] || { echo "::error::$active HARS release run(s) in progress"; exit 1; }
+          place=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)
+          [[ "$place" == identical || "$place" == behind ]] || { echo "::error::$GITHUB_SHA is not on main ($place)"; exit 1; }
+      - name: The test cache was warmed from the same commit
+        if: ${{ inputs.cache == 'production' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/cache-warmup.yml/runs?head_sha=$GITHUB_SHA&event=workflow_dispatch&status=success&per_page=100" \
+            --jq "[.workflow_runs[] | select(.head_sha == \"$GITHUB_SHA\" and .conclusion == \"success\" and .display_title == \"HARS cache warm-up: test $GITHUB_SHA\")] | length")
+          [[ "$passed" -ge 1 ]] || { echo "::error::no successful test warm-up of $GITHUB_SHA"; exit 1; }
   warm:
     name: Warm (${{ matrix.arch }})
     needs: gate
@@ -58,6 +68,11 @@ jobs:
           - arch: aarch64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    # HARS release's image job is in the production group too: only one of them writes an architecture's cache at a
+    # time, and the other one waits. A test run writes another tag and holds up no release.
+    concurrency:
+      group: ${{ inputs.cache == 'production' && 'hars-layer-cache' || 'hars-layer-cache-test' }}-${{ matrix.arch }}
+      cancel-in-progress: false
     timeout-minutes: 40
     env:
       CACHE_REF: ghcr.io/qualified4/roadviewer-hars:${{ inputs.cache == 'production' && 'buildcache' || 'buildcache-test' }}-${{ matrix.arch }}

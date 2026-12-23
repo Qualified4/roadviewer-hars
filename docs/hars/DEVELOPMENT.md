@@ -72,12 +72,16 @@ builder는 `scripts/normalize_deps_manifest.py`가 자기 버전을 `0.0.0`으�
 
 ```sh
 gh workflow run cache-warmup.yml --ref BRANCH -f sha=FULL_SHA                      # buildcache-test-<아키텍처>
-gh workflow run cache-warmup.yml --ref BRANCH -f sha=FULL_SHA -f cache=production  # 릴리스가 읽는 buildcache-<아키텍처>
+gh workflow run cache-warmup.yml --ref main -f sha=FULL_SHA -f cache=production    # 릴리스가 읽는 buildcache-<아키텍처>
 ```
 
-두 아키텍처에서 릴리스와 같은 옵션으로 빌드하고 이미지 검사를 통과한 뒤에만 캐시를 내보낸다. 이어서 새 builder가 그 캐시만으로 버전이 다른 이미지를 빌드해, 모든 레이어의 재사용과 컴파일 0건, 같은 실행 파일 SHA-256을 확인한다. 내보내기가 실패하면 job도 실패한다. `web/`이나 `src/`만 바꾼 커밋을 같은 테스트 캐시로 이어서 돌리면 각 변경이 무엇을 다시 만드는지 볼 수 있다. 운영 캐시는 진행 중인 릴리스가 없을 때만 쓴다.
+두 아키텍처에서 릴리스와 같은 옵션으로 빌드하고 이미지 검사를 통과한 뒤에만 캐시를 내보낸다. 이어서 새 builder가 그 캐시만으로 버전이 다른 이미지를 빌드해, 모든 레이어의 재사용과 컴파일 0건, 같은 실행 파일 SHA-256을 확인한다. 내보내기가 실패하면 job도 실패한다. `web/`이나 `src/`만 바꾼 커밋을 같은 테스트 캐시로 이어서 돌리면 각 변경이 무엇을 다시 만드는지 볼 수 있다.
 
-프리릴리스 workflow는 HARS 저장소의 `2.0.0-alpha.N`, `beta.N`, `rc.N` 태그만 처리한다. Cargo/HA 버전이 태그와 일치해야 하며 HARS 전용 GHCR 이미지를 게시한다. `2.0.0` 정식 태그는 이 workflow로 게시할 수 없다. 현재 작업에서 태그·Release·배포는 수행하지 않는다.
+운영 캐시는 `main`에 들어 있고 같은 커밋의 테스트 워밍업이 성공한 커밋만 채울 수 있다. 운영 워밍업과 `HARS release`의 이미지 job은 아키텍처별로 같은 concurrency group(`hars-layer-cache-<아키텍처>`)을 써서 한 번에 하나만 캐시에 쓴다. 운영 워밍업이 도는 동안 시작한 릴리스는 취소되지 않고 기다린다. GitHub는 한 group에서 대기 작업을 하나만 두고 더 새 것이 오면 앞의 대기를 취소하므로, 운영 워밍업과 릴리스를 잇달아 여러 번 시작하지 않는다.
+
+`HARS release`의 캐시 내보내기는 워밍업과 다르다. 이미지 검사 전에 내보내고, 실패해도 릴리스를 막지 않는다(`ignore-error=true`). 캐시에는 검사한 이미지가 아니라 입력으로 찾는 빌드 단계가 들어가기 때문이다. 릴리스가 끝났다고 캐시가 채워졌다고 보지 않는다.
+
+`HARS release`(`.github/workflows/release.yml`)는 정식 태그 `N.N.N`과 프리릴리스 태그 `2.0.0-alpha.N`, `beta.N`, `rc.N`을 처리한다. Cargo/HA 버전이 태그와 일치해야 하며 HARS 전용 GHCR 이미지와 GitHub 릴리스를 게시한다.
 
 ## 웹 화면 검사 (브라우저)
 

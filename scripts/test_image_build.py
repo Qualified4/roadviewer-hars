@@ -1,11 +1,14 @@
 """The image build: what may invalidate which layer, the version checks and the push retries. No Docker needed."""
 import contextlib
 import io
+import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -178,6 +181,56 @@ class Workflows(unittest.TestCase):
         self.assertNotRegex(text, r"docker push|push_image|--push|imagetools create|gh release|git push|contents: write")
         self.assertIn("ignore-error=false", text)
         self.assertRegex(text, r"default: test\n")
+
+    def test_one_writer_at_a_time_for_the_production_cache(self):
+        group = r"    concurrency:\n      group: (.+)-\$\{\{ matrix\.arch \}\}\n      cancel-in-progress: false\n"
+        release = workflow("release.yml")
+        image = release[release.index("\n  image:"):release.index("\n  manifest:")]
+        warm = workflow("cache-warmup.yml").split("\n  warm:")[1]
+        self.assertEqual(re.findall(group, image), ["hars-layer-cache"])
+        self.assertEqual(re.findall(group, warm),
+                         ["${{ inputs.cache == 'production' && 'hars-layer-cache' || 'hars-layer-cache-test' }}"])
+        writers = {name: text.count("--cache-to") for name in ("ci.yml", "release.yml", "cache-warmup.yml")
+                   for text in [workflow(name)]}
+        self.assertEqual(writers, {"ci.yml": 0, "release.yml": 1, "cache-warmup.yml": 1})
+        self.assertIn("--cache-to", image)
+        self.assertIn("--cache-to", warm)
+
+    def gate_step(self, name, answer, sha="a" * 40, wanted=None):
+        """Runs one step of the warm-up gate with a `gh` that applies the step's own filter to `answer`."""
+        gate = workflow("cache-warmup.yml").split("\n  gate:")[1].split("\n  warm:")[0]
+        step = next(part for part in gate.split("\n      - name: ") if part.startswith(name))
+        script = textwrap.dedent(step.split("run: |\n")[1])
+        with tempfile.TemporaryDirectory() as temp:
+            Path(temp, "answer.json").write_text(json.dumps(answer), encoding="utf-8")
+            fake = Path(temp, "gh")
+            fake.write_text('#!/bin/sh\nwhile [ "$1" != --jq ]; do shift; done\nexec jq -r "$2" "$(dirname "$0")/answer.json"\n')
+            fake.chmod(0o755)
+            env = {"PATH": f"{temp}:/usr/bin:/bin", "GITHUB_SHA": sha, "GITHUB_REPOSITORY": "o/r", "WANTED": wanted or sha}
+            return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], env=env, capture_output=True).returncode
+
+    def test_warm_up_builds_the_commit_it_was_asked_for(self):
+        name = "The run builds the commit"
+        self.assertEqual(self.gate_step(name, {}), 0)
+        for wanted in ("b" * 40, "a" * 39, "main"):
+            self.assertNotEqual(self.gate_step(name, {}, wanted=wanted), 0)
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_production_needs_a_commit_on_main_with_a_successful_test_run(self):
+        for status, code in {"identical": 0, "behind": 0, "ahead": 1, "diverged": 1}.items():
+            with self.subTest(status):
+                self.assertEqual(self.gate_step("The production cache takes", {"status": status}), code)
+        good = {"head_sha": "a" * 40, "conclusion": "success", "display_title": "HARS cache warm-up: test " + "a" * 40}
+        name = "The test cache was warmed"
+        self.assertEqual(self.gate_step(name, {"workflow_runs": [good]}), 0)
+        for changed in ({"head_sha": "b" * 40}, {"conclusion": "failure"},
+                        {"display_title": good["display_title"].replace("test", "production")}):
+            with self.subTest(changed):
+                self.assertNotEqual(self.gate_step(name, {"workflow_runs": [good | changed]}), 0)
+        self.assertNotEqual(self.gate_step(name, {"workflow_runs": []}), 0)
+        text = workflow("cache-warmup.yml")
+        self.assertIn('run-name: "HARS cache warm-up: ${{ inputs.cache }} ${{ inputs.sha }}"', text)
+        self.assertEqual(text.count("        if: ${{ inputs.cache == 'production' }}\n"), 2)
 
     def test_release_checks_the_image_before_it_pushes(self):
         text = workflow("release.yml")
