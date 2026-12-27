@@ -244,6 +244,32 @@ fn seat_gaze(seat: &Value) -> Value {
     json!({"face_prob":number(&seat["faceProb"],0.,3),"pitch":pair("faceOrientation",0),"yaw":pair("faceOrientation",1),"pitch_std":pair("faceOrientationStd",0),"yaw_std":pair("faceOrientationStd",1)})
 }
 
+/// `LightStop` of openpilot's `mici/onroad/face/signals.rs`: the planner's own stop for a traffic
+/// light, remembered until the car leaves. Its `xState` drops the stop in the same frame that it
+/// releases on green, so green needs the memory.
+#[derive(Default)]
+struct LightStop {
+    held: bool,
+}
+
+impl LightStop {
+    /// `Signals::traffic` for one fresh plan: 1 while the planner stops for a light, 2 once it reads go.
+    fn step(&mut self, plan: &Value, standstill: bool, soft_hold: bool) -> i64 {
+        // Plain integers in the log. xState: 2 E2eCruise, 3 E2eStop, 5 E2eStopped. trafficState: 1 red, 2 green.
+        let (state, light) = (int(&plan["xState"]), int(&plan["trafficState"]));
+        let stopping = matches!(state, 3 | 5);
+        // Soft hold and a stop distance set by hand report the same states without a light. trafficState
+        // alone is the model's stop guess and is also red behind a stopped car.
+        self.held = (self.held && (stopping || (state == 2 && standstill)))
+            || (stopping && light == 1 && !soft_hold);
+        match light {
+            _ if !self.held => 0,
+            2 => 2,
+            _ => i64::from(stopping),
+        }
+    }
+}
+
 /// Track ids only tell cars apart. Small stand-ins survive JavaScript's 53-bit integers.
 #[derive(Default)]
 struct TrackIds(HashMap<u64, usize>);
@@ -314,6 +340,14 @@ pub fn signals(decoded: &Decoded) -> Option<FaceSignals> {
         ("egpu_active", active),
         ("egpu_failed", failed),
     ];
+
+    // Devices had a light observer until openpilot cb3b6745e. A log it left a color in shows that color,
+    // as its device did.
+    let light_observed = plan
+        .rows
+        .iter()
+        .any(|row| int(&row.value["signalObservationColor"]) != 0);
+    let mut light_stop = LightStop::default();
 
     let empty = Value::Null;
     let mut ids = TrackIds::default();
@@ -485,13 +519,22 @@ pub fn signals(decoded: &Decoded) -> Option<FaceSignals> {
                 _ => "Normal",
             }),
         );
-        let light = int(&lp["signalObservationColor"]);
-        let light_shown = standstill
-            && car_fresh
-            && plan.fresh(now).is_some()
-            && lp["signalDetectionSuspended"] != true
-            && matches!(light, 1 | 2);
-        set("traffic", json!(if light_shown { light } else { 0 }));
+        let plan_trusted =
+            car_fresh && plan.fresh(now).is_some() && lp["signalDetectionSuspended"] != true;
+        set(
+            "traffic",
+            json!(if !plan_trusted {
+                light_stop = LightStop::default();
+                0
+            } else if light_observed {
+                match int(&lp["signalObservationColor"]) {
+                    color @ (1 | 2) if standstill => color,
+                    _ => 0,
+                }
+            } else {
+                light_stop.step(lp, standstill, int(&cs["softHoldActive"]) > 0)
+            }),
+        );
         set(
             "lane_change",
             json!(matches!(
@@ -998,5 +1041,136 @@ mod tests {
         let without_car =
             log(|emit| emit(START, &|event| event.init_car_control().set_enabled(true)));
         assert!(signals(&without_car).is_none());
+    }
+
+    /// One 50 ms frame of a car standing at a red light.
+    #[derive(Clone, Copy)]
+    struct Light {
+        x: i32,
+        light: i32,
+        standstill: bool,
+        soft_hold: i16,
+        suspended: bool,
+        valid: bool,
+        can_valid: bool,
+        color: u8,
+    }
+    const RED: Light = Light {
+        x: 5,
+        light: 1,
+        standstill: true,
+        soft_hold: 0,
+        suspended: false,
+        valid: true,
+        can_valid: true,
+        color: 0,
+    };
+    const GREEN: Light = Light {
+        x: 2,
+        light: 2,
+        ..RED
+    };
+
+    /// `traffic` of each frame, from log bytes to the samples the browser gets.
+    fn traffic(frames: &[Light]) -> Vec<i64> {
+        let decoded = log(|emit| {
+            for (i, f) in frames.iter().enumerate() {
+                let stamp = START + i as u64 * STEP_NS;
+                emit(stamp, &|event| {
+                    let mut car = event.init_car_state();
+                    car.set_can_valid(f.can_valid);
+                    car.set_standstill(f.standstill);
+                    car.set_soft_hold_active(f.soft_hold);
+                });
+                emit(stamp, &|mut event| {
+                    event.set_valid(f.valid);
+                    let mut plan = event.init_longitudinal_plan();
+                    plan.set_x_state(f.x);
+                    plan.set_traffic_state(f.light);
+                    plan.set_signal_detection_suspended(f.suspended);
+                    plan.set_signal_observation_color(f.color);
+                });
+            }
+        });
+        unfold(signals(&decoded).unwrap())
+            .iter()
+            .map(|sample| sample["traffic"].as_i64().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_planner_light_stop_shows_red_then_green_until_the_car_leaves() {
+        let approach = Light {
+            x: 3,
+            standstill: false,
+            ..RED
+        };
+        let gap = Light { light: 0, ..RED };
+        let leaving = Light {
+            standstill: false,
+            ..GREEN
+        };
+        // The approach is 1 on the device too; the face itself waits for the standstill.
+        assert_eq!(
+            traffic(&[approach, RED, gap, RED, GREEN, GREEN, leaving, GREEN]),
+            [1, 1, 1, 1, 2, 2, 0, 0]
+        );
+        assert_eq!(traffic(&[Light { x: 3, ..RED }]), [1]);
+        // Green while the planner itself keeps standing.
+        assert_eq!(traffic(&[RED, Light { light: 2, ..RED }]), [1, 2]);
+    }
+
+    #[test]
+    fn traffic_state_without_a_planner_light_stop_stays_dark() {
+        // No stop before the green, or a stop behind a car.
+        assert_eq!(traffic(&[GREEN, GREEN]), [0, 0]);
+        assert_eq!(traffic(&[Light { x: 0, ..RED }]), [0]);
+        assert_eq!(traffic(&[RED, Light { x: 0, ..RED }, GREEN]), [1, 0, 0]);
+        // Soft hold and a stop distance set by hand.
+        assert_eq!(
+            traffic(&[Light {
+                soft_hold: 2,
+                ..RED
+            }]),
+            [0]
+        );
+        assert_eq!(traffic(&[Light { light: 0, ..RED }]), [0]);
+    }
+
+    #[test]
+    fn an_untrusted_plan_forgets_the_light_stop() {
+        for untrusted in [
+            Light {
+                suspended: true,
+                ..RED
+            },
+            Light {
+                valid: false,
+                ..RED
+            },
+            Light {
+                can_valid: false,
+                ..RED
+            },
+        ] {
+            assert_eq!(traffic(&[RED, untrusted, GREEN, RED]), [1, 0, 0, 1]);
+        }
+    }
+
+    #[test]
+    fn a_log_with_observed_light_colors_keeps_showing_them() {
+        let seen = |color| Light { color, ..RED };
+        let moving = Light {
+            standstill: false,
+            ..seen(1)
+        };
+        let suspended = Light {
+            suspended: true,
+            ..seen(1)
+        };
+        assert_eq!(
+            traffic(&[seen(1), seen(2), seen(0), seen(3), moving, suspended]),
+            [1, 2, 0, 0, 0, 0]
+        );
     }
 }

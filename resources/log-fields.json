@@ -47,7 +47,8 @@
       "distance": null
     },
     "naviTunnel": null,
-    "parkingProximity": null
+    "parkingProximity": null,
+    "softHoldActive": null
   },
   "carControl": {
     "actuators": {
@@ -233,6 +234,8 @@
     "desiredDistance": null,
     "myDrivingMode": null,
     "fcw": null,
+    "xState": null,
+    "trafficState": null,
     "signalObservationColor": null,
     "signalDetectionSuspended": null
   },
