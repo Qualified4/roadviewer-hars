@@ -1,3 +1,8 @@
+## 2.8.33
+
+- Sync mici-face with openpilot `edb881370`. Show a red light during deceleration for a traffic signal and keep green visible for 2.5 seconds from the change, even if the car starts moving. Add five upstream inputs, including `parkingZones`, and update `car.capnp` and `log-fields.json`.
+- Rebuild `web/mici_face.wasm` from openpilot `edb8813707380d172e95f41e846406a5f70208ed` to reflect the removal of the `warning_glide` drawing branch.
+
 ## 2.8.32
 
 - Move the top-left replay clock (#recordedTime) below the top buttons (.video-title) while visible and restore it when hidden. On crowded screens with a diagnostic notice, the clock returns behind the title to keep the gear indicator clear.
