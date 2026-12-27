@@ -195,7 +195,7 @@ async function assertFade(page,label){
 }
 
 (async()=>{
- const browser=await chromium.launch({headless:true});
+ const browser=require('./browser-helpers.cjs').keepControls(await chromium.launch({headless:true}));
  try{
   for(const vp of [
    {name:'desktop-1440x810',width:1440,height:810},

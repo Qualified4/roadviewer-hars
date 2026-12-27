@@ -2,7 +2,7 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
 // Cluster lane code (ADRV_0x161 LANELINE_LEFT/RIGHT): own-lane lines take the sent colour and shape, dashed lines
 // break into dashes that move with the distance travelled, the raw code is listed, and the setting turns it off.
 (async()=>{
- const browser=await chromium.launch({headless:true});
+ const browser=require('./browser-helpers.cjs').keepControls(await chromium.launch({headless:true}));
  try{
   const page=await browser.newPage({viewport:{width:1280,height:900},reducedMotion:'reduce'}),errors=[];
   page.on('pageerror',e=>errors.push(e.message));

@@ -1647,15 +1647,18 @@ let barFoldChanged=()=>{};
 // While playing, the controls over the video (title, camera/overlay, full screen) fade out and, on short or touch screens,
 // the app bar folds away so the picture gets the room. A touch, mouse movement or keyboard focus on the video shows the video
 // controls for a few seconds; pausing shows everything. Open menus and focused controls keep them up.
+// With a mouse they are up only while it moves over the video, playing or paused, and go as soon as it leaves.
 (()=>{
- const root=document.body,stage=$('videoStage'),short=matchMedia('(max-height:820px),(pointer:coarse)'),hover=matchMedia('(hover:hover)'),SHOW=3000;
+ const root=document.body,stage=$('videoStage'),short=matchMedia('(max-height:820px),(pointer:coarse)'),hover=matchMedia('(hover:hover)'),fine=matchMedia('(pointer:fine)'),SHOW=3000;
  let timer=0;
  const playing=()=>$('play').dataset.playing==='true';
  const resizingMap=()=>stage.querySelector('.video-map.is-sizing');
- const busy=()=>!!(appBar.querySelector('details[open]')||stage.querySelector(':focus-visible')||resizingMap()
+ // In full screen the transport bar lies over the video and comes and goes with the other controls.
+ const zone=()=>fine.matches&&document.fullscreenElement===cameraPanel?cameraPanel:stage;
+ const busy=()=>!!(appBar.querySelector('details[open]')||zone().querySelector(':focus-visible')||resizingMap()||(fine.matches&&document.querySelector('dialog[open]'))
   ||(hover.matches&&stage.querySelector('.video-map-grip:hover'))||document.querySelector('.rv-choice-dialog[open]'));
  function sync(){
-  const idle=playing()&&!root.classList.contains('hud-awake');
+  const idle=(playing()||fine.matches)&&!root.classList.contains('hud-awake');
   root.classList.toggle('hud-idle',idle)
   // The bar stays folded for the whole playback (touches only bring back the video controls), so the picture does not
   // jump on every tap; keyboard focus in the bar unfolds it.
@@ -1663,23 +1666,32 @@ let barFoldChanged=()=>{};
   if(root.classList.contains('bar-folded')!==folded){root.classList.toggle('bar-folded',folded);barFoldChanged()}
  }
  function sleepLater(){clearTimeout(timer);timer=setTimeout(()=>{if(busy())return sleepLater();root.classList.remove('hud-awake');sync()},SHOW)}
+ function sleep(){clearTimeout(timer);root.classList.remove('hud-awake');sync()}
  function wake(){root.classList.add('hud-awake');sleepLater();sync()}
  // A tap on the picture itself toggles them while playing (shown → hidden at once, hidden → shown); a tap on a control or
  // on the transport bar only keeps them up. One tap delivers pointerdown, touchstart and click, whichever the browser
  // supports, so only the first of them within a short window counts.
  let lastTap=0,dismissed=-1e9;
  function tap(e){
+  if(fine.matches&&!zone().contains(e.target))return;
   const now=performance.now();if(now-lastTap<450)return;lastTap=now;
   const onPicture=stage.contains(e.target)&&!e.target.closest('button,select,input,label,a,summary,[role=button],.video-map,.glass,.video-tools,.video-title,.video-hud,.video-messages');
-  if(onPicture&&playing()&&!root.classList.contains('hud-idle')&&!resizingMap()){clearTimeout(timer);root.classList.remove('hud-awake');dismissed=now;sync();return}
+  if(onPicture&&playing()&&!root.classList.contains('hud-idle')&&!resizingMap()){dismissed=now;sleep();return}
   wake();
  }
  for(const type of ['pointerdown','touchstart','click'])cameraPanel.addEventListener(type,tap,{capture:true,passive:true});
  // Mouse movement over the video shows them too, but not the jitter of the click that just hid them.
- stage.addEventListener('pointermove',e=>{if(e.pointerType==='mouse'&&performance.now()-dismissed>800)wake()});
- stage.addEventListener('focusin',wake);appBar.addEventListener('focusin',sync);appBar.addEventListener('focusout',()=>setTimeout(sync));
- new MutationObserver(()=>{if(!playing()){clearTimeout(timer);root.classList.remove('hud-awake')}sync()}).observe($('play'),{attributes:true,attributeFilter:['data-playing']});
- short.addEventListener?.('change',sync);document.addEventListener('fullscreenchange',sync);sync();
+ cameraPanel.addEventListener('pointermove',e=>{if(e.pointerType==='mouse'&&zone().contains(e.target)&&performance.now()-dismissed>800)wake()});
+ for(const area of [stage,cameraPanel])area.addEventListener('pointerleave',e=>{
+  if(!fine.matches||e.pointerType!=='mouse'||area!==zone())return;
+  if(busy())sleepLater();else sleep();
+ });
+ // A mouse click elsewhere, or a dialog it closes, can hand the focus to a control here; only the keyboard's shows them.
+ cameraPanel.addEventListener('focusin',e=>{if(zone().contains(e.target)&&(!fine.matches||e.target.matches(':focus-visible')||stage.matches(':hover')))wake()});
+ appBar.addEventListener('focusin',sync);appBar.addEventListener('focusout',()=>setTimeout(sync));
+ new MutationObserver(()=>{if(!playing()&&!fine.matches){clearTimeout(timer);root.classList.remove('hud-awake')}sync()}).observe($('play'),{attributes:true,attributeFilter:['data-playing']});
+ for(const query of [short,fine])query.addEventListener?.('change',sync);
+ document.addEventListener('fullscreenchange',sync);sync();
 })();
 
 // The video stays in view while the analysis scrolls: beside it (side by side) or above it (stacked). Stacked, the video

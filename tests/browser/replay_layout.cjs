@@ -2,7 +2,7 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
 // Dialog, sheet and view transitions animate; measure geometry once they have settled.
 const {settleLayout:settle}=require('./browser-helpers.cjs');
 (async()=>{
- const browser=await chromium.launch({headless:true});
+ const browser=require('./browser-helpers.cjs').keepControls(await chromium.launch({headless:true}));
  try{
   // Exact colours below are the dark screen mode's tokens.
   const page=await browser.newPage({viewport:{width:390,height:844},colorScheme:'dark'}),errors=[];

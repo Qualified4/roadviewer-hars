@@ -1,6 +1,6 @@
 const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('playwright');
 (async()=>{
- const browser=await chromium.launch({headless:true});
+ const browser=require('./browser-helpers.cjs').keepControls(await chromium.launch({headless:true}));
  try{
   // Road-map colours are asserted with the dark screen mode's palette (the original colours).
   const page=await browser.newPage({viewport:{width:390,height:844},reducedMotion:'reduce',colorScheme:'dark'}),errors=[];

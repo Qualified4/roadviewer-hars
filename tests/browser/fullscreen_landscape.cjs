@@ -85,7 +85,7 @@ async function checkOnPicture(page,label){
  for(const c of g.controls)assert(c.left>=-.5&&c.top>=-.5&&c.right<=g.size[0]+.5&&c.bottom<=g.size[1]+.5,`${label}: ${c.name} lies on the picture ${JSON.stringify(c)} in ${g.size}`);
 }
 (async()=>{
- const browser=await chromium.launch({headless:true});
+ const browser=require('./browser-helpers.cjs').keepControls(await chromium.launch({headless:true}));
  try{
   // Refused lock on a portrait phone: the frame is laid out 844 wide and turned to cover the 390x844 screen.
   const phone=await open(browser,{viewport:{width:390,height:844},hasTouch:true,isMobile:true},'reject');

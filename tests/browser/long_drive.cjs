@@ -8,7 +8,7 @@ const longLogs=Array.from({length:180},(_,i)=>({id:'s'+i,name:`0000041b--a1b2c3d
 const shortLogs=Array.from({length:3},(_,i)=>({...longLogs[i],id:'t'+i,name:`0000042a--b2c3d4e5f6 / 구간 ${i}`,status:'ready'}));
 const replay={route:'0000041b--a1b2c3d4e5',key:'long',duration:2,warnings:[],video:null,frames:[{t:0,id:0,valid:true,lanes:[],edges:[],lp:[],es:[],leads:[],liveTracksValid:false}]};
 (async()=>{
- const browser=await chromium.launch({headless:true}),shots=process.env.RV_LONG_SHOTS;
+ const browser=require('./browser-helpers.cjs').keepControls(await chromium.launch({headless:true})),shots=process.env.RV_LONG_SHOTS;
  try{
   for(const reduced of [false,true])for(const width of [360,390,1300]){
    const context=await browser.newContext({viewport:{width,height:900},reducedMotion:reduced?'reduce':'no-preference'}),page=await context.newPage(),errors=[];

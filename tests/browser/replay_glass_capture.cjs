@@ -47,7 +47,7 @@ async function assertFlatControls(page){
  {const lined=controls.filter(e=>e.border).map(e=>e.id);assert.deepEqual(lined,[],'no hard outlines on buttons: '+JSON.stringify(lined))}
 }
 (async()=>{
- fs.mkdirSync(shots,{recursive:true});const browser=await chromium.launch({headless:true});
+ fs.mkdirSync(shots,{recursive:true});const browser=require('./browser-helpers.cjs').keepControls(await chromium.launch({headless:true}));
  try{
   for(const theme of ['dark','light'])for(const width of [1300,390]){
    const page=await browser.newPage({viewport:{width,height:1000},colorScheme:theme}),errors=[];

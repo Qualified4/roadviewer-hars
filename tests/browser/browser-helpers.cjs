@@ -49,6 +49,17 @@ async function showTab(page,tab){
 }
 // Leaving a tab and coming back reloads it, like folding and unfolding the old panels did.
 async function reopenTab(page,tab){await showTab(page,'logs');await showTab(page,tab)}
+// With a mouse the controls over the video are up only while it moves there (replay_rendering.cjs checks that). Tests about
+// anything else open their pages as on a screen without one: paused, the controls stay up.
+function keepControls(browser){
+ const newContext=browser.newContext.bind(browser);
+ browser.newContext=async(...args)=>{
+  const context=await newContext(...args);
+  await context.addInitScript(()=>{const query=window.matchMedia.bind(window);window.matchMedia=q=>query(q==='(pointer:fine)'?'not all':q)});
+  return context;
+ };
+ return browser;
+}
 async function assertRecordedTimeLayout(page){
  const assert=require('node:assert/strict');
  await page.locator('#recordedTime').waitFor({state:'visible',timeout:3000}).catch(async error=>{
@@ -102,4 +113,4 @@ async function assertRecordedTimeLayout(page){
  assert.equal(layout.shadow,layout.speedShadow,'recorded time shares the ego speed text shadow');
  assert.equal(layout.color,layout.speedColor);
 }
-module.exports={assertRecordedTimeLayout,settleLayout,waitForSteadyLayout,openRouteGroups,showTab,reopenTab};
+module.exports={keepControls,assertRecordedTimeLayout,settleLayout,waitForSteadyLayout,openRouteGroups,showTab,reopenTab};

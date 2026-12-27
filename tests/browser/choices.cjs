@@ -2,7 +2,7 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
 // Dialog, sheet and view transitions animate; measure geometry once they have settled.
 const {settleLayout:settle}=require('./browser-helpers.cjs');
 (async()=>{
- const browser=await chromium.launch({headless:true});
+ const browser=require('./browser-helpers.cjs').keepControls(await chromium.launch({headless:true}));
  try{
   for(const width of [390,1280]){
    const page=await browser.newPage({viewport:{width,height:844}}),errors=[];

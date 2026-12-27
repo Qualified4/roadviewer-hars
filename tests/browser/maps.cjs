@@ -711,7 +711,7 @@ http.serve_forever()`],{env:{...process.env,RV_DATA:dir,RV_INGRESS_ONLY:'0'},std
   const port=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Server timeout '+stderr)),15000);python.once('exit',code=>{clearTimeout(timer);reject(Error('Server exit '+code+stderr))});python.stdout.on('data',x=>{const m=/READY (\d+)/.exec(String(x));if(m){clearTimeout(timer);resolve(Number(m[1]))}})});
   const base=`http://127.0.0.1:${port}/api/hassio_ingress/test/`;
   const video=fs.readFileSync(process.env.RV_TEST_VIDEO||'/tmp/roadviewer-test.mp4');
-  browser=await chromium.launch({headless:true});
+  browser=require('./browser-helpers.cjs').keepControls(await chromium.launch({headless:true}));
   for(const scheme of PARTS.includes('main')?SCHEMES:[]){
    const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,isMobile:true,colorScheme:scheme,reducedMotion:'reduce'}),page=await context.newPage(),errors=[],tiles=[],stubbed=[];
    page.on('pageerror',error=>errors.push(error.message));await context.addInitScript(hookMaps);

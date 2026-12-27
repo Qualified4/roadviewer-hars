@@ -96,7 +96,7 @@ http.serve_forever()
  let browser;
  try{
   const port=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Test server timeout: '+stderr)),15000);python.once('exit',code=>{clearTimeout(timer);reject(Error('Test server exit '+code+': '+stderr))});python.stdout.on('data',x=>{const m=/READY (\d+)/.exec(String(x));if(m){clearTimeout(timer);resolve(Number(m[1]))}})});
-  browser=await chromium.launch({headless:true});
+  browser=require('./browser-helpers.cjs').keepControls(await chromium.launch({headless:true}));
   await checkDetachedLibrary(browser,`http://127.0.0.1:${port}/`,ids);
   require('./browser-helpers.cjs').openRouteGroups(browser);
   for(const {width,prefix} of [{width:390,prefix:'/api/hassio_ingress/test'},{width:1024,prefix:''},{width:1440,prefix:''}]){

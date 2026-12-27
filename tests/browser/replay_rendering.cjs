@@ -1,5 +1,5 @@
 const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('playwright');
-const {assertRecordedTimeLayout,settleLayout}=require('./browser-helpers.cjs');
+const {assertRecordedTimeLayout,keepControls,settleLayout}=require('./browser-helpers.cjs');
 const frames=Array.from({length:41},(_,id)=>({t:id/20,id,valid:true,egoSpeedKph:40+id,lanes:[],edges:[],lp:[.1,.2,.3,.4].map(n=>n+id/100),laneY0:[id===14?null:id/10,1,-1,-2],es:[],leads:[],
  radarTargets:[{group:'center',index:0,x:20+id,y:0,yRel:0,vRel:-1,trackId:1,radar:true}],
  liveTracksValid:true,liveTracksDeltaMs:2,liveTracks:[{trackId:1,x:30+id,y:0,yRel:0,vRel:-1,source:'radar',trackState:'tracked',measured:true}],
@@ -49,6 +49,81 @@ async function checkClockPlace(browser){
   console.log(`CLOCK ${label} title ${shown.title} shown ${shown.clock} hidden ${hidden.clock}`);
   assert.deepEqual(errors,[]);await context.close();
  }
+}
+// A low picture with everything on: gear, EV, gap and the notice button. The clock covers none of them.
+async function checkCrowdedClock(browser){
+ for(const [width,height,scroll,low] of [[844,390,0,true],[390,844,300,true],[390,844,0,false]]){
+  const context=await browser.newContext({viewport:{width,height},isMobile:true,hasTouch:true}),page=await context.newPage(),errors=[],label=`${width}x${height} scrolled ${scroll}`;
+  page.on('pageerror',e=>errors.push(e.message));await page.route('https://rv.test/**',serve);
+  await page.goto('https://rv.test/view/one/');await page.locator('#play:enabled').waitFor();
+  await page.waitForFunction(()=>document.getElementById('video').readyState>=1);
+  await page.evaluate(()=>{data.gearAvailable=data.evModeAvailable=true;for(const f of data.frames)Object.assign(f,{gap:2,gearShifter:'drive',gearStep:5,evModeActive:true,evModeValid:true});render();
+   document.getElementById('roadView').style.minHeight='2400px'});
+  await page.evaluate(y=>scrollTo(0,y),scroll);
+  for(const notice of [false,true,false]){
+   await page.evaluate(on=>{document.getElementById('videoNotice').hidden=!on},notice);
+   for(const selector of ['#videoGearRow','#videoEv','.video-gap-bars',...(notice?['#videoNotice']:[])])await page.locator(selector).waitFor({state:'visible'});
+   await settleLayout(page);
+   const boxes=await page.evaluate(()=>{const o=document.getElementById('videoStage').getBoundingClientRect();
+    return Object.fromEntries(['#recordedTime','.video-title','#videoGearRow','.video-gap-bars','#videoNotice'].map(q=>{const r=document.querySelector(q).getBoundingClientRect();return [q,[r.left-o.left,r.top-o.top,r.right-o.left,r.bottom-o.top].map(Math.round)]}))});
+   const clock=boxes['#recordedTime'],title=boxes['.video-title'],info=`${label} notice ${notice} ${JSON.stringify(boxes)}`;
+   for(const selector of ['#videoGearRow','#videoNotice']){
+    const b=boxes[selector];assert(Math.min(clock[2],b[2])<=Math.max(clock[0],b[0])||Math.min(clock[3],b[3])<=Math.max(clock[1],b[1]),`the clock is clear of ${selector}: ${info}`);
+   }
+   // Where the notice leaves no room at all, the clock waits in its corner behind the title.
+   if(low&&notice)assert.deepEqual(clock.slice(0,2),[8,8],`in the corner: ${info}`);
+   else assert(clock[1]>=title[3],`below the title: ${info}`);
+   console.log('CROWDED '+info);
+  }
+  assert.deepEqual(errors,[]);await context.close();
+ }
+}
+// A real mouse on a desktop: the controls are up only while it moves over the video, playing or paused.
+async function checkMouseControls(browser){
+ const context=await browser.newContext({viewport:{width:1440,height:900}}),page=await context.newPage(),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));await page.route('https://rv.test/**',serve);
+ await page.goto('https://rv.test/view/one/');await page.locator('#play:enabled').waitFor();
+ await page.waitForFunction(()=>document.getElementById('video').readyState>=1);
+ const shown=(up,label,timeout=1000)=>page.waitForFunction(up=>document.body.classList.contains('hud-idle')!==up
+  &&(getComputedStyle(document.querySelector('.video-title')).pointerEvents!=='none')===up,up,{timeout}).catch(cause=>{throw new Error(`${label}: controls ${up?'shown':'hidden'}`,{cause})});
+ const stage=await page.locator('#videoStage').boundingBox();let nudge=0;
+ const over=async()=>{nudge=(nudge+7)%50;await page.mouse.move(stage.x+stage.width/2+nudge,stage.y+stage.height/2)};
+ const away=()=>page.mouse.move(stage.x+stage.width/2,stage.y+stage.height+(900-stage.y-stage.height)/2);
+ for(const playing of [false,true]){
+  const label=playing?'playing':'paused';
+  await page.evaluate(on=>{document.getElementById('play').dataset.playing=String(on)},playing);
+  await shown(false,`${label}, mouse elsewhere`);await assertRecordedTimeLayout(page);
+  await over();await shown(true,`${label}, mouse over the video`);await assertRecordedTimeLayout(page);
+  await away();await shown(false,`${label}, mouse gone`);await assertRecordedTimeLayout(page);
+  await over();await shown(true,`${label}, mouse back`);
+  await page.waitForTimeout(2000);await shown(true,`${label}, mouse still for two seconds`);
+  await over();await page.waitForTimeout(2000);await shown(true,`${label}, moved again`);
+  await shown(false,`${label}, mouse still`,3000);
+ }
+ await page.evaluate(()=>{document.getElementById('play').dataset.playing='false'});
+ // Using the transport bar below the video does not bring them up.
+ await page.locator('#next').click();await page.waitForTimeout(100);await shown(false,'click on the transport bar');
+ // An open settings window keeps them, with the mouse out of the video; closed, they go.
+ await over();await page.locator('#overlayHeightSettings').click();await page.locator('#overlayHeightDialog[open]').waitFor();
+ await page.mouse.move(5,5);await page.waitForTimeout(3500);await shown(true,'settings window open');
+ await page.locator('#overlayHeightClose').click();await page.locator('#overlayHeightDialog').waitFor({state:'hidden'});
+ await page.mouse.move(5,5);await shown(false,'settings window closed',4000);
+ // The keyboard's focus brings them up. The app lets go of a button's focus at once (ripple.js); a control that keeps it,
+ // as a select does, keeps them up.
+ await page.keyboard.press('Shift');await page.locator('#videoOverlayToggle').focus();
+ await shown(true,'keyboard focus on a button');await shown(false,'its focus let go',4000);
+ await page.evaluate(()=>{const select=document.createElement('select');select.id='focusProbe';document.querySelector('.video-tools').append(select)});
+ await page.locator('#focusProbe').focus();await page.waitForTimeout(3500);await shown(true,'keyboard focus kept');
+ await page.evaluate(()=>document.getElementById('focusProbe').remove());await shown(false,'keyboard focus gone',4000);
+ // Full screen: the transport bar comes and goes with them, and the mouse on it keeps both.
+ await over();await page.locator('#fullscreenButton').click();await page.waitForFunction(()=>document.fullscreenElement);
+ await page.mouse.move(700,300);await page.mouse.move(720,310);await shown(true,'full screen');
+ const bar=await page.locator('.playback').boundingBox();
+ for(let i=0;i<4;i++){await page.mouse.move(bar.x+bar.width/2+i*9,bar.y+bar.height-6);await page.waitForTimeout(1000);await shown(true,'mouse on the full screen transport bar')}
+ await shown(false,'full screen, mouse still',4000);
+ await page.waitForFunction(()=>getComputedStyle(document.querySelector('.playback')).opacity==='0');
+ assert.deepEqual(errors,[]);await context.close();
+ console.log('PASS: with a mouse the controls follow it over the video, and menus and keyboard focus keep them');
 }
 async function serve(route){
  const p=new URL(route.request().url()).pathname;
@@ -137,6 +212,8 @@ async function checkReadouts(page){
 (async()=>{
  const browser=await chromium.launch({headless:true});
  try{
+  await checkMouseControls(browser);
+  keepControls(browser);
   const page=await browser.newPage({viewport:{width:1440,height:900}}),errors=[];
   page.on('pageerror',e=>errors.push(e.message));await page.route('https://rv.test/**',serve);
   await page.addInitScript(()=>{
@@ -239,6 +316,7 @@ async function checkReadouts(page){
   await checkReadouts(page);
   await checkRecordedClock(browser);
   await checkClockPlace(browser);
+  await checkCrowdedClock(browser);
   assert.deepEqual(errors,[]);console.log('PASS: map labels by priority in traffic, folded tables, current values on open, row/cell reuse and empty states; fullscreen map suppression, live overlay/HUD and redraw on exit');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

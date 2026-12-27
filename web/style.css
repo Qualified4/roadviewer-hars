@@ -864,7 +864,7 @@ select,.rv-choice-trigger{font-weight:500}
 .recorded-time{
  --clock-top:8px;--title-top:12px;--hud-h:36px;
  position:absolute;top:var(--clock-top);left:12px;
- transform:translate(var(--clock-x,0px),max(0px,calc(var(--title-top) + var(--hud-h) + 4px - var(--clock-top))));transition:transform .18s var(--m2-standard,ease);
+ transform:translate(var(--clock-x,0px),max(0px,calc(var(--title-top) + var(--hud-h) + 4px - var(--clock-top) - var(--clock-up,0px))));transition:transform .18s var(--m2-standard,ease);
  z-index:4;padding:4px 8px;
  font-size:12px;font-weight:600;line-height:16px;letter-spacing:.025em;font-variant-numeric:tabular-nums;
  white-space:nowrap;pointer-events:none
@@ -875,8 +875,10 @@ select,.rv-choice-trigger{font-weight:500}
 @media(pointer:coarse){.replay-page.media-shrunk .recorded-time{--hud-h:44px}}
 .replay-page.media-shrunk .camera-panel:not(:fullscreen) .recorded-time{--title-top:4px}
 /* On a phone's low picture (shrunk by the scroll, or on its side) the gear and gap reach up to the title: as that room runs
-   out, below 198px (both control rows, the clock and the gear and gap), the clock moves beside them, unless the notice button is there. */
-.replay-page.compact-media .camera-panel:not(:fullscreen) .video-wrap:has(>.video-gap:not([hidden])):not(:has(#videoNotice:not([hidden]))) .recorded-time{--clock-x:clamp(0px,calc((198px - var(--video-full-h,198px) + var(--shrink-d,0px) + var(--video-cover,0px)) * 20),102px)}
+   out, below 198px (both control rows, the clock and the gear and gap), the clock moves beside them. With the notice button there
+   too nothing is left beside them either, and it stays in its corner behind the title. */
+.replay-page.compact-media .camera-panel:not(:fullscreen) .video-wrap:has(>.video-gap:not([hidden])) .recorded-time{--no-room:clamp(0px,calc((198px - var(--video-full-h,198px) + var(--shrink-d,0px) + var(--video-cover,0px)) * 20),102px);--clock-x:var(--no-room)}
+.replay-page.compact-media .camera-panel:not(:fullscreen) .video-wrap:has(>.video-gap:not([hidden])):has(#videoNotice:not([hidden])) .recorded-time{--clock-x:0px;--clock-up:var(--no-room)}
 .replay-page.hud-idle .recorded-time{transform:none;transition-duration:.3s}
 @media(prefers-reduced-motion:reduce){.recorded-time{transition:none}}
 .camera-panel:fullscreen .recorded-time{--clock-top:calc(8px + env(safe-area-inset-top));left:calc(12px + env(safe-area-inset-left))}
