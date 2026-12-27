@@ -48,6 +48,9 @@
     },
     "naviTunnel": null,
     "parkingProximity": null,
+    "parkingZones": null,
+    "vehicleNaviRoute": null,
+    "naviToll": null,
     "softHoldActive": null
   },
   "carControl": {
@@ -308,6 +311,7 @@
     },
     "angularVelocityDevice": {
       "y": null,
+      "z": null,
       "valid": null
     }
   },

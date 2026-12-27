@@ -244,28 +244,48 @@ fn seat_gaze(seat: &Value) -> Value {
     json!({"face_prob":number(&seat["faceProb"],0.,3),"pitch":pair("faceOrientation",0),"yaw":pair("faceOrientation",1),"pitch_std":pair("faceOrientationStd",0),"yaw_std":pair("faceOrientationStd",1)})
 }
 
+/// How long green stays up after the change, also when the car already moves.
+const GREEN_NS: u64 = 2_500_000_000;
+
 /// `LightStop` of openpilot's `mici/onroad/face/signals.rs`: the planner's own stop for a traffic
-/// light, remembered until the car leaves. Its `xState` drops the stop in the same frame that it
-/// releases on green, so green needs the memory.
-#[derive(Default)]
-struct LightStop {
-    held: bool,
+/// light, from the first braking frame until green has been shown. Its `xState` drops the stop in the
+/// same frame that it releases on green, so green needs the memory.
+#[derive(Clone, Copy, Default)]
+enum LightStop {
+    #[default]
+    Off,
+    Red,
+    Green {
+        since: u64,
+    },
 }
 
 impl LightStop {
-    /// `Signals::traffic` for one fresh plan: 1 while the planner stops for a light, 2 once it reads go.
-    fn step(&mut self, plan: &Value, standstill: bool, soft_hold: bool) -> i64 {
+    /// `Signals::traffic` for one fresh plan, received at `now`: 1 while the planner stops for a light,
+    /// 2 once it reads go.
+    fn step(&mut self, plan: &Value, now: u64, standstill: bool, soft_hold: bool) -> i64 {
         // Plain integers in the log. xState: 2 E2eCruise, 3 E2eStop, 5 E2eStopped. trafficState: 1 red, 2 green.
         let (state, light) = (int(&plan["xState"]), int(&plan["trafficState"]));
         let stopping = matches!(state, 3 | 5);
-        // Soft hold and a stop distance set by hand report the same states without a light. trafficState
-        // alone is the model's stop guess and is also red behind a stopped car.
-        self.held = (self.held && (stopping || (state == 2 && standstill)))
-            || (stopping && light == 1 && !soft_hold);
-        match light {
-            _ if !self.held => 0,
-            2 => 2,
-            _ => i64::from(stopping),
+        *self = match *self {
+            // Soft hold and a stop distance set by hand report the same states without a light. trafficState
+            // alone is the model's stop guess and is also red behind a stopped car.
+            _ if stopping && light == 1 && !soft_hold => Self::Red,
+            Self::Red if light == 2 && (stopping || state == 2) => Self::Green { since: now },
+            Self::Red if stopping => Self::Red,
+            Self::Green { since }
+                if light != 1
+                    && (now - since < GREEN_NS
+                        || (light == 2 && (stopping || (state == 2 && standstill)))) =>
+            {
+                Self::Green { since }
+            }
+            _ => Self::Off,
+        };
+        match self {
+            Self::Off => 0,
+            Self::Red => 1,
+            Self::Green { .. } => 2,
         }
     }
 }
@@ -408,6 +428,7 @@ pub fn signals(decoded: &Decoded) -> Option<FaceSignals> {
         }
         for (key, field, digits) in [
             ("v_ego", "vEgo", 3),
+            ("v_ego_cluster", "vEgoCluster", 3),
             ("a_ego", "aEgo", 3),
             ("steering_deg", "steeringAngleDeg", 1),
             ("v_cruise", "vCruiseCluster", 1),
@@ -417,6 +438,16 @@ pub fn signals(decoded: &Decoded) -> Option<FaceSignals> {
             set(key, number(&cs[field], 0., digits));
         }
         set("parking_proximity", json!(int(&cs["parkingProximity"])));
+        set("parking_zones", json!(int(&cs["parkingZones"])));
+        set(
+            "navi_route",
+            json!(if car_fresh {
+                int(&cs["vehicleNaviRoute"])
+            } else {
+                0
+            }),
+        );
+        set("navi_toll", json!(car_fresh && cs["naviToll"] == true));
         set(
             "yaw_rate",
             json!(
@@ -519,20 +550,23 @@ pub fn signals(decoded: &Decoded) -> Option<FaceSignals> {
                 _ => "Normal",
             }),
         );
-        let plan_trusted =
-            car_fresh && plan.fresh(now).is_some() && lp["signalDetectionSuspended"] != true;
+        let trusted_plan = plan
+            .fresh(now)
+            .filter(|_| car_fresh && lp["signalDetectionSuspended"] != true);
         set(
             "traffic",
-            json!(if !plan_trusted {
-                light_stop = LightStop::default();
-                0
-            } else if light_observed {
-                match int(&lp["signalObservationColor"]) {
+            json!(match trusted_plan {
+                None => {
+                    light_stop = LightStop::Off;
+                    0
+                }
+                Some(_) if light_observed => match int(&lp["signalObservationColor"]) {
                     color @ (1 | 2) if standstill => color,
                     _ => 0,
+                },
+                Some(row) => {
+                    light_stop.step(lp, row.stamp, standstill, int(&cs["softHoldActive"]) > 0)
                 }
-            } else {
-                light_stop.step(lp, standstill, int(&cs["softHoldActive"]) > 0)
             }),
         );
         set(
@@ -601,10 +635,19 @@ pub fn signals(decoded: &Decoded) -> Option<FaceSignals> {
         set("dm_driver_gaze", seat_gaze(&seats[near]));
         set("dm_passenger_gaze", seat_gaze(&seats[far]));
 
+        let pose_row = pose.fresh_with(now, &car, 500_000_000);
+        set(
+            "pose_yaw_rate",
+            json!(pose_row.and_then(|row| {
+                let gyro = &row.value["angularVelocityDevice"];
+                (gyro["valid"] == true).then_some(())?;
+                Some(r(num(&gyro["z"])?, 4))
+            })),
+        );
         set(
             "live_pose",
             json!(
-                pose.fresh_with(now, &car, 500_000_000).and_then(|row| {
+                pose_row.and_then(|row| {
                     let acc = &row.value["accelerationDevice"];
                     let gyro = &row.value["angularVelocityDevice"];
                     (acc["valid"] == true && gyro["valid"] == true).then_some(())?;
@@ -935,6 +978,7 @@ mod tests {
                 acc.set_valid(true);
                 let mut gyro = pose.init_angular_velocity_device();
                 gyro.set_y(0.5);
+                gyro.set_z(-0.125);
                 gyro.set_valid(true);
             });
         });
@@ -970,8 +1014,11 @@ mod tests {
             later["live_pose"],
             json!({"mono_ns":START + 120_000_000,"acc_z":-9.5,"gyro_y":0.5})
         );
+        assert_eq!(first["pose_yaw_rate"], Value::Null);
+        assert_eq!(later["pose_yaw_rate"], -0.125);
         // Ten missed periods later these no longer count; the last event list still does.
         let last = samples.last().unwrap();
+        assert_eq!(last["pose_yaw_rate"], Value::Null);
         assert_eq!(last["live_pose"], Value::Null);
         assert_eq!(last["dm_gaze_fresh"], false);
         assert_eq!(last["events"], later["events"]);
@@ -1037,10 +1084,39 @@ mod tests {
         assert_eq!(first["dm_gaze_fresh"], false);
         assert_eq!(first["light_sensor"], -1.0);
         assert_eq!(first["started"], false);
+        assert_eq!(first["traffic"], 0);
+        assert_eq!(first["parking_zones"], 0);
+        assert_eq!(first["navi_route"], 0);
+        assert_eq!(first["navi_toll"], false);
+        assert_eq!(first["v_ego_cluster"], 0.0);
+        assert_eq!(first["pose_yaw_rate"], Value::Null);
 
         let without_car =
             log(|emit| emit(START, &|event| event.init_car_control().set_enabled(true)));
         assert!(signals(&without_car).is_none());
+    }
+
+    #[test]
+    fn cluster_speed_ultrasonic_zones_route_and_tollgate_reach_the_face() {
+        let decoded = log(|emit| {
+            for (i, can_valid) in [true, false].into_iter().enumerate() {
+                emit(START + i as u64 * STEP_NS, &|event| {
+                    let mut car = event.init_car_state();
+                    car.set_can_valid(can_valid);
+                    car.set_v_ego_cluster(13.5);
+                    car.set_parking_zones(0b101 << 27 | 0b011);
+                    car.set_vehicle_navi_route(2);
+                    car.set_navi_toll(true);
+                });
+            }
+        });
+        let frames = unfold(signals(&decoded).unwrap());
+        for (frame, route, toll) in [(&frames[0], 2, true), (&frames[1], 0, false)] {
+            assert_eq!(frame["v_ego_cluster"], 13.5);
+            assert_eq!(frame["parking_zones"], 0b101 << 27 | 0b011);
+            assert_eq!(frame["navi_route"], route);
+            assert_eq!(frame["navi_toll"], toll);
+        }
     }
 
     /// One 50 ms frame of a car standing at a red light.
@@ -1099,7 +1175,7 @@ mod tests {
     }
 
     #[test]
-    fn a_planner_light_stop_shows_red_then_green_until_the_car_leaves() {
+    fn a_planner_light_stop_shows_red_from_the_first_braking_then_green() {
         let approach = Light {
             x: 3,
             standstill: false,
@@ -1110,14 +1186,57 @@ mod tests {
             standstill: false,
             ..GREEN
         };
-        // The approach is 1 on the device too; the face itself waits for the standstill.
+        // Red from the first braking frame, before the standstill.
         assert_eq!(
-            traffic(&[approach, RED, gap, RED, GREEN, GREEN, leaving, GREEN]),
-            [1, 1, 1, 1, 2, 2, 0, 0]
+            traffic(&[approach, approach, RED, gap, RED, GREEN, leaving]),
+            [1, 1, 1, 1, 1, 2, 2]
         );
+        // A light that turns green during the approach never needs a standstill.
+        assert_eq!(traffic(&[approach, leaving, leaving]), [1, 2, 2]);
         assert_eq!(traffic(&[Light { x: 3, ..RED }]), [1]);
         // Green while the planner itself keeps standing.
         assert_eq!(traffic(&[RED, Light { light: 2, ..RED }]), [1, 2]);
+    }
+
+    #[test]
+    fn green_stays_two_and_a_half_seconds_across_the_departure() {
+        let leaving = Light {
+            standstill: false,
+            ..GREEN
+        };
+        let held = GREEN_NS.div_ceil(STEP_NS) as usize;
+        assert_eq!(held, 50);
+        let after_red = |frames: &[Light]| traffic(&[&[RED], frames].concat())[1..].to_vec();
+
+        // Leaving at once: 2.5 s from the change, then dark for good.
+        let mut frames = vec![leaving; held + 2];
+        frames.push(GREEN);
+        let mut shown = vec![2; held];
+        shown.extend([0, 0, 0]);
+        assert_eq!(after_red(&frames), shown);
+
+        // The model losing the light does not cut the 2.5 s short.
+        let lost = Light {
+            light: 0,
+            x: 0,
+            ..leaving
+        };
+        let mut frames = vec![lost; held + 1];
+        frames[0] = GREEN;
+        let mut shown = vec![2; held];
+        shown.push(0);
+        assert_eq!(after_red(&frames), shown);
+
+        // Standing on past 2.5 s keeps green until the car leaves.
+        let mut frames = vec![GREEN; held + 10];
+        frames.push(leaving);
+        let mut shown = vec![2; held + 10];
+        shown.push(0);
+        assert_eq!(after_red(&frames), shown);
+
+        // Red again within the 2.5 s: a new stop shows red, a mere guess goes dark.
+        assert_eq!(after_red(&[GREEN, RED]), [2, 1]);
+        assert_eq!(after_red(&[GREEN, Light { x: 0, ..RED }]), [2, 0]);
     }
 
     #[test]

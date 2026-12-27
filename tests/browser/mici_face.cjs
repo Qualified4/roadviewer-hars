@@ -278,7 +278,7 @@ async function assertFade(page,label){
   // Before ten seconds of log exist, its first state stands in, so no greeting plays mid-drive.
   assert(Math.abs(steps[0].now-(MONO-5))<.051,`got ${steps[0].now}`);
 
-  // A request to steer by hand is Scene::Hands (37) with an amber wheel, and only while it lasts.
+  // A request to steer by hand is Scene::Hands (38) with an amber wheel, and only while it lasts.
   // The wheel's brightness pulses, so its hue is what counts.
   const amber=()=>page.evaluate(()=>{
    const c=document.getElementById('miciFace'),{data}=c.getContext('2d').getImageData(0,0,c.width,c.height);let n=0;
@@ -292,7 +292,7 @@ async function assertFade(page,label){
    wheel.push({at,scene:last.result,amber:await amber()});
   }
   console.log('steer_required',JSON.stringify(wheel));
-  assert.deepEqual(wheel.map(w=>w.scene===37),[false,true,false],JSON.stringify(wheel));
+  assert.deepEqual(wheel.map(w=>w.scene===38),[false,true,false],JSON.stringify(wheel));
   assert(wheel[1].amber>wheel[0].amber+100,`the wheel is amber ${JSON.stringify(wheel)}`);
 
   // Playing on desktop (pointer: fine): unthrottled (one drawing per animation frame), and time never goes back.
