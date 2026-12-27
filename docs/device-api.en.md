@@ -251,10 +251,10 @@ Send `X-RV-Parallel: 1` with session creation to send the chunks of one file con
 - Stored bytes never change. A chunk that covers some of them is compared there and written only where bytes are missing. A difference returns 409 `offset_conflict`.
 - Overlapping bytes that another PUT is writing returns 409 `upload_busy`. Send only that chunk again later.
 - Going past the window returns 409 `chunk_window_exceeded`. Fill the first gap first.
-- To fill a gap smaller than `min_chunk_size`, extend the chunk over the stored bytes after it.
+- To fill a gap smaller than `min_chunk_size`, extend the chunk over the stored bytes after it. When a chunk is split, each part must follow the minimum size rule too.
 - `Content-Length` is required; without it the answer is 400 `invalid_chunk`.
-- Nothing of a failed chunk counts as stored. Send the same range again.
-- After a 507 or 500 the session is removed once its running PUTs end. Until then new PUTs get 404 `session_not_found`.
+- Nothing of a chunk that got a JSON error from the app is stored. After a lost response or a gateway error the outcome is unknown. In both cases send the same range again.
+- After a **PUT** gets 507 or 500 the session cannot be used any more. It is removed once its running PUTs end; until then new PUTs, GET and finish get 404 `session_not_found`. A 500 from another request does not remove the session.
 
 ## Revoke and authentication state
 
@@ -290,9 +290,9 @@ Application errors are JSON: `{"error":"stable_code"}` with optional human `mess
 |---|---|
 | 400 | `invalid_pairing_request`, `invalid_batch`, `invalid_segments`, `invalid_segment`, `duplicate_segment`, `invalid_file`, `duplicate_file`, `rlog_required`, `unexpected_query`, `invalid_offset`, `invalid_chunk`, `invalid_request`: fix request |
 | 401 | `invalid_pairing_code`, `invalid_authentication`, `invalid_signature`, `invalid_device`, `invalid_upload_token`, `stale_timestamp`: correct auth/time; do not loop on a revoked ID |
-| 404 | `not_found`, `session_not_found`: expired/cleaned/unknown resource; reauthenticate and recreate if appropriate |
-| 409 | `nonce_replayed`: retry only with a fresh nonce; `batch_conflict`: use original metadata or new batch_id; `offset_conflict`: GET offsets; `chunk_window_exceeded`: send the first gap first; `upload_busy`: wait; `incomplete_upload`: send remaining chunks; `session_completed`: read completion; `device_limit_reached`: administrator action |
-| 410 | `session_expired`: recreate session |
+| 404 | `not_found`, `session_not_found`: the session may be gone because it was registered, so create it again with the same batch_id and check for a completed result first. A 404 that is not JSON comes from a proxy |
+| 409 | `nonce_replayed`: retry only with a fresh nonce; `batch_conflict`: use original metadata or new batch_id; `offset_conflict`: GET offsets; `chunk_window_exceeded`: send the first gap first; `upload_busy`: wait (a session whose registration stopped and awaits recovery answers PUT, GET and reconnect with it, sequential or parallel); `incomplete_upload`: send remaining chunks; `session_completed`: read completion; `device_limit_reached`: administrator action |
+| 410 | `session_expired`: recreate session (its files may be removed later) |
 | 413 | `batch_too_large`, `request_too_large`: split batch or use smaller requests |
 | 422 | `checksum_mismatch`: session discarded; recompute/retransmit |
 | 429 | `pairing_rate_limited`, `authentication_rate_limited`, `session_limit_reached`: back off |

@@ -296,7 +296,7 @@ fn sweep_temps(dir: &Path, depth: u8) {
 /// Marks an upload session whose chunks arrive in any order, so its files can have holes.
 pub const PARALLEL: &str = "parallel";
 /// What a file counts for. The holes of a parallel upload are not used space: its reservation still covers them.
-fn counted(folder: &Path, name: &std::ffi::OsStr, meta: &std::fs::Metadata) -> u64 {
+pub(crate) fn counted(folder: &Path, name: &std::ffi::OsStr, meta: &std::fs::Metadata) -> u64 {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

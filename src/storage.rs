@@ -466,6 +466,40 @@ fn tolerant_size(path: &Path) -> std::io::Result<u64> {
         other => other,
     }
 }
+/// What an upload session still has to write of its reservation. File data and the session's own records are
+/// separate budgets: records larger than theirs never use up room that data still needs.
+fn outstanding(folder: &Path, reservation: u64) -> std::io::Result<u64> {
+    let gone = |e: &std::io::Error| e.kind() == ErrorKind::NotFound;
+    let entries = match std::fs::read_dir(folder) {
+        Ok(v) => v,
+        Err(e) if gone(&e) => return Ok(reservation),
+        Err(e) => return Err(e),
+    };
+    let (mut data, mut records) = (0, 0);
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let size = match entry.metadata() {
+            Ok(m) if m.is_dir() => directory_size(&entry.path())?,
+            Ok(m) if m.is_file() => crate::store::counted(folder, &name, &m),
+            Ok(_) => 0,
+            Err(e) if gone(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        let name = name.to_string_lossy();
+        if name == crate::store::PARALLEL
+            || [".json", ".ranges", ".tmp", ".pending"]
+                .iter()
+                .any(|end| name.ends_with(end))
+        {
+            records += size;
+        } else {
+            data += size;
+        }
+    }
+    let budget = reservation.min(METADATA_RESERVE);
+    Ok((reservation - budget).saturating_sub(data) + budget.saturating_sub(records))
+}
 /// Python `reserved`: the outstanding part of every upload reservation (received chunks are
 /// already counted as used).
 pub async fn reserved(root: &Path) -> std::io::Result<u64> {
@@ -500,7 +534,7 @@ pub async fn reserved_except(root: &Path, exclude: Option<&str>) -> std::io::Res
                 }
                 Err(e) => return Err(e),
             };
-            total += bytes.saturating_sub(tolerant_size(&path)?);
+            total += outstanding(&path, bytes)?;
         }
         Ok(total)
     })

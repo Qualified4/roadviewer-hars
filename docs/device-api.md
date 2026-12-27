@@ -259,10 +259,10 @@ Carrot Web은 구간마다 별도 세션으로 전송·검증·완료 등록한 
 - 저장된 바이트는 바뀌지 않습니다. 저장된 부분과 겹치는 조각은 그 부분을 비교만 하고 없는 부분만 씁니다. 내용이 다르면 409 `offset_conflict`입니다.
 - 다른 PUT이 쓰는 중인 부분과 겹치면 409 `upload_busy`입니다. 그 조각만 잠시 뒤 다시 보냅니다.
 - 창을 넘으면 409 `chunk_window_exceeded`입니다. 앞쪽 빈 곳부터 채웁니다.
-- 빈 곳이 `min_chunk_size`보다 작으면 뒤쪽의 저장된 부분까지 포함해 조각을 늘려 보냅니다.
+- 빈 곳이 `min_chunk_size`보다 작으면 뒤쪽의 저장된 부분까지 포함해 조각을 늘려 보냅니다. 조각을 나눌 때도 나눈 조각 각각이 최소 크기 규칙을 지켜야 합니다.
 - `Content-Length`가 필요합니다. 없으면 400 `invalid_chunk`입니다.
-- 실패한 조각은 전혀 저장되지 않은 것으로 봅니다. 같은 범위를 다시 보냅니다.
-- 507·500이 나면 진행 중인 PUT이 끝난 뒤 세션이 없어집니다. 그동안의 새 PUT은 404 `session_not_found`입니다.
+- 앱의 JSON 오류를 받은 조각은 전혀 저장되지 않았습니다. 응답을 잃었거나 게이트웨이 오류를 받은 조각은 저장 여부를 알 수 없습니다. 두 경우 모두 같은 범위를 다시 보냅니다.
+- **PUT**이 507이나 500을 받으면 이 세션은 더 쓸 수 없습니다. 진행 중인 PUT이 끝난 뒤 세션이 없어지고, 그 사이의 새 PUT·GET·finish는 404 `session_not_found`입니다. 다른 요청의 500은 세션을 없애지 않습니다.
 
 ## 완료와 취소
 
@@ -344,9 +344,9 @@ Ingress의 `DELETE /api/logs/<id>`, `DELETE /api/logs/<id>/prepared`는 `?skip_p
 |---|---|
 | 400 | invalid_pairing_request, invalid_batch, invalid_segments, invalid_segment, duplicate_segment, invalid_file, duplicate_file, rlog_required, unexpected_query, invalid_offset, invalid_chunk, invalid_request: 요청 수정 |
 | 401 | invalid_pairing_code, invalid_authentication, invalid_signature, invalid_device, invalid_upload_token, stale_timestamp: 인증·시각 확인 |
-| 404 | not_found, session_not_found: 만료·정리·잘못된 ID 확인 후 재생성 |
-| 409 | nonce_replayed: 새 nonce; batch_conflict: 원래 manifest 또는 새 batch_id; offset_conflict: 수신 위치 조회; chunk_window_exceeded: 앞쪽 빈 곳부터 전송; upload_busy: 대기(등록 중인 세션의 GET·재연결·PUT 포함); incomplete_upload: 나머지 전송; session_completed: 완료 결과 조회; device_limit_reached: 관리자 확인 |
-| 410 | session_expired: 새 세션 |
+| 404 | not_found, session_not_found: 등록이 끝나 없어진 세션일 수 있으므로 같은 batch_id로 다시 생성해 완료 결과부터 확인. JSON이 아닌 404는 프록시 응답 |
+| 409 | nonce_replayed: 새 nonce; batch_conflict: 원래 manifest 또는 새 batch_id; offset_conflict: 수신 위치 조회; chunk_window_exceeded: 앞쪽 빈 곳부터 전송; upload_busy: 대기(등록이 중단돼 복구를 기다리는 세션은 순차·병렬 모두 PUT·GET·재연결에 이 코드를 줍니다); incomplete_upload: 나머지 전송; session_completed: 완료 결과 조회; device_limit_reached: 관리자 확인 |
+| 410 | session_expired: 새 세션(파일 정리는 나중에 이뤄질 수 있음) |
 | 413 | batch_too_large, request_too_large: 배치·요청 크기 축소 |
 | 422 | checksum_mismatch: 새 세션으로 해시 재계산·재전송 |
 | 429 | pairing_rate_limited, authentication_rate_limited, session_limit_reached: 간격을 두고 재시도 |

@@ -1008,11 +1008,23 @@ async fn a_full_disk_ends_the_session_after_its_last_chunk() {
         error(&put(dev, &session, 0, 100 * KIB, &log[100 * KIB..]).await),
         (404, "session_not_found")
     );
+    // A begin that waits for the held PUT must not renew the token of a session about to go.
+    let begin = tokio::spawn({
+        let (creds, manifest) = (creds.clone(), manifest.clone());
+        async move { begin_parallel(dev, &creds, &manifest).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!begin.is_finished());
     assert_eq!(held.complete().await.0, 200);
-    assert!(!path.exists());
-    slots_free(&server).await;
-    let retry = begin_parallel(dev, &creds, &manifest).await;
+    let retry = begin.await.unwrap();
     assert_ne!(retry["id"], session["id"]);
+    assert_eq!(retry["files"][0]["ranges"], json!([]));
+    poll("the failed session to go", || async { !path.exists() }).await;
+    assert_eq!(
+        error(&status(dev, &session).await),
+        (404, "session_not_found")
+    );
+    slots_free(&server).await;
     for (index, data) in files.iter().enumerate() {
         assert_eq!(put(dev, &retry, index, 0, data).await.0, 200);
     }
@@ -1122,4 +1134,305 @@ async fn begin_cancel_and_finish_of_one_batch_can_cross() {
     assert_eq!(put(dev, &session, 0, 0, &data).await.0, 200);
     assert_eq!(finish(dev, &session, &[&data]).await.0, 201);
     clean(temp.path(), &server, &[&[&data]], 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_data_file_does_not_come_back_as_received() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(
+        root.join(".processing-settings.json"),
+        br#"{"auto_convert":false}"#,
+    )
+    .unwrap();
+    let server = start(&root, None).await;
+    let creds = pair(server.ui, server.device).await;
+    let data = bytes(22, 2 * MIB);
+    let session =
+        begin_parallel(server.device, &creds, &one("lost_data_batch_001", 1, &data)).await;
+    let first = &data[..64 * KIB];
+    assert_eq!(put(server.device, &session, 0, 0, first).await.0, 200);
+    drop(server);
+    let path = folder(&root, &session);
+    std::fs::remove_file(path.join("0")).unwrap();
+
+    let server = start(&root, None).await;
+    assert_eq!(ranges(server.device, &session, 0).await, json!([]));
+    let part = &data[MIB..MIB + 64 * KIB];
+    let held = hold(server.device, &session, 0, MIB, part, 8 * KIB).await;
+    stored(&path.join("0"), MIB, &part[..8 * KIB]).await;
+    drop(server);
+    drop(held);
+
+    let server = start(&root, None).await;
+    let dev = server.device;
+    assert_eq!(ranges(dev, &session, 0).await, json!([]));
+    assert_eq!(put(dev, &session, 0, 0, first).await.0, 200);
+    assert_eq!(
+        put(dev, &session, 0, 64 * KIB, &data[64 * KIB..]).await.0,
+        200
+    );
+    assert_eq!(finish(dev, &session, &[&data]).await.0, 201);
+    invariants(
+        &root,
+        server.ui,
+        Expect {
+            registered: &[&[&data]],
+            sessions: 0,
+        },
+    )
+    .await;
+}
+
+/// Two files with a gap at the start of the second and in the middle of the first.
+fn gapped() -> (Vec<u8>, Vec<u8>) {
+    (bytes(23, 300 * KIB), bytes(24, 200 * KIB))
+}
+async fn send_gapped(dev: SocketAddr, session: &Value, files: &[&[u8]; 2]) {
+    for (index, from, to) in [(0, 0, 100), (0, 200, 300), (1, 100, 200)] {
+        let part = &files[index][from * KIB..to * KIB];
+        assert_eq!(put(dev, session, index, from * KIB, part).await.0, 200);
+    }
+}
+async fn refused_token(dev: SocketAddr, session: &Value, data: &[u8]) {
+    let refused = (401, "invalid_upload_token");
+    assert_eq!(error(&status(dev, session).await), refused);
+    for (from, to) in [(0, 100), (100, 200), (200, 300)] {
+        let part = &data[from * KIB..to * KIB];
+        assert_eq!(
+            error(&put(dev, session, 0, from * KIB, part).await),
+            refused
+        );
+    }
+    assert_eq!(error(&finish(dev, session, &[data]).await), refused);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_that_fails_ends_the_old_token() {
+    // The new state cannot be saved at all, or the second file cannot be cut.
+    for blocked in ["device.json", "1"] {
+        for again in [None, Some("1")] {
+            let (temp, server, creds) = fixture().await;
+            let dev = server.device;
+            let (log, video) = gapped();
+            let files: [&[u8]; 2] = [&log, &video];
+            let manifest = batch(
+                "failed_switch_batch",
+                1,
+                &[("rlog.zst", &log), ("qcamera.ts", &video)],
+            );
+            let session = begin_parallel(dev, &creds, &manifest).await;
+            send_gapped(dev, &session, &files).await;
+            let path = folder(temp.path(), &session);
+            let (name, kept) = (path.join(blocked), temp.path().join("kept"));
+            std::fs::rename(&name, &kept).unwrap();
+            std::fs::create_dir(&name).unwrap();
+            let max = Some("8388608");
+            assert_eq!(negotiate(dev, &creds, &manifest, None, max).await.0, 500);
+            std::fs::remove_dir(&name).unwrap();
+            std::fs::rename(&kept, &name).unwrap();
+            refused_token(dev, &session, &log).await;
+
+            let (code, renewed) = negotiate(dev, &creds, &manifest, again, max).await;
+            if blocked == "device.json" {
+                // Nothing was cut, so the session goes on under the rules asked for now.
+                assert_eq!((code, &renewed["id"]), (200, &session["id"]));
+                assert_eq!(renewed["files"][0]["received"], 100 * KIB);
+                if again.is_some() {
+                    assert_eq!(
+                        renewed["files"][0]["ranges"],
+                        json!([[0, 100 * KIB], [200 * KIB, 300 * KIB]])
+                    );
+                }
+            } else {
+                assert_eq!(code, 201, "a half-switched session is replaced");
+                assert_ne!(renewed["id"], session["id"]);
+            }
+            upload_all(dev, &renewed, &files, 100 * KIB).await;
+            assert_eq!(finish(dev, &renewed, &files).await.0, 201);
+            clean(temp.path(), &server, &[&files], 0).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_cut_by_a_kill_ends_the_old_token() {
+    for again in [None, Some("1")] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("data");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(
+            root.join(".processing-settings.json"),
+            br#"{"auto_convert":false}"#,
+        )
+        .unwrap();
+        let marker = temp.path().join("marker");
+        let server = start(&root, Some(("sequential_switch", &marker))).await;
+        let creds = pair(server.ui, server.device).await;
+        let (log, video) = gapped();
+        let files: [&[u8]; 2] = [&log, &video];
+        let manifest = batch(
+            "killed_switch_batch",
+            1,
+            &[("rlog.zst", &log), ("qcamera.ts", &video)],
+        );
+        let session = begin_parallel(server.device, &creds, &manifest).await;
+        send_gapped(server.device, &session, &files).await;
+        let switching = tokio::spawn({
+            let (dev, creds, manifest) = (server.device, creds.clone(), manifest.clone());
+            async move { negotiate(dev, &creds, &manifest, None, None).await }
+        });
+        poll("the switch", || async { marker.exists() }).await;
+        drop(server);
+        assert_eq!(switching.await.unwrap().0, 0);
+
+        let server = start(&root, None).await;
+        let dev = server.device;
+        refused_token(dev, &session, &log).await;
+        let (code, renewed) = negotiate(dev, &creds, &manifest, again, Some("8388608")).await;
+        assert_eq!((code, &renewed["id"]), (200, &session["id"]));
+        // The first file was cut already, the second was not.
+        if again.is_some() {
+            assert_eq!(renewed["files"][0]["ranges"], json!([[0, 100 * KIB]]));
+            assert_eq!(
+                renewed["files"][1]["ranges"],
+                json!([[100 * KIB, 200 * KIB]])
+            );
+        }
+        assert_eq!(renewed["files"][0]["received"], 100 * KIB);
+        assert_eq!(renewed["files"][1]["received"], 0);
+        upload_all(dev, &renewed, &files, 100 * KIB).await;
+        assert_eq!(finish(dev, &renewed, &files).await.0, 201);
+        invariants(
+            &root,
+            server.ui,
+            Expect {
+                registered: &[&files],
+                sessions: 0,
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unanswered_journal_lookup_is_not_a_missing_journal() {
+    for parallel in [None, Some("1")] {
+        let (temp, server, creds) = fixture().await;
+        let dev = server.device;
+        let data = bytes(25, 200 * KIB);
+        let manifest = one("unknown_journal_001", 1, &data);
+        let (_, session) = negotiate(dev, &creds, &manifest, parallel, None).await;
+        assert_eq!(put(dev, &session, 0, 0, &data[..100 * KIB]).await.0, 200);
+        let journal = folder(temp.path(), &session).join("commit.json");
+        // A link to itself: every lookup fails with ELOOP.
+        std::os::unix::fs::symlink("commit.json", &journal).unwrap();
+        let refused = (500, "storage_error");
+        assert_eq!(
+            error(&put(dev, &session, 0, 100 * KIB, &data[100 * KIB..]).await),
+            refused
+        );
+        assert_eq!(error(&status(dev, &session).await), refused);
+        assert_eq!(error(&finish(dev, &session, &[&data]).await), refused);
+        assert_eq!(
+            error(&negotiate(dev, &creds, &manifest, parallel, None).await),
+            refused
+        );
+        std::fs::remove_file(&journal).unwrap();
+        assert_eq!(
+            put(dev, &session, 0, 100 * KIB, &data[100 * KIB..]).await.0,
+            200
+        );
+        assert_eq!(finish(dev, &session, &[&data]).await.0, 201);
+        clean(temp.path(), &server, &[&[&data]], 0).await;
+    }
+}
+
+/// A parallel session of 64 files of 8 MiB, each with the record of 100 separate chunks and one being replaced.
+async fn fragmented(root: &Path, dev: SocketAddr, creds: &Value) -> u64 {
+    let size = 8 * MIB;
+    let segments = (0..16)
+        .map(|n| {
+            let files = ["rlog.zst", "qcamera.ts", "fcamera.hevc", "ecamera.hevc"]
+                .map(|kind| json!({"kind":kind,"size":size,"sha256":null}));
+            json!({"route":"2026-11-15--12-00-00","segment":n,"files":files})
+        })
+        .collect::<Vec<_>>();
+    let manifest = json!({"batch_id":"fragmented_batch_01","segments":segments});
+    let session = begin_parallel(dev, creds, &manifest).await;
+    let path = folder(root, &session);
+    let rows = (0..100)
+        .map(|n| [n * 65 * KIB, n * 65 * KIB + 64 * KIB])
+        .collect::<Vec<_>>();
+    let record = serde_json::to_vec(&rows).unwrap();
+    assert!(record.len() > KIB);
+    for index in 0..64 {
+        std::fs::write(path.join(format!("{index}.ranges")), &record).unwrap();
+        let temporary = format!("{index}.{}.tmp", roadviewer_hars::store::id());
+        std::fs::write(path.join(temporary), &record).unwrap();
+    }
+    64 * size as u64
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn records_never_use_up_the_reservation_of_data() {
+    let (temp, server, creds) = fixture().await;
+    let declared = fragmented(temp.path(), server.device, &creds).await;
+    for exclude in [None, Some("another")] {
+        assert_eq!(
+            storage::reserved_except(temp.path(), exclude)
+                .await
+                .unwrap(),
+            declared
+        );
+    }
+    let session = begin_parallel(
+        server.device,
+        &creds,
+        &one("small_records_batch", 40, &bytes(26, 100 * KIB)),
+    )
+    .await;
+    let part = bytes(26, 64 * KIB);
+    assert_eq!(put(server.device, &session, 0, 0, &part).await.0, 200);
+    let small = storage::reserved(temp.path()).await.unwrap() - declared;
+    assert!((36 * KIB as u64..=(36 + 64) * KIB as u64).contains(&small));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn drive_move_admission_counts_the_whole_reservation_of_a_fragmented_upload() {
+    use common::archive_env::{Env, OLD, data as archived};
+    for over in [false, true] {
+        let e = Env::new().await;
+        e.use_drive(
+            json!({"archive_mode": "move", "archive_allow_local_delete": true, "archive_min_age_hours": 0}),
+        )
+        .await;
+        let old = e.record('a', &[("rlog.zst", archived(1000, 1))], OLD).await;
+        let server = serve(e.app.clone()).await;
+        let creds = pair(server.ui, server.device).await;
+        let declared = fragmented(&e.root, server.device, &creds).await;
+        let next = bytes(27, 10 * KIB);
+        // Less than the records exceed their own budget by.
+        let slack = 20 * KIB as u64;
+        let total = e.app.store.used().await.unwrap() + declared + (10 + 64) * KIB as u64;
+        let limit = if over { total - slack } else { total + slack };
+        let (code, body) = e
+            .req(
+                "POST",
+                "/api/settings/storage",
+                json!({"max_bytes": limit, "policy": "reject_new"}),
+            )
+            .await;
+        assert_eq!(code, 200, "{body}");
+        begin(
+            server.device,
+            &creds,
+            &one("drive_admission_001", 50, &next),
+        )
+        .await;
+        poll("the capacity run", || async { !e.a().running() }).await;
+        let expected = if over { "gdrive" } else { "local" };
+        assert_eq!(e.loc(&old, "rlog.zst").await, expected);
+    }
 }
