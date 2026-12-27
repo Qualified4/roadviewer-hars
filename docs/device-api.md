@@ -198,7 +198,7 @@ HEVC는 Annex B parameter-set 헤더가 있어야 합니다. 변환 worker가 �
 | `POST /api/device/uploads/<id>/finish` | 전체 수신·검증 후 등록 |
 | `DELETE /api/device/uploads/<id>` | 유휴 미완료 세션 취소 |
 
-파일 index는 manifest의 구간·파일 순서입니다. 파일별 순서대로 보내고 같은 파일에 겹치는 동시 쓰기를 하지 않습니다. 서로 다른 파일은 동시에 보낼 수 있습니다(연결 8개 한도). 선언 크기를 넘는 조각은 거부합니다. offset은 조각 번호가 아니라 바이트 수입니다.
+파일 index는 manifest의 구간·파일 순서입니다. 파일별 순서대로 보내고 같은 파일에 겹치는 동시 쓰기를 하지 않습니다(한 파일의 병렬 전송은 아래 선택 확장). 서로 다른 파일은 동시에 보낼 수 있습니다(서버 전체 전송 자리 8개). 선언 크기를 넘는 조각은 거부합니다. offset은 조각 번호가 아니라 바이트 수입니다.
 
 응답을 잃으면 GET으로 서버 위치를 확인합니다. 이미 받은 같은 바이트 범위는 재전송할 수 있지만, 빈 구간이나 기존 위치의 다른 내용은 409 `offset_conflict`입니다. 기존 바이트를 덮어쓸 수 없으므로 파일이 바뀌면 취소 후 새 세션을 사용합니다.
 
@@ -239,6 +239,30 @@ Carrot Web은 구간마다 별도 세션으로 전송·검증·완료 등록한 
 재시도는 미완료 구간만 이어 보내며, 응답이 유실된 완료 세션은 기존 영수증으로
 확인합니다. 부분 재개 시 송신기는 수신 완료된 앞부분을 읽어 해시 상태를 복구할
 수 있지만 정상 새 전송에서는 송신 파일을 한 번만 읽습니다.
+
+## 선택 확장: 한 파일을 여러 연결로 전송
+
+생성 요청에 `X-RV-Parallel: 1`을 보내면 한 파일의 조각을 순서와 관계없이 동시에 보낼 수 있습니다. 본문과 서명 원문은 바뀌지 않습니다. 지원하는 서버의 생성·재연결 응답에는 다음 필드가 더 있습니다. `parallel_chunks`가 없으면 위의 순차 규칙으로 전송합니다.
+
+| 필드 | 의미 |
+|---|---|
+| `parallel_chunks` | `true`면 이 세션과 토큰은 병렬 규칙을 따릅니다 |
+| `max_parallel_chunks` | 업로더가 동시에 보낼 PUT의 권장 상한(5). 서버는 이 값을 강제하지 않으며, 전체 전송 자리 8개를 다른 업로드와 나눠 씁니다 |
+| `chunk_window` | 0부터 이어진 수신 끝에서 조각의 끝까지 허용하는 거리(64 MiB) |
+| `min_chunk_size` | 파일 끝에 닿지 않는 조각의 최소 크기(64 KiB) |
+| `files[].ranges` | 저장된 `[시작, 끝)` 목록. 정렬돼 있고 겹치거나 맞닿지 않습니다. GET에도 있습니다 |
+
+`files[].received`는 0부터 빈틈없이 이어진 끝입니다. PUT 응답의 `received`는 지금처럼 보낸 조각의 끝입니다.
+
+- 다음이면 순차 세션입니다: 헤더 값이 `1`이 아님, 협상된 `chunk_size`가 64 KiB 미만, 파일이 64개를 넘음, 이미 순차로 만든 세션.
+- 병렬 세션에 헤더 없이 재연결하면 순차 세션으로 바뀝니다. 첫 빈 곳 뒤에 받은 내용은 버리며 다시 병렬로 돌아가지 않습니다.
+- 저장된 바이트는 바뀌지 않습니다. 저장된 부분과 겹치는 조각은 그 부분을 비교만 하고 없는 부분만 씁니다. 내용이 다르면 409 `offset_conflict`입니다.
+- 다른 PUT이 쓰는 중인 부분과 겹치면 409 `upload_busy`입니다. 그 조각만 잠시 뒤 다시 보냅니다.
+- 창을 넘으면 409 `chunk_window_exceeded`입니다. 앞쪽 빈 곳부터 채웁니다.
+- 빈 곳이 `min_chunk_size`보다 작으면 뒤쪽의 저장된 부분까지 포함해 조각을 늘려 보냅니다.
+- `Content-Length`가 필요합니다. 없으면 400 `invalid_chunk`입니다.
+- 실패한 조각은 전혀 저장되지 않은 것으로 봅니다. 같은 범위를 다시 보냅니다.
+- 507·500이 나면 진행 중인 PUT이 끝난 뒤 세션이 없어집니다. 그동안의 새 PUT은 404 `session_not_found`입니다.
 
 ## 완료와 취소
 
@@ -321,7 +345,7 @@ Ingress의 `DELETE /api/logs/<id>`, `DELETE /api/logs/<id>/prepared`는 `?skip_p
 | 400 | invalid_pairing_request, invalid_batch, invalid_segments, invalid_segment, duplicate_segment, invalid_file, duplicate_file, rlog_required, unexpected_query, invalid_offset, invalid_chunk, invalid_request: 요청 수정 |
 | 401 | invalid_pairing_code, invalid_authentication, invalid_signature, invalid_device, invalid_upload_token, stale_timestamp: 인증·시각 확인 |
 | 404 | not_found, session_not_found: 만료·정리·잘못된 ID 확인 후 재생성 |
-| 409 | nonce_replayed: 새 nonce; batch_conflict: 원래 manifest 또는 새 batch_id; offset_conflict: 수신 위치 조회; upload_busy: 대기; incomplete_upload: 나머지 전송; session_completed: 완료 결과 조회; device_limit_reached: 관리자 확인 |
+| 409 | nonce_replayed: 새 nonce; batch_conflict: 원래 manifest 또는 새 batch_id; offset_conflict: 수신 위치 조회; chunk_window_exceeded: 앞쪽 빈 곳부터 전송; upload_busy: 대기(등록 중인 세션의 GET·재연결·PUT 포함); incomplete_upload: 나머지 전송; session_completed: 완료 결과 조회; device_limit_reached: 관리자 확인 |
 | 410 | session_expired: 새 세션 |
 | 413 | batch_too_large, request_too_large: 배치·요청 크기 축소 |
 | 422 | checksum_mismatch: 새 세션으로 해시 재계산·재전송 |

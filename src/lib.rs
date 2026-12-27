@@ -38,6 +38,7 @@ pub mod track;
 pub mod transfer;
 pub mod updates;
 pub mod upload;
+pub mod upload_ranges;
 pub mod version;
 
 // Generated schemas reference each other through crate-level modules.

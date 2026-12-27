@@ -174,7 +174,7 @@ If already completed and its receipt is still valid: 200 `{"state":"completed","
 All following requests require `Authorization: Bearer <token>` and HTTPS. No long-term HMAC or UI `X-RoadViewer-Request` header is needed.
 
 - `GET /api/device/uploads/<id>` → `{id,state:"uploading",expires_at,files:[{index,name,size,received}]}`. Indices are the order of segments/files in the manifest. It reports persisted offsets; it does not reserve more space.
-- `PUT /api/device/uploads/<id>/files/<index>?offset=<byte offset>` with raw binary body, `Content-Type: application/octet-stream`. Chunk length is 1–`chunk_size` bytes (server maximum 8 MiB) and cannot exceed declared file size. Upload sequentially per file; no overlapping concurrent writes to the same file. Different files may be sent concurrently (8 connections per client). 200 `{"received":<offset after this chunk>}`.
+- `PUT /api/device/uploads/<id>/files/<index>?offset=<byte offset>` with raw binary body, `Content-Type: application/octet-stream`. Chunk length is 1–`chunk_size` bytes (server maximum 8 MiB) and cannot exceed declared file size. Upload sequentially per file; no overlapping concurrent writes to the same file (see the optional extension for parallel chunks). Different files may be sent concurrently (the server has 8 transfer slots in all). 200 `{"received":<offset after this chunk>}`.
 - If a response is lost, GET status then continue at `received`. Repeating an already received identical range is accepted. A gap or changed data at an old offset returns 409 `offset_conflict`; query status. Offsets are byte counts, not chunk numbers. A conflicting chunk cannot overwrite old bytes; cancel/restart for a changed file.
 - Partial data is retained across a network failure and an ordinary add-on restart within both deadlines. Startup removes browser/staging leftovers but preserves valid device manifests/chunks/reservations. Device credentials and replay checks survive restarts.
 
@@ -232,6 +232,30 @@ unfinished segments and reconciles lost completion responses using receipts.
 Partial resume can reread the acknowledged prefix to reconstruct the sender hash;
 a normal new transfer reads each source file only once.
 
+## Optional extension: several connections for one file
+
+Send `X-RV-Parallel: 1` with session creation to send the chunks of one file concurrently and in any order. The body and the signed text do not change. A server that supports it adds the fields below to the creation and reconnect responses. Without `parallel_chunks`, use the sequential rules above.
+
+| Field | Meaning |
+|---|---|
+| `parallel_chunks` | `true`: this session and token follow the parallel rules |
+| `max_parallel_chunks` | Most concurrent PUTs an uploader should send (5). The server does not enforce it; its 8 transfer slots are shared with all other uploads |
+| `chunk_window` | How far a chunk may end past the received prefix (64 MiB) |
+| `min_chunk_size` | Smallest chunk that does not reach the end of its file (64 KiB) |
+| `files[].ranges` | Stored `[start, end)` rows, sorted, neither overlapping nor touching. Also in GET |
+
+`files[].received` is the end of the bytes stored without a gap from 0. In a PUT response it is, as before, the end of that chunk.
+
+- The session is sequential when the header is not `1`, the negotiated `chunk_size` is below 64 KiB, there are more than 64 files, or it was created as a sequential one.
+- Reconnecting to a parallel session without the header makes it sequential: bytes after the first gap are dropped, and it does not become parallel again.
+- Stored bytes never change. A chunk that covers some of them is compared there and written only where bytes are missing. A difference returns 409 `offset_conflict`.
+- Overlapping bytes that another PUT is writing returns 409 `upload_busy`. Send only that chunk again later.
+- Going past the window returns 409 `chunk_window_exceeded`. Fill the first gap first.
+- To fill a gap smaller than `min_chunk_size`, extend the chunk over the stored bytes after it.
+- `Content-Length` is required; without it the answer is 400 `invalid_chunk`.
+- Nothing of a failed chunk counts as stored. Send the same range again.
+- After a 507 or 500 the session is removed once its running PUTs end. Until then new PUTs get 404 `session_not_found`.
+
 ## Revoke and authentication state
 
 Ingress-only `GET /api/settings/device-network` returns `configured_port`, `active_port`, `restart_required`, `boot_id`, `restarting`, and `restart_error`. `POST` accepts exactly `{ "enabled": true, "port": <integer 1–65535> }` (for example 18443) or `{ "enabled": false, "port": null }`. Other port mappings and app options are preserved. The response never includes Supervisor tokens or raw options. `POST /api/settings/device-network/restart` queues an explicit restart with HTTP 202. The UI only treats a new `boot_id` as restart completion and checks for up to three minutes. TLS/validation failures are 400, changes during restart are 409, and Supervisor failures are 502. These endpoints are inaccessible from the external device listener.
@@ -267,7 +291,7 @@ Application errors are JSON: `{"error":"stable_code"}` with optional human `mess
 | 400 | `invalid_pairing_request`, `invalid_batch`, `invalid_segments`, `invalid_segment`, `duplicate_segment`, `invalid_file`, `duplicate_file`, `rlog_required`, `unexpected_query`, `invalid_offset`, `invalid_chunk`, `invalid_request`: fix request |
 | 401 | `invalid_pairing_code`, `invalid_authentication`, `invalid_signature`, `invalid_device`, `invalid_upload_token`, `stale_timestamp`: correct auth/time; do not loop on a revoked ID |
 | 404 | `not_found`, `session_not_found`: expired/cleaned/unknown resource; reauthenticate and recreate if appropriate |
-| 409 | `nonce_replayed`: retry only with a fresh nonce; `batch_conflict`: use original metadata or new batch_id; `offset_conflict`: GET offsets; `upload_busy`: wait; `incomplete_upload`: send remaining chunks; `session_completed`: read completion; `device_limit_reached`: administrator action |
+| 409 | `nonce_replayed`: retry only with a fresh nonce; `batch_conflict`: use original metadata or new batch_id; `offset_conflict`: GET offsets; `chunk_window_exceeded`: send the first gap first; `upload_busy`: wait; `incomplete_upload`: send remaining chunks; `session_completed`: read completion; `device_limit_reached`: administrator action |
 | 410 | `session_expired`: recreate session |
 | 413 | `batch_too_large`, `request_too_large`: split batch or use smaller requests |
 | 422 | `checksum_mismatch`: session discarded; recompute/retransmit |

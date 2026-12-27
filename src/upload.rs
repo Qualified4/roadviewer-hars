@@ -2,7 +2,8 @@ use crate::{
     auth::{Auth, equal, header, random_token, valid_hash, valid_nonce},
     body_limit::ChunkBody,
     error::{ApiError, Result, bad, conflict, missing, unauthorized},
-    store::{Store, atomic_json, id, now, read_json, sha, valid_id},
+    store::{PARALLEL, Store, atomic_json, id, now, read_json, sha, valid_id},
+    upload_ranges::{MIN_CHUNK, Part, Ranges, Refused, WINDOW},
 };
 use axum::http::{HeaderMap, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -12,8 +13,8 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{
-        Arc, LazyLock,
-        atomic::{AtomicU64, Ordering},
+        Arc, LazyLock, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 use tokio::{
@@ -34,6 +35,10 @@ pub const KINDS: &[&str] = &[
 const MARGIN: u64 = 100 * 1024 * 1024;
 const MAX_BATCH: u64 = 8 * 1024 * 1024 * 1024;
 const IDLE: f64 = 900.;
+/// Concurrent PUTs a parallel uploader should send. The server's own limit is its transfer slots.
+const PARALLEL_CONNECTIONS: usize = 5;
+/// Files whose ranges, at their most fragmented, still fit an uploader's 2 MiB response limit.
+const PARALLEL_FILES: usize = 64;
 static ROUTE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"^(?:[0-9a-fA-F]{8}--[0-9a-fA-F]{10}|\d{4}-\d{2}-\d{2}--\d{2}-\d{2}-\d{2})$")
         .unwrap()
@@ -273,8 +278,14 @@ pub struct Session {
     pub meta: RwLock<Value>,
     pub lifecycle: RwLock<()>,
     file_locks: Vec<Mutex<()>>,
+    /// Stored bytes of each file; for a sequential session also its next offset.
     received: Vec<AtomicU64>,
     progressed_ms: AtomicU64,
+    /// Chunks arrive in any order and `parts` says which are stored. Only cleared, under the lifecycle write lock.
+    parallel: AtomicBool,
+    parts: Vec<std::sync::Mutex<Part>>,
+    /// A parallel chunk failed on storage: the session goes once its last request ends.
+    failed: AtomicBool,
 }
 impl Session {
     async fn load(path: PathBuf, files: Vec<UploadFile>, meta: Value) -> std::io::Result<Self> {
@@ -284,11 +295,26 @@ impl Session {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
+        let parallel = tokio::fs::try_exists(path.join(PARALLEL)).await?;
+        let mut parts = Vec::new();
+        for (i, f) in files.iter().enumerate() {
+            let done = if parallel {
+                load_part(&path, i, f.size).await?
+            } else {
+                Ranges::default()
+            };
+            parts.push(std::sync::Mutex::new(Part::new(done)));
+        }
         let mut received = Vec::new();
-        for i in 0..files.len() {
+        for (i, part) in parts.iter_mut().enumerate() {
             match tokio::fs::metadata(path.join(i.to_string())).await {
                 Ok(m) => {
-                    received.push(AtomicU64::new(m.len()));
+                    let part = part.get_mut().unwrap_or_else(PoisonError::into_inner);
+                    received.push(AtomicU64::new(if parallel {
+                        part.done.total()
+                    } else {
+                        m.len()
+                    }));
                     progress = progress.max(
                         m.modified()?
                             .duration_since(std::time::UNIX_EPOCH)
@@ -311,11 +337,63 @@ impl Session {
             file_locks,
             received,
             progressed_ms: AtomicU64::new(progress),
+            parallel: AtomicBool::new(parallel),
+            parts,
+            failed: AtomicBool::new(false),
         })
+    }
+    fn parallel(&self) -> bool {
+        self.parallel.load(Ordering::Acquire)
+    }
+    fn part(&self, index: usize) -> MutexGuard<'_, Part> {
+        self.parts[index]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+    fn registering(&self) -> bool {
+        self.path.join("commit.json").exists()
+    }
+    /// Turns a parallel session into a sequential one for an uploader that did not negotiate ranges: bytes after
+    /// the first gap are dropped. The caller holds the lifecycle write lock.
+    async fn make_sequential(&self) -> std::io::Result<()> {
+        for index in 0..self.files.len() {
+            let mut kept = Ranges::default();
+            let prefix = self.part(index).done.prefix();
+            if prefix > 0 {
+                kept.insert(0, prefix);
+            }
+            kept.save(&self.path.join(format!("{index}.ranges")))?;
+            match tokio::fs::OpenOptions::new()
+                .write(true)
+                .open(self.path.join(index.to_string()))
+                .await
+            {
+                Ok(file) => {
+                    file.set_len(prefix).await?;
+                    // From here on the length is the offset, also after a power loss.
+                    file.sync_all().await?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            *self.part(index) = Part::new(kept);
+            self.received[index].store(prefix, Ordering::Release);
+        }
+        tokio::fs::remove_file(self.path.join(PARALLEL)).await?;
+        self.parallel.store(false, Ordering::Release);
+        for index in 0..self.files.len() {
+            let _ = tokio::fs::remove_file(self.path.join(format!("{index}.ranges"))).await;
+        }
+        sync_dir(&self.path).await
     }
     async fn offsets(&self) -> Result<Value> {
         let mut result = Vec::new();
         for (i, f) in self.files.iter().enumerate() {
+            if self.parallel() {
+                let part = self.part(i);
+                result.push(json!({"index":i,"name":f.name,"size":f.size,"received":part.done.prefix(),"ranges":part.done.rows()}));
+                continue;
+            }
             let received = self.received[i].load(Ordering::Acquire);
             result.push(json!({"index":i,"name":f.name,"size":f.size,"received":received}));
         }
@@ -330,6 +408,98 @@ impl Session {
             .store((now() * 1000.) as u64, Ordering::Release);
     }
 }
+
+/// The missing bytes of one chunk while its PUT writes them; dropping it lets another PUT write them.
+struct Claim {
+    session: Arc<Session>,
+    index: usize,
+    missing: Vec<(u64, u64)>,
+}
+impl Claim {
+    fn new(session: Arc<Session>, index: usize, start: u64, end: u64) -> Result<Self> {
+        let missing = session
+            .part(index)
+            .claim(start, end)
+            .map_err(|refused| match refused {
+                Refused::Busy => conflict("upload_busy"),
+                Refused::OutsideWindow => conflict("chunk_window_exceeded"),
+            })?;
+        Ok(Self {
+            session,
+            index,
+            missing,
+        })
+    }
+    /// Records the chunk as stored: on disk first, then in memory, then the claim ends, all under one lock.
+    fn commit(mut self, start: u64, end: u64) -> std::io::Result<()> {
+        let session = self.session.clone();
+        let mut part = session.part(self.index);
+        let mut done = part.done.clone();
+        done.insert(start, end);
+        // On an error `part` is unlocked before `self` is dropped, which locks it again.
+        done.save(&session.path.join(format!("{}.ranges", self.index)))?;
+        session.received[self.index].store(done.total(), Ordering::Release);
+        part.done = done;
+        part.release(&std::mem::take(&mut self.missing));
+        Ok(())
+    }
+}
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if !self.missing.is_empty() {
+            self.session.part(self.index).release(&self.missing);
+        }
+    }
+}
+
+/// Bytes that admitted PUTs still have to write.
+#[derive(Default)]
+struct Unwritten {
+    sequential: u64,
+    parallel: u64,
+}
+impl Unwritten {
+    /// Whether `length` more bytes leave the free-space margin. A sequential chunk is refused for parallel ones in
+    /// flight, but as before not for other sequential ones.
+    fn admit(&mut self, available: u64, length: u64, parallel: bool) -> bool {
+        let others = self.parallel + if parallel { self.sequential } else { 0 };
+        let fits = available >= length + MARGIN + others;
+        if fits {
+            *self.side(parallel) += length;
+        }
+        fits
+    }
+    fn side(&mut self, parallel: bool) -> &mut u64 {
+        if parallel {
+            &mut self.parallel
+        } else {
+            &mut self.sequential
+        }
+    }
+}
+struct WriteBudget<'a> {
+    unwritten: &'a std::sync::Mutex<Unwritten>,
+    parallel: bool,
+    left: u64,
+}
+impl WriteBudget<'_> {
+    /// Written bytes already show in the free space.
+    fn wrote(&mut self, bytes: u64) {
+        let bytes = bytes.min(self.left);
+        self.left -= bytes;
+        *self
+            .unwritten
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .side(self.parallel) -= bytes;
+    }
+}
+impl Drop for WriteBudget<'_> {
+    fn drop(&mut self) {
+        self.wrote(self.left);
+    }
+}
+
 /// Archived recordings an upload re-sends, by id, with the states of their archived files.
 type ArchivedMatches = BTreeMap<String, BTreeMap<String, String>>;
 
@@ -338,6 +508,7 @@ pub struct Uploads {
     pub auth: Arc<Auth>,
     pub sessions: RwLock<BTreeMap<String, Arc<Session>>>,
     admission: Mutex<()>,
+    unwritten: std::sync::Mutex<Unwritten>,
     pub max_log: u64,
 }
 impl Uploads {
@@ -390,6 +561,7 @@ impl Uploads {
             auth,
             sessions: RwLock::new(sessions),
             admission: Mutex::new(()),
+            unwritten: Default::default(),
             max_log,
         }))
     }
@@ -400,6 +572,34 @@ impl Uploads {
             .get(session)
             .cloned()
             .ok_or_else(|| missing("session_not_found"))
+    }
+    /// Whether `s` is still the session called `name`; one waited for may have been removed meanwhile.
+    async fn current(&self, name: &str, s: &Arc<Session>) -> bool {
+        self.sessions
+            .read()
+            .await
+            .get(name)
+            .is_some_and(|v| Arc::ptr_eq(v, s))
+    }
+    pub(crate) async fn is_parallel(&self, name: &str) -> bool {
+        self.get(name).await.is_ok_and(|s| s.parallel())
+    }
+    fn write_budget(&self, length: u64, parallel: bool) -> Result<WriteBudget<'_>> {
+        let mut unwritten = self
+            .unwritten
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !unwritten.admit(fs2::available_space(&self.store.root)?, length, parallel) {
+            return Err(ApiError(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "insufficient_disk_space",
+            ));
+        }
+        Ok(WriteBudget {
+            unwritten: &self.unwritten,
+            parallel,
+            left: length,
+        })
     }
     pub async fn authorize(&self, session: &str, headers: &HeaderMap) -> Result<Value> {
         if !valid_id(session) {
@@ -467,35 +667,47 @@ impl Uploads {
                 json!({"state":"completed","result":receipt["result"]}),
             ));
         }
-        let sessions = self
-            .sessions
-            .read()
-            .await
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect::<Vec<_>>();
+        // Only the batch's own session is waited for: a write lock on another one would wait for its PUTs and
+        // hold back its next ones. A session's device and batch never change.
+        let mut found = None;
+        let sessions = self.sessions.read().await.clone();
         for (name, s) in sessions {
-            let _life = s.lifecycle.write().await;
-            let meta = s.meta.read().await.clone();
+            let meta = s.meta.read().await;
             if meta["device_id"] == device && meta["batch_id"] == batch {
+                drop(meta);
+                found = Some((name, s));
+                break;
+            }
+        }
+        if let Some((name, s)) = found {
+            let _life = s.lifecycle.write().await;
+            // Cancelled, registered or dropped while this waited: the receipt or a new session answers.
+            if self.current(&name, &s).await {
+                let meta = s.meta.read().await.clone();
                 if meta["batch_hash"] != digest {
                     return Err(conflict("batch_conflict"));
                 }
                 if meta["expires_at"].as_f64().unwrap_or(0.) <= now()
                     || now() - s.last_progress().await? > IDLE
+                    || s.failed.load(Ordering::Acquire)
                 {
-                    if s.path.join("commit.json").exists() {
+                    if s.registering() {
                         return Err(conflict("upload_busy"));
                     }
                     // Python's begin runs expiry cleanup first, so a retried batch starts a new session.
                     remove_session(&s.path).await?;
                     self.sessions.write().await.remove(&name);
-                    break;
-                }
-                if let Some(result) = meta.get("result") {
+                } else if let Some(result) = meta.get("result") {
                     return Ok((StatusCode::OK, json!({"state":"completed","result":result})));
+                } else if s.registering() {
+                    // Files may have moved already; offsets would ask for them again.
+                    return Err(conflict("upload_busy"));
+                } else {
+                    if s.parallel() && !wants_parallel(headers) {
+                        s.make_sequential().await?;
+                    }
+                    return Ok((StatusCode::OK, self.issue_token(&s, meta, headers).await?));
                 }
-                return Ok((StatusCode::OK, self.issue_token(&s, meta, headers).await?));
             }
         }
         if let Some(receipt) = self.auth.batch_receipt(&device, batch).await {
@@ -515,7 +727,10 @@ impl Uploads {
         }
         let streaming = files.iter().any(|f| f.sha256.is_none());
         let meta = json!({"device_id":device,"batch_id":batch,"batch_hash":digest,"expires_at":now()+7200.,"streaming":streaming});
-        let s = self.create(files, meta, MAX_BATCH).await?;
+        let on = json!(true);
+        let marker =
+            (wants_parallel(headers) && files.len() <= PARALLEL_FILES).then_some((PARALLEL, &on));
+        let s = self.create_with(files, meta, MAX_BATCH, marker).await?;
         let meta = s.meta.read().await.clone();
         Ok((
             StatusCode::CREATED,
@@ -530,18 +745,18 @@ impl Uploads {
     ) -> Result<Value> {
         let token = random_token();
         meta["token_hash"] = json!(sha(&token));
-        let max = header(headers, "x-rv-max-chunk")
-            .parse::<u64>()
-            .ok()
-            .filter(|v| *v >= 1)
-            .unwrap_or(256 * 1024)
-            .min(8 * 1024 * 1024);
+        let max = chunk_limit(headers);
         meta["chunk_size"] = json!(max);
         atomic_json(&s.path.join("device.json"), &meta).await?;
         *s.meta.write().await = meta.clone();
-        Ok(
-            json!({"id":s.path.file_name().unwrap().to_string_lossy(),"token":token,"expires_at":meta["expires_at"],"idle_timeout_seconds":900,"chunk_size":max,"files":s.offsets().await?,"checksum_mode":if meta["streaming"]==true {"sha256-stream"} else {"sha256-manifest"}}),
-        )
+        let mut reply = json!({"id":s.path.file_name().unwrap().to_string_lossy(),"token":token,"expires_at":meta["expires_at"],"idle_timeout_seconds":900,"chunk_size":max,"files":s.offsets().await?,"checksum_mode":if meta["streaming"]==true {"sha256-stream"} else {"sha256-manifest"}});
+        if s.parallel() {
+            reply["parallel_chunks"] = json!(true);
+            reply["max_parallel_chunks"] = json!(PARALLEL_CONNECTIONS);
+            reply["chunk_window"] = json!(WINDOW);
+            reply["min_chunk_size"] = json!(MIN_CHUNK);
+        }
+        Ok(reply)
     }
     pub async fn begin_browser(&self, body: Value) -> Result<Value> {
         let files: Vec<UploadFile> =
@@ -673,8 +888,24 @@ impl Uploads {
         if let Some(result) = meta.get("result") {
             return Ok(json!({"state":"completed","result":result}));
         }
-        let s = self.get(name).await?;
+        let Ok(s) = self.get(name).await else {
+            // Registered or removed since it was authorized.
+            return self
+                .authorize(name, headers)
+                .await?
+                .get("result")
+                .map(|result| json!({"state":"completed","result":result}))
+                .ok_or_else(|| missing("session_not_found"));
+        };
         let _life = s.lifecycle.read().await;
+        // The wait may have been for a finish, a removal or a new token.
+        let meta = self.authorize(name, headers).await?;
+        if let Some(result) = meta.get("result") {
+            return Ok(json!({"state":"completed","result":result}));
+        }
+        if s.registering() {
+            return Err(conflict("upload_busy"));
+        }
         Ok(
             json!({"id":name,"state":"uploading","expires_at":meta["expires_at"],"files":s.offsets().await?}),
         )
@@ -718,6 +949,16 @@ impl Uploads {
                 StatusCode::INSUFFICIENT_STORAGE | StatusCode::INTERNAL_SERVER_ERROR
             )
         {
+            if let Ok(s) = self.get(name).await
+                && s.parallel()
+            {
+                s.failed.store(true, Ordering::Release);
+            }
+            self.release(name).await;
+        } else if let Ok(s) = self.get(name).await
+            && s.failed.load(Ordering::Acquire)
+        {
+            // Other PUTs kept the failed session; the last one to end removes it.
             self.release(name).await;
         }
         result
@@ -731,7 +972,7 @@ impl Uploads {
         let Ok(_life) = s.lifecycle.try_write() else {
             return;
         };
-        if s.path.join("commit.json").exists() || remove_session(&s.path).await.is_err() {
+        if s.registering() || remove_session(&s.path).await.is_err() {
             return;
         }
         self.sessions.write().await.remove(name);
@@ -753,12 +994,24 @@ impl Uploads {
         }
         let s = self.get(name).await?;
         let _life = s.lifecycle.read().await;
+        // Journaled files were verified and may have moved; writing here would put unverified ones in their place.
+        if s.registering() {
+            return Err(conflict("upload_busy"));
+        }
+        if s.failed.load(Ordering::Acquire) {
+            return Err(missing("session_not_found"));
+        }
+        let parallel = s.parallel();
         let file = s
             .files
             .get(index)
             .ok_or_else(|| missing("session_not_found"))?;
         let start = std::time::Instant::now();
-        let _file = s.file_locks[index].lock().await;
+        let _file = if parallel {
+            None
+        } else {
+            Some(s.file_locks[index].lock().await)
+        };
         let lock_wait = start.elapsed();
         self.check_session(&s, device, headers).await?;
         if s.meta.read().await.get("result").is_some() {
@@ -779,6 +1032,14 @@ impl Uploads {
             .ok_or_else(|| bad("invalid_chunk"))?;
         if length == 0 || length > max || end > file.size {
             return Err(bad("invalid_chunk"));
+        }
+        if parallel {
+            if length < MIN_CHUNK && end != file.size {
+                return Err(bad("invalid_chunk"));
+            }
+            return self
+                .write_range(&s, index, (offset, end), body, headers)
+                .await;
         }
         let path = s.path.join(index.to_string());
         let current = match tokio::fs::metadata(&path).await {
@@ -805,12 +1066,7 @@ impl Uploads {
         if offset != current {
             return Err(conflict("offset_conflict"));
         }
-        if fs2::available_space(&self.store.root)? < length + MARGIN {
-            return Err(ApiError(
-                StatusCode::INSUFFICIENT_STORAGE,
-                "insufficient_disk_space",
-            ));
-        }
+        let mut budget = self.write_budget(length, false)?;
         let write = std::time::Instant::now();
         let mut opts = tokio::fs::OpenOptions::new();
         opts.create(true).append(true);
@@ -829,6 +1085,7 @@ impl Uploads {
             while let Some(frame) = body.next().await? {
                 let started = std::time::Instant::now();
                 f.write_all(&frame).await?;
+                budget.wrote(frame.len() as u64);
                 write_time += started.elapsed();
             }
             let started = std::time::Instant::now();
@@ -878,6 +1135,61 @@ impl Uploads {
         );
         Ok(json!({"received":end}))
     }
+    /// A chunk of a parallel session. Its missing bytes are claimed, written in place and only then recorded as
+    /// stored; bytes stored before are compared, never written. A failed chunk stays unrecorded and is sent again.
+    async fn write_range(
+        &self,
+        s: &Arc<Session>,
+        index: usize,
+        (offset, end): (u64, u64),
+        mut body: ChunkBody,
+        headers: &HeaderMap,
+    ) -> Result<Value> {
+        let started = std::time::Instant::now();
+        let claim = Claim::new(s.clone(), index, offset, end)?;
+        let missing: Arc<[(u64, u64)]> = claim.missing.as_slice().into();
+        let mut budget = self.write_budget(missing.iter().map(|m| m.1 - m.0).sum(), true)?;
+        let path = s.path.join(index.to_string());
+        let write = !missing.is_empty();
+        let file = blocking(move || {
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true).write(write).create(write);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options.open(path).map(Arc::new)
+        })
+        .await?;
+        let mut at = offset;
+        while let Some(frame) = body.next().await? {
+            let length = frame.len() as u64;
+            if length > end - at {
+                return Err(bad("invalid_chunk"));
+            }
+            let (file, missing) = (file.clone(), missing.clone());
+            let written = blocking(move || store_frame(&file, &missing, at, &frame))
+                .await?
+                .ok_or_else(|| conflict("offset_conflict"))?;
+            budget.wrote(written);
+            at += length;
+        }
+        if at != end {
+            return Err(bad("invalid_chunk"));
+        }
+        self.check_session(s, true, headers).await?;
+        if write {
+            crate::fault::point("chunk_before_sync");
+            blocking(move || claim.commit(offset, end)).await?;
+            s.progressed_ms
+                .fetch_max((now() * 1000.) as u64, Ordering::AcqRel);
+            crate::fault::point("chunk_after_sync");
+            tracing::info!(
+                chunk_us = started.elapsed().as_micros() as u64,
+                bytes = end - offset,
+                "upload_range_committed"
+            );
+        }
+        Ok(json!({"received":end}))
+    }
     pub async fn cancel(&self, name: &str, device: bool, headers: &HeaderMap) -> Result<Value> {
         if device {
             let meta = self.authorize(name, headers).await?;
@@ -916,6 +1228,10 @@ impl Uploads {
             .lifecycle
             .try_write()
             .map_err(|_| conflict("upload_busy"))?;
+        // Another finish may have registered the session since it was authorized.
+        if let Some(result) = s.meta.read().await.get("result") {
+            return Ok((StatusCode::OK, result.clone()));
+        }
         self.check_session(&s, device, headers).await?;
         let plan_path = s.path.join("commit.json");
         // Registration is separate from all UI/authentication and chunk locks.
@@ -952,6 +1268,9 @@ impl Uploads {
                 None
             };
             for (i, f) in s.files.iter().enumerate() {
+                if s.parallel() && s.part(i).done.rows() != [(0, f.size)] {
+                    return Err(conflict("incomplete_upload").into());
+                }
                 if tokio::fs::metadata(s.path.join(i.to_string()))
                     .await
                     .map(|m| m.len())
@@ -1366,6 +1685,7 @@ impl Uploads {
                 None => false,
             };
             if revoked
+                || s.failed.load(Ordering::Acquire)
                 || meta["expires_at"].as_f64().unwrap_or(0.) <= now()
                 || now() - s.last_progress().await? > IDLE
             {
@@ -1451,6 +1771,109 @@ impl Uploads {
         (reserved, (received, total))
     }
 }
+fn chunk_limit(headers: &HeaderMap) -> u64 {
+    header(headers, "x-rv-max-chunk")
+        .parse::<u64>()
+        .ok()
+        .filter(|v| *v >= 1)
+        .unwrap_or(256 * 1024)
+        .min(8 * 1024 * 1024)
+}
+fn wants_parallel(headers: &HeaderMap) -> bool {
+    header(headers, "x-rv-parallel") == "1" && chunk_limit(headers) >= MIN_CHUNK
+}
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> std::io::Result<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(std::io::Error::other)?
+}
+#[cfg(unix)]
+fn read_at(file: &std::fs::File, into: &mut [u8], at: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, into, at)
+}
+#[cfg(unix)]
+fn write_at(file: &std::fs::File, bytes: &[u8], at: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::write_all_at(file, bytes, at)
+}
+// Each chunk has its own handle, so moving the cursor affects no other one.
+#[cfg(not(unix))]
+fn read_at(mut file: &std::fs::File, into: &mut [u8], at: u64) -> std::io::Result<()> {
+    use std::io::{Read, Seek};
+    file.seek(std::io::SeekFrom::Start(at))?;
+    file.read_exact(into)
+}
+#[cfg(not(unix))]
+fn write_at(mut file: &std::fs::File, bytes: &[u8], at: u64) -> std::io::Result<()> {
+    use std::io::{Seek, Write};
+    file.seek(std::io::SeekFrom::Start(at))?;
+    file.write_all(bytes)
+}
+/// Writes the bytes of `frame` that are in `missing` and compares the others with the file. Returns how many were
+/// written, or `None` when a stored byte differs.
+fn store_frame(
+    file: &std::fs::File,
+    missing: &[(u64, u64)],
+    at: u64,
+    frame: &[u8],
+) -> std::io::Result<Option<u64>> {
+    let end = at + frame.len() as u64;
+    let slice = |from: u64, to: u64| &frame[(from - at) as usize..(to - at) as usize];
+    let same = |from: u64, to: u64| {
+        let mut stored = [0; 16 * 1024];
+        let mut position = from;
+        for part in slice(from, to).chunks(stored.len()) {
+            read_at(file, &mut stored[..part.len()], position)?;
+            if stored[..part.len()] != *part {
+                return Ok(false);
+            }
+            position += part.len() as u64;
+        }
+        std::io::Result::Ok(true)
+    };
+    let mut position = at;
+    let mut written = 0;
+    for &(from, to) in missing {
+        let (from, to) = (from.max(at), to.min(end));
+        if from >= to {
+            continue;
+        }
+        if !same(position, from)? {
+            return Ok(None);
+        }
+        write_at(file, slice(from, to), from)?;
+        written += to - from;
+        position = to;
+    }
+    Ok(same(position, end)?.then_some(written))
+}
+/// What a restarted server knows of one file. Without a usable record its bytes are unknown, so the file starts over.
+async fn load_part(folder: &Path, index: usize, size: u64) -> std::io::Result<Ranges> {
+    // Journaled files are complete and may have moved. Only finish and recovery touch them.
+    if folder.join("commit.json").exists() {
+        return Ok(Ranges::default());
+    }
+    let path = folder.join(index.to_string());
+    let record = folder.join(format!("{index}.ranges"));
+    blocking(move || {
+        let len = match std::fs::metadata(&path) {
+            Ok(m) => m.len(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Ranges::default()),
+            Err(e) => return Err(e),
+        };
+        if let Some(ranges) = Ranges::load(&record, size, len)? {
+            return Ok(ranges);
+        }
+        Ranges::default().save(&record)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)?
+            .set_len(0)?;
+        Ok(Ranges::default())
+    })
+    .await
+}
 async fn sync_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -1522,4 +1945,42 @@ pub async fn file_hash(path: &Path) -> std::io::Result<String> {
         hash.update(&buffer[..n]);
     }
     Ok(hex::encode(hash.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_chunks_keep_the_free_space_margin() {
+        const MIB: u64 = 1024 * 1024;
+        let mut unwritten = Unwritten::default();
+        let admitted = (0..8)
+            .filter(|_| unwritten.admit(MARGIN + 20 * MIB, 8 * MIB, true))
+            .count();
+        assert_eq!(admitted, 2);
+        assert!(!unwritten.admit(MARGIN + 20 * MIB, 8 * MIB, false));
+        *unwritten.side(true) = 0;
+        // Sequential chunks alone are admitted as before; a parallel one counts them.
+        for _ in 0..4 {
+            assert!(unwritten.admit(MARGIN + 8 * MIB, 8 * MIB, false));
+        }
+        assert!(!unwritten.admit(MARGIN + 39 * MIB, 8 * MIB, true));
+        assert!(unwritten.admit(MARGIN + 40 * MIB, 8 * MIB, true));
+    }
+
+    #[test]
+    fn a_budget_returns_what_was_not_written() {
+        let unwritten = std::sync::Mutex::new(Unwritten::default());
+        assert!(unwritten.lock().unwrap().admit(u64::MAX, 10, true));
+        let mut budget = WriteBudget {
+            unwritten: &unwritten,
+            parallel: true,
+            left: 10,
+        };
+        budget.wrote(4);
+        assert_eq!(unwritten.lock().unwrap().parallel, 6);
+        drop(budget);
+        assert_eq!(unwritten.lock().unwrap().parallel, 0);
+    }
 }

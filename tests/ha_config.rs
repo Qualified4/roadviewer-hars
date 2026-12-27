@@ -18,6 +18,8 @@ fn tls_configuration_restricts_external_paths_and_omits_credentials_from_diagnos
     assert!(config.contains("proxy_set_header X-Request-ID $request_id;"));
     assert!(config.contains("location / { return 404; }"));
     assert!(!config.contains("location = /carrot-web"));
+    assert_eq!(config.matches("limit_conn connections 16;").count(), 1);
+    assert_eq!(config.matches("limit_conn connections").count(), 1);
     assert!(
         !config.contains("$http_authorization")
             && !config.contains("$request_body")
@@ -41,6 +43,8 @@ fn portal_redirect_nginx_block_enforces_proxy_ip_and_host() {
     };
     let config = nginx_config(&options).unwrap();
     assert!(config.contains("location = /carrot-web {"));
+    assert_eq!(config.matches("limit_conn connections 16;").count(), 2);
+    assert_eq!(config.matches("limit_conn connections").count(), 2);
     assert!(config.contains("if ($remote_addr != \"192.168.1.203\") { return 404; }"));
     assert!(config.contains("if ($host != \"home.prandiel.dev\") { return 404; }"));
     assert!(config.contains("proxy_pass http://127.0.0.1:8098;"));

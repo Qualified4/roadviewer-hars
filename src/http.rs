@@ -474,6 +474,10 @@ async fn transfer_backpressure(State(app): State<App>, request: Request, next: N
                 Err(e) => return e.into_response(),
                 _ => {}
             }
+            // Sequential uploaders may omit the length and are collected below; a range needs it up front.
+            if request.body().size_hint().exact().is_none() && app.uploads.is_parallel(name).await {
+                return close_upload_connection(bad("invalid_chunk").into_response());
+            }
         }
         let Ok(Ok(permit)) =
             tokio::time::timeout(app.slot_wait, app.transfer_slots.clone().acquire_owned()).await

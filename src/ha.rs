@@ -94,7 +94,7 @@ pub fn nginx_config(options: &Options) -> anyhow::Result<String> {
    if ($host != "{portal_host}") {{ return 404; }}
    limit_req zone=device burst=60 nodelay;
    limit_req_status 429;
-   limit_conn connections 8;
+   limit_conn connections 16;
    proxy_pass http://127.0.0.1:8098;
    proxy_http_version 1.1;
    proxy_set_header Connection "";
@@ -135,7 +135,7 @@ http {{
   location /api/device/ {{
    limit_req zone=device burst=60 nodelay;
    limit_req_status 429;
-   limit_conn connections 8;
+   limit_conn connections 16;
    proxy_pass http://device_backend;
    proxy_http_version 1.1;
    proxy_set_header Connection "";

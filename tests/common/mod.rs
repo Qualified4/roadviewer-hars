@@ -7,7 +7,7 @@ use roadviewer_hars::{
     auth::random_token,
     http::{App, device, ingress},
     storage,
-    store::{directory_size, now, sha, valid_id},
+    store::{PARALLEL, directory_size, now, sha, valid_id},
 };
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -324,15 +324,19 @@ pub async fn invariants(
             path.join("reservation.json").is_file(),
             "session {name} lost its reservation"
         );
+        let parallel = path.join(PARALLEL).is_file();
         for child in std::fs::read_dir(&path).unwrap() {
             let child = child.unwrap().file_name().to_string_lossy().into_owned();
+            let part = child.strip_suffix(".ranges").filter(|_| parallel);
             assert!(
                 matches!(
                     child.as_str(),
                     "manifest.json" | "reservation.json" | "device.json" | "commit.json"
-                ) || child
-                    .parse::<usize>()
-                    .is_ok_and(|i| i < manifest.as_array().unwrap().len()),
+                ) || (parallel && child == PARALLEL)
+                    || part
+                        .unwrap_or(&child)
+                        .parse::<usize>()
+                        .is_ok_and(|i| i < manifest.as_array().unwrap().len()),
                 "unexpected session file {name}/{child}"
             );
         }
