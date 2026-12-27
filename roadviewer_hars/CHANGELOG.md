@@ -1,3 +1,7 @@
+## 2.8.34
+
+- openpilot 91351b100 기준 구간단속 카메라 아이콘·제한속도 표지판 유지를 위해 src/face.rs에 section_active 출력 추가
+
 ## 2.8.33
 
 - openpilot `edb881370`에 맞춰 mici-face를 동기화했습니다. 신호에 따라 감속할 때 적색 아이콘이 나타나고, 녹색으로 바뀌면 출발해도 전환 시점부터 2.5초간 표시됩니다. `parkingZones`를 포함한 신규 입력 5개를 지원하도록 `car.capnp`와 `log-fields.json`을 갱신했습니다.
