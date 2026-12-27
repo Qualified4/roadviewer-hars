@@ -1442,11 +1442,8 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
      await waitForSteadyLayout(page,'#videoStage,#recordedTime,#nextLog');
      const clock=await page.locator('#recordedTime').boundingBox();
      const button=await page.locator('#previousLog:enabled').boundingBox();
-     const left=Math.max(clock.x,button.x),top=Math.max(clock.y,button.y);
-     const right=Math.min(clock.x+clock.width,button.x+button.width);
-     const bottom=Math.min(clock.y+clock.height,button.y+button.height);
-     assert(left<right&&top<bottom,'the top-left clock overlaps the previous log button');
-     await page.touchscreen.tap((left+right)/2,(top+bottom)/2);
+     assert(clock.y>=button.y+button.height,'the clock sits below the previous log button');
+     await page.touchscreen.tap(button.x+button.width/2,button.y+button.height-4);
      await page.waitForURL(base+'view/'+logs[0].id+'/');
     }
     await page.close();

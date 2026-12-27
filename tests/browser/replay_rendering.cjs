@@ -1,5 +1,5 @@
 const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('playwright');
-const {settleLayout}=require('./browser-helpers.cjs');
+const {assertRecordedTimeLayout,settleLayout}=require('./browser-helpers.cjs');
 const frames=Array.from({length:41},(_,id)=>({t:id/20,id,valid:true,egoSpeedKph:40+id,lanes:[],edges:[],lp:[.1,.2,.3,.4].map(n=>n+id/100),laneY0:[id===14?null:id/10,1,-1,-2],es:[],leads:[],
  radarTargets:[{group:'center',index:0,x:20+id,y:0,yRel:0,vRel:-1,trackId:1,radar:true}],
  liveTracksValid:true,liveTracksDeltaMs:2,liveTracks:[{trackId:1,x:30+id,y:0,yRel:0,vRel:-1,source:'radar',trackState:'tracked',measured:true}],
@@ -23,6 +23,32 @@ async function checkRecordedClock(browser){
  }
  assert.deepEqual(errors,[]);await context.close();
  console.log('PASS: the recorded time follows the drive when the device clock was wrong');
+}
+// The clock is right below the title while the controls are up and in the corner without them, on every kind of screen,
+// and only a transform takes it there.
+async function checkClockPlace(browser){
+ for(const [width,height,touch] of [[360,780,true],[390,844,true],[820,900,true],[844,390,true],[1440,900,false]]){
+  const context=await browser.newContext({viewport:{width,height},isMobile:touch,hasTouch:touch,timezoneId:'Asia/Seoul'}),page=await context.newPage(),errors=[];
+  page.on('pageerror',e=>errors.push(e.message));await page.route('https://rv.test/**',serve);
+  await page.goto('https://rv.test/view/one/');await page.locator('#play:enabled').waitFor();
+  await page.waitForFunction(()=>document.getElementById('video').readyState>=1);
+  // The gear and gap at the lower left are there too.
+  await page.evaluate(()=>{for(const f of data.frames)f.gap=2;render()});await page.locator('#videoGap').waitFor({state:'visible'});
+  const controls=async up=>{
+   await page.evaluate(up=>{document.body.classList.remove('hud-awake');document.getElementById('play').dataset.playing=String(!up)},up);
+   await page.waitForFunction(up=>document.body.classList.contains('hud-idle')!==up,up);
+   await settleLayout(page);await assertRecordedTimeLayout(page);
+   return page.evaluate(()=>{const box=q=>{const r=document.querySelector(q).getBoundingClientRect(),s=document.getElementById('videoStage').getBoundingClientRect();return [r.left-s.left,r.top-s.top,r.right-s.left,r.bottom-s.top].map(n=>Math.round(n*10)/10)};
+    return {clock:box('#recordedTime'),title:box('.video-title'),layout:[recordedTime.offsetLeft,recordedTime.offsetTop]}});
+  };
+  const shown=await controls(true),hidden=await controls(false),again=await controls(true),label=`${width}x${height}`;
+  assert(shown.clock[1]>=shown.title[3],`${label}: below the title ${JSON.stringify(shown)}`);
+  assert.deepEqual(hidden.clock.slice(0,2),shown.layout,`${label}: back in the corner ${JSON.stringify({shown,hidden})}`);
+  assert.deepEqual(hidden.layout,shown.layout,`${label}: moved without layout`);
+  assert.deepEqual(again,shown,`${label}: below the title again`);
+  console.log(`CLOCK ${label} title ${shown.title} shown ${shown.clock} hidden ${hidden.clock}`);
+  assert.deepEqual(errors,[]);await context.close();
+ }
 }
 async function serve(route){
  const p=new URL(route.request().url()).pathname;
@@ -212,6 +238,7 @@ async function checkReadouts(page){
   }
   await checkReadouts(page);
   await checkRecordedClock(browser);
+  await checkClockPlace(browser);
   assert.deepEqual(errors,[]);console.log('PASS: map labels by priority in traffic, folded tables, current values on open, row/cell reuse and empty states; fullscreen map suppression, live overlay/HUD and redraw on exit');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

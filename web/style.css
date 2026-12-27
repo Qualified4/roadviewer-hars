@@ -859,16 +859,28 @@ select,.rv-choice-trigger{font-weight:500}
 .camera-panel:fullscreen #miciFace{top:env(safe-area-inset-top)}
 .camera-panel.is-turned:fullscreen #miciFace{top:env(safe-area-inset-right)}
 @media(prefers-reduced-motion:reduce){#miciFace{transition:none}}
-/* The clock sits in the top left corner, behind the title while the controls are up. */
+/* The clock sits in the top left corner. While the controls are up it slides to right below the title and back up as they
+   fade: a transform, so no layout. --title-top and --hud-h follow .video-title's own top and height. */
 .recorded-time{
- position:absolute;top:8px;left:12px;
+ --clock-top:8px;--title-top:12px;--hud-h:36px;
+ position:absolute;top:var(--clock-top);left:12px;
+ transform:translate(var(--clock-x,0px),max(0px,calc(var(--title-top) + var(--hud-h) + 4px - var(--clock-top))));transition:transform .18s var(--m2-standard,ease);
  z-index:4;padding:4px 8px;
  font-size:12px;font-weight:600;line-height:16px;letter-spacing:.025em;font-variant-numeric:tabular-nums;
  white-space:nowrap;pointer-events:none
 }
-@container(max-width:520px){.recorded-time{left:8px}}
-.camera-panel:fullscreen .recorded-time{top:calc(8px + env(safe-area-inset-top));left:calc(12px + env(safe-area-inset-left))}
-.camera-panel.is-turned:fullscreen .recorded-time{top:calc(8px + env(safe-area-inset-right));left:calc(12px + env(safe-area-inset-top))}
+@media(pointer:coarse){.replay-page .recorded-time{--hud-h:46px}}
+@container(max-width:520px){.recorded-time{--title-top:8px;left:8px}}
+.replay-page.media-shrunk .recorded-time{--hud-h:40px}
+@media(pointer:coarse){.replay-page.media-shrunk .recorded-time{--hud-h:44px}}
+.replay-page.media-shrunk .camera-panel:not(:fullscreen) .recorded-time{--title-top:4px}
+/* On a phone's low picture (shrunk by the scroll, or on its side) the gear and gap reach up to the title: as that room runs
+   out, below 198px (both control rows, the clock and the gear and gap), the clock moves beside them, unless the notice button is there. */
+.replay-page.compact-media .camera-panel:not(:fullscreen) .video-wrap:has(>.video-gap:not([hidden])):not(:has(#videoNotice:not([hidden]))) .recorded-time{--clock-x:clamp(0px,calc((198px - var(--video-full-h,198px) + var(--shrink-d,0px) + var(--video-cover,0px)) * 20),102px)}
+.replay-page.hud-idle .recorded-time{transform:none;transition-duration:.3s}
+@media(prefers-reduced-motion:reduce){.recorded-time{transition:none}}
+.camera-panel:fullscreen .recorded-time{--clock-top:calc(8px + env(safe-area-inset-top));left:calc(12px + env(safe-area-inset-left))}
+.camera-panel.is-turned:fullscreen .recorded-time{--clock-top:calc(8px + env(safe-area-inset-right));left:calc(12px + env(safe-area-inset-top))}
 .video-wrap:is(.video-map-large,:has(>.video-fcw:not([hidden]))) .recorded-time{visibility:hidden}
 /* RVL FCW 4-edge (360°) ambient + top-centre warning banner (#ef4444 / #620e18). */
 @keyframes rv-fcw-enter{from{opacity:.65}to{opacity:1}}

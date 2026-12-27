@@ -133,7 +133,9 @@ async function assertPlace(page,label){
  assert(face,`${label}: the face is shown`);
  const apart=(a,b)=>a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top;
  if(clock){
-  assert(clock.left-stage.left<=14&&clock.top-stage.top<=10,`${label}: the clock is in the top left corner ${JSON.stringify(boxes)}`);
+  const title=others['.video-title'];
+  if(title)assert(clock.top>=title.bottom&&clock.top-title.bottom<=8&&clock.left-stage.left<=14,`${label}: the clock is right below the title ${JSON.stringify(boxes)}`);
+  else assert(clock.left-stage.left<=14&&clock.top-stage.top<=10,`${label}: the clock is in the top left corner ${JSON.stringify(boxes)}`);
   assert(apart(clock,face)&&(!fcw||apart(clock,fcw)),`${label}: the clock is clear of the face and the banner ${JSON.stringify(boxes)}`);
  }
  assert(face.left>=stage.left&&face.right<=stage.right&&face.top>=stage.top&&face.bottom<=stage.bottom,`${label}: inside the picture ${JSON.stringify(boxes)}`);
@@ -145,8 +147,9 @@ async function assertPlace(page,label){
  return boxes;
 }
 
-// The controls fade in and out over the clock and the face. Each frame of either fade: nothing moves, the title stays in
-// front of both, and its glass keeps blurring what is behind it. An opacity below 1 on the glass or around it turns
+// The controls fade in and out over the face, and the clock slides out from behind the title to right below it and back.
+// Each frame of either fade: the title and the face stay put, the clock only moves up or down between its two places, the
+// title stays in front of both, and its glass keeps blurring what is behind it. An opacity below 1 on the glass or around it turns
 // Chromium's backdrop blur off, so the clock showed sharp through the title for the whole fade and snapped behind the blur
 // at its end: the controls seemed to jump back when they appeared.
 async function assertFade(page,label){
@@ -162,7 +165,8 @@ async function assertFade(page,label){
    blurCut,blur:glass.map(g=>getComputedStyle(g).backdropFilter),cover:top[0]};
  });
  const before=await look();
- assert(before.cover>=64,`${label}: the title covers the clock ${JSON.stringify(before)}`);
+ assert.equal(before.cover,0,`${label}: the title is clear of the clock ${JSON.stringify(before)}`);
+ assert(before.clock.y>=before.title.y+before.title.h,`${label}: the clock is below the title ${JSON.stringify(before)}`);
  for(const idle of [true,false]){
   const way=idle?'out':'in';
   const count=await page.evaluate(idle=>{
@@ -172,10 +176,15 @@ async function assertFade(page,label){
    return window.fade.length;
   },idle);
   assert(count>0,`${label} ${way}: the controls fade`);
+  let lastY=null;
   for(const p of [0,.25,.5,.75,1]){
    await page.evaluate(p=>{for(const a of window.fade)a.currentTime=p*a.effect.getComputedTiming().duration},p);
    const now=await look(),at=`${label} fade ${way} ${p*100}%`;
-   for(const k of ['title','clock','face'])assert.deepEqual(now[k],before[k],`${at}: the ${k} stays put`);
+   for(const k of ['title','face'])assert.deepEqual(now[k],before[k],`${at}: the ${k} stays put`);
+   assert.equal(now.clock.x,before.clock.x,`${at}: the clock moves straight up or down`);
+   if(lastY!==null)assert(idle?now.clock.y<=lastY:now.clock.y>=lastY,`${at}: the clock moves one way ${lastY} ${now.clock.y}`);
+   lastY=now.clock.y;
+   if(p===1)assert(idle?Math.abs(now.clock.y-8)<1&&now.cover>=64:Math.abs(now.clock.y-before.clock.y)<.1,`${at}: the clock arrives ${JSON.stringify(now)}`);
    assert(now.z.title>now.z.clock&&now.z.title>now.z.face,`${at}: the title is in front of the clock and the face ${JSON.stringify(now.z)}`);
    assert.equal(now.blurCut,false,`${at}: nothing on or around the title's glass cuts its blur off`);
    assert(now.blur.every(b=>b!=='none'),`${at}: the glass blurs ${now.blur}`);

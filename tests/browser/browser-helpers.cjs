@@ -57,22 +57,36 @@ async function assertRecordedTimeLayout(page){
   })));
   throw new Error(`recorded time geometry ${JSON.stringify(geometry)}`,{cause:error});
  });
+ // It slides below the title and back as the controls come and go.
+ await waitForSteadyLayout(page,'#recordedTime');
  const layout=await page.evaluate(()=>{
   const time=document.getElementById('recordedTime'),stage=time.parentElement;
   const box=time.getBoundingClientRect(),picture=stage.getBoundingClientRect();
   const turned=!!stage.closest('.is-turned');
   const localTop=turned?picture.right-box.right:box.top-picture.top,localLeft=turned?box.top-picture.top:box.left-picture.left;
+  const title=stage.querySelector('.video-title').getBoundingClientRect(),shift=new DOMMatrix(getComputedStyle(time).transform);
+  const titleBottom=turned?picture.right-title.left:title.bottom-picture.top,titleLeft=turned?title.top-picture.top:title.left-picture.left;
+  const gap=stage.querySelector('.video-gap').getBoundingClientRect(),idle=!!stage.closest('.hud-idle');
+  const onGap=!turned&&Math.min(gap.right,box.right)-Math.max(gap.left,box.left)>.5&&Math.min(gap.bottom,box.bottom)-Math.max(gap.top,box.top)>.5;
   const style=getComputedStyle(time),speed=getComputedStyle(stage.querySelector('.ego-speed'));
   const controls=['.video-title','.video-tools','.video-fullscreen'].map(sel=>Number(getComputedStyle(stage.querySelector(sel)).zIndex));
   const canvas=Number(getComputedStyle(stage.querySelector('#videoOverlay')).zIndex)||0;
-  return {localLeft,left:parseFloat(style.left),width:picture.width,localTop,top:parseFloat(style.top),fullscreen:!!document.fullscreenElement,
+  return {idle,titleBottom,titleLeft,onGap,shiftX:shift.e,shiftY:shift.f,localLeft,left:parseFloat(style.left),width:picture.width,localTop,top:parseFloat(style.top),fullscreen:!!document.fullscreenElement,
    text:time.textContent,zIndex:Number(style.zIndex),controls,canvas,pointerEvents:style.pointerEvents,numeric:style.fontVariantNumeric,
    background:style.backgroundColor,image:style.backgroundImage,border:style.borderWidth,boxShadow:style.boxShadow,
    backdrop:style.backdropFilter,stroke:style.webkitTextStrokeWidth,shadow:style.textShadow,speedShadow:speed.textShadow,color:style.color,speedColor:speed.color};
  });
- assert(Math.abs(layout.localLeft-layout.left)<1,'recorded time follows the local left inset '+JSON.stringify(layout));
+ // With the controls up: right below the title, beside the gear and gap where a low picture has no room above them.
+ // With the controls gone: the top left corner.
+ if(layout.idle)assert.deepEqual([layout.shiftX,layout.shiftY],[0,0],'recorded time is back in the corner without the controls '+JSON.stringify(layout));
+ else{
+  assert(layout.localTop>=layout.titleBottom&&layout.localTop-layout.titleBottom<=8,'recorded time sits right below the title '+JSON.stringify(layout));
+  assert(layout.shiftX>=0&&layout.shiftX<=102,'recorded time stays under the title '+JSON.stringify(layout));
+  assert(!layout.onGap,'recorded time is clear of the gear and gap '+JSON.stringify(layout));
+ }
+ assert(Math.abs(layout.localLeft-layout.shiftX-layout.left)<1,'recorded time follows the local left inset '+JSON.stringify(layout));
  if(!layout.fullscreen)assert(Math.abs(layout.left-(layout.width<=520?8:12))<1,'recorded time sits in the top left corner '+JSON.stringify(layout));
- assert(Math.abs(layout.localTop-layout.top)<1,'recorded time follows the local top inset');
+ assert(Math.abs(layout.localTop-layout.shiftY-layout.top)<1,'recorded time follows the local top inset');
  if(!layout.fullscreen)assert(Math.abs(layout.top-8)<1,'recorded time is 8px below the picture top');
  assert.match(layout.text,/^\d{2}:\d{2}:\d{2}$/);
  assert(layout.zIndex>layout.canvas&&layout.controls.every(z=>layout.zIndex<z),'recorded time sits above the canvas and behind the controls');
