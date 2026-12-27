@@ -1,3 +1,9 @@
+## 2.8.32
+
+- Move the top-left replay clock (#recordedTime) below the top buttons (.video-title) while visible and restore it when hidden. On crowded screens with a diagnostic notice, the clock returns behind the title to keep the gear indicator clear.
+- On desktop (pointer: fine), show replay controls on mouse movement over the video and hide them on leave or after 3 seconds of inactivity. Keep open menus, settings, keyboard focus and mobile touch behavior intact.
+- Sync mici-face traffic light mapping with openpilot b925b01d3 LightStop rules and include xState, trafficState, and softHoldActive in rlog decoding.
+
 ## 2.8.31
 
 - Support parallel offset chunk uploads for device logs (X-RV-Parallel negotiation, up to 5 concurrent connections, completed range tracking, 64 MiB window) and chunk retries with full backward compatibility for sequential uploaders
