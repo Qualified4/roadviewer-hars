@@ -465,7 +465,9 @@ pub fn signals(decoded: &Decoded) -> Option<FaceSignals> {
                 && v.fract() == 0.
         });
         set("camera_limit", json!(limit.unwrap_or(0.) as i32));
-        let section_hold = car_fresh && section && distance.is_some_and(|d| d <= 1.);
+        let section_active = car_fresh && section;
+        set("section_active", json!(section_active));
+        let section_hold = section_active && distance.is_some_and(|d| d <= 1.);
         set("section_hold", json!(section_hold));
         set(
             "navi_posted",
@@ -850,6 +852,34 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["School", "Hda", "Hda", "Hda", "Hda", "School", "Atc"]
         );
+    }
+
+    #[test]
+    fn a_section_stays_active_with_a_camera_ahead_and_needs_a_fresh_car() {
+        // (section flag, canValid, camera distance) -> (`section_active`, `section_hold`)
+        let cases = [
+            ((true, true, 0.), (true, true)),
+            ((true, true, 300.), (true, false)),
+            ((true, false, 0.), (false, false)),
+            ((false, true, 0.), (false, false)),
+            ((false, true, 300.), (false, false)),
+        ];
+        let decoded = log(|emit| {
+            for (i, ((section, can_valid, distance), _)) in cases.iter().enumerate() {
+                emit(START + i as u64 * STEP_NS, &|event| {
+                    let mut car = event.init_car_state();
+                    car.set_can_valid(*can_valid);
+                    car.set_vehicle_navi_section_active(*section);
+                    car.set_speed_limit_distance(*distance);
+                });
+            }
+        });
+        let frames = unfold(signals(&decoded).unwrap());
+        assert_eq!(frames.len(), cases.len());
+        for (frame, (input, (active, hold))) in frames.iter().zip(&cases) {
+            assert_eq!(frame["section_active"], *active, "{input:?}");
+            assert_eq!(frame["section_hold"], *hold, "{input:?}");
+        }
     }
 
     #[test]
