@@ -1,3 +1,8 @@
+## 2.8.31
+
+- Support parallel offset chunk uploads for device logs (X-RV-Parallel negotiation, up to 5 concurrent connections, completed range tracking, 64 MiB window) and chunk retries with full backward compatibility for sequential uploaders
+- Eliminate global write-lock contention in begin_device and raise nginx concurrent connection limit (8 -> 16)
+
 ## 2.8.30
 
 - Sync mici_face.wasm with openpilot 3461f27aa (fix 31/60 transition overlap and landing gap)
