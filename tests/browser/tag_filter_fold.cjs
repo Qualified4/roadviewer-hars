@@ -3,7 +3,7 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
 // row, which unfolds them all and then reads 접기. A selected tag is never folded away. Phones keep one scrolling row.
 const asset=name=>({body:fs.readFileSync('roadviewer/app/web/'+name),contentType:name.endsWith('.html')?'text/html':name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':name.endsWith('.png')?'image/png':'image/svg+xml'});
 const now=Math.floor(Date.now()/1000),colors=['red','orange','yellow','mint','blue','violet','slate'];
-const logs=Array.from({length:50},(_,i)=>({id:'s'+i,name:`0000041b--a1b2c3d4e5 / 구간 ${i}`,status:'ready',uploaded:now,started_at:now-20000+i*60,duration:60,bytes:1e7,prepared_bytes:3e7,video:true,pinned:false,tags:[{name:'태그'+String(i).padStart(2,'0'),color:colors[i%7]}]}));
+const logs=Array.from({length:50},(_,i)=>({id:'s'+i,name:`0000041b--a1b2c3d4e5 / 구간 ${i}`,status:'ready',uploaded:now,started_at:now-20000+i*60,duration:60,bytes:1e7,prepared_bytes:3e7,video:true,pinned:false,tags:[{name:(i>=30&&i<37?'주행태그':'태그')+String(i).padStart(2,'0'),color:colors[i%7]}]}));
 (async()=>{
  const browser=await chromium.launch({headless:true});
  try{
@@ -60,6 +60,18 @@ const logs=Array.from({length:50},(_,i)=>({id:'s'+i,name:`0000041b--a1b2c3d4e5 /
    // Narrower widths re-fold.
    await page.setViewportSize({width:width-80,height:900});await page.waitForTimeout(100);s=await state();
    assert.equal(s.rows,2,'re-folded after a resize: '+JSON.stringify(s));assert.equal(s.more,`+${s.hidden}개 더보기`);
+   if(width===820){
+    await page.setViewportSize({width:760,height:900});
+    await toggle(true);
+    // 태그45 is already selected. The next seven selections exceed the two-row budget.
+    for(let i=30;i<37;i++)await page.locator('[data-filter="tag:tag:주행태그'+i+'"]').click();
+    s=await toggle(false);
+    assert.equal(s.hidden,s.tags-8,'only selected tags remain when they span more than two rows');
+    assert.equal(s.more,'+'+s.hidden+'개 더보기');
+    assert(s.rows>2&&await more.evaluate(button=>button.getBoundingClientRect().bottom<=button.parentElement.getBoundingClientRect().bottom+.5),'the toggle is not clipped');
+    assert.equal(await page.locator('[data-filter^="tag:"][aria-pressed=true]:not([hidden])').count(),8);
+    assert.equal((await toggle(true)).hidden,0);
+   }
    assert.deepEqual(errors,[]);await page.close();
   }
   // Few tags: no more chip.

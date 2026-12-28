@@ -74,7 +74,11 @@ function createMapPreviews({logGroups,openMap,isMap,visibleGroups,ensureCard}){
    if(partialList){if(groups.length)startPriority(groups);return}
    const signature=wantedTracks,ids=wantedIds,request=trackRequest=new AbortController();
    try{
-    if(groups.length>PRIORITY_TRACK_DRIVES&&!priority)await startPriority(groups);
+    if(groups.length>PRIORITY_TRACK_DRIVES&&!priority){
+     // During conversion, fetch newly available drives first, even below the first screen.
+     const missing=groups.filter(group=>group.logs.some(log=>log.has_track&&!routeOf.get(log.id)?.segments.includes(log.id)));
+     await startPriority(missing.length?missing:groups);
+    }
     else if(priority)await priority.promise;
     if(trackRequest!==request||signature!==wantedTracks)return;
     const response=await fetch('api/tracks',{cache:'no-cache',signal:trackSignal(request.signal),headers:trackTag&&trackText?{'If-None-Match':trackTag}:{}});
@@ -115,7 +119,13 @@ function createMapPreviews({logGroups,openMap,isMap,visibleGroups,ensureCard}){
      const prefix=groups.slice(0,priority.count);
      if(priorityKey(prefix)!==priority.key)cancelPriority();
     }else cancelPriority();
-    if(!priority)routeOf.clear();
+    // Keep live routes and the overview selection until their replacements arrive.
+    // A rejected snapshot must not seed the live list with stale geometry.
+    if(partial||wasPartial&&!priority)routeOf.clear();
+    else{
+     const live=new Set(wantedIds);
+     for(const id of routeOf.keys())if(!live.has(id))routeOf.delete(id);
+    }
     if(!partial&&!withTrack.length){
      trackSignature=sessionCache.tracksSignature=signature;sessionCache.logTracks.clear();
      tracks=sessionCache.tracks=[];trackTag=sessionCache.tracksTag=null;trackText=sessionCache.tracksText=null;

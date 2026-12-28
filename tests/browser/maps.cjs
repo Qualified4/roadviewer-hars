@@ -1992,6 +1992,8 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
     const thumb=tab.locator('.route-thumb').first(),strip=tab.locator('.route-strip').first();
     await thumb.waitFor();
     assert.equal(await strip.getAttribute('aria-busy'),'true');
+    await tab.evaluate(()=>document.fonts.ready);
+    await waitForSteadyLayout(tab,'.log-route:first-child .route-main');
     const bodyWidth=await tab.locator('.route-main').first().evaluate(el=>el.clientWidth);
     await thumb.hover();
     assert.equal(await tab.locator('.route-main').first().evaluate(el=>el.clientWidth),bodyWidth,'hover keeps card layout stable');
@@ -2004,6 +2006,61 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
     const complete=tab.waitForResponse(r=>r.url().endsWith('/api/tracks'));
     releaseList();await complete;
     assert.equal(priority,1,'live summary reuses matching snapshot priority request');
+    // Reconverting a single log must not empty the map or discard the selected drive.
+    await tab.locator('#logView [data-view=map]').click();
+    await tab.waitForFunction(n=>document.querySelectorAll('#logMapRows>.map-list-row').length===n,drives);
+    const picked=tab.locator('#logMapRows>.map-list-row').nth(5);
+    await picked.locator('.map-list-pick').click();
+    const selectedTitle=await picked.locator('b').textContent();
+    const summary=await (await tab.request.get(base+'api/logs?view=summary')).json();
+    const changedLog=summary.logs.filter(log=>log.has_track).at(-1);
+    changedLog.conversion_revision=(changedLog.conversion_revision??0)+1;
+    const shapes=tab.locator('.route-strip .shape-line'),shapeCount=await shapes.count();
+    assert(shapeCount>0);
+    first=new Promise(resolve=>{releaseFirst=resolve});
+    const pending=tab.waitForRequest(r=>r.url().includes('/api/tracks?ids='));
+    await tab.route('**/api/logs?view=summary',route=>route.fulfill({json:summary}));
+    await tab.evaluate(()=>document.getElementById('refresh').click());
+    await pending;
+    const selection=()=>tab.locator('#logMapRows>.is-selected b').allTextContents();
+    assert.equal(await shapes.count(),shapeCount,'card previews stay visible during refresh');
+    assert.equal(await tab.locator('#logMapRows>.map-list-row').count(),drives);
+    assert.deepEqual(await selection(),[selectedTitle]);
+    const refreshed=tab.waitForResponse(r=>r.url().endsWith('/api/tracks'));
+    releaseFirst();
+    // Unchanged geometry returns 304 with no body. Wait for the response and the next paint.
+    assert([200,304].includes((await refreshed).status()));
+    await tab.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    assert.deepEqual(await selection(),[selectedTitle],'selection survives the full response');
+    // Keep #map open for two real summary polls: extend a drive beyond the first
+    // twelve, then add a new drive. Neither update should move the user's map.
+    const view=()=>tab.evaluate(()=>{const map=rvTestMaps[0];return [map.getCenter().lat,map.getCenter().lng,map.getZoom()]});
+    await tab.evaluate(()=>rvTestMaps[0].panBy([32,18],{animate:false}));
+    const originalView=await view();
+    const {routes}=await (await tab.request.get(base+'api/tracks')).json();
+    const source=summary.logs.find(log=>log.id===many[0].id),extended=routes.find(route=>route.ids.includes(source.id));
+    const segmentId='a1'.repeat(16),driveId='a2'.repeat(16),priorities=[];
+    await tab.route('**/api/tracks*',route=>{
+     const ids=new URL(route.request().url()).searchParams.get('ids')?.split(',');
+     if(ids)priorities.push(ids);
+     return route.fulfill({json:{routes:ids?routes.filter(item=>item.ids.some(id=>ids.includes(id))):routes}});
+    });
+    summary.logs.push({...source,id:segmentId,files:{},name:many[0].name.replace('구간 0','구간 1'),has_track:true});
+    extended.ids.push(segmentId);extended.segments.push(segmentId);extended.distance_m=12345;
+    extended.points.push([10.02345,20.02345]);
+    await tab.waitForFunction(id=>{
+     const line=Object.values(rvTestMaps[0]._layers).find(item=>item.rvRoute?.ids.includes(id));
+     return line?.getLatLngs().at(-1)?.lat===10.02345&&[...document.querySelectorAll('#logMapRows .map-list-pick span')].some(el=>el.textContent.includes('12.3 km')&&el.textContent.includes('2개 구간'));
+    },segmentId);
+    assert(priorities.some(ids=>ids.includes(source.id)||ids.includes(segmentId)),'new GPS segment is prioritized');
+    assert.deepEqual(await view(),originalView);assert.deepEqual(await selection(),[selectedTitle]);
+    const newKey='00000999--1234567890';
+    summary.logs.push({...source,id:driveId,files:{},name:newKey+'--0',has_track:true});
+    routes.push({key:newKey,ids:[driveId],segments:[driveId],points:[[10,20],[10.02,20.02]],distance_m:250});
+    await tab.waitForFunction(({id,n})=>document.querySelectorAll('#logMapRows>.map-list-row').length===n
+     &&Object.values(rvTestMaps[0]._layers).some(item=>item.rvRoute?.ids.includes(id)&&item.getLatLngs().length===2),{id:driveId,n:drives+1});
+    assert(priorities.some(ids=>ids.includes(driveId)),'new drive is prioritized');
+    assert.deepEqual(await view(),originalView);assert.deepEqual(await selection(),[selectedTitle]);
     assert.deepEqual(errors,[]);await direct.close();
    }
    if(scheme==='dark'){

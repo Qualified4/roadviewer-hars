@@ -824,7 +824,7 @@
   window.addEventListener('hashchange',syncLibraryHistory);
   switcher.addEventListener('click',e=>{const button=e.target.closest('button[data-view]');if(button)changeMode(button.dataset.view)});
   const {visibleGroups,ensureCard}=mapPreviews;
-  let overviewFit=true,hovered=null,rowsKey='';
+  let overviewFit=true,hovered=null;
   const mapList=document.getElementById('logMapList'),mapRows=document.getElementById('logMapRows'),mapRow=new Map();  // route key -> row
   const listFolded=foldable(panel.querySelector('.map-fold'),panel,'roadviewer-map-list-folded',()=>{select(selected,{fit:false})},mapRows);  // Folding keeps the map where it is.
   // Phones: the cards are a bottom sheet like the drive map's (its handle shows the count); moving it keeps the map put.
@@ -844,18 +844,28 @@
    const line=overviewLines.get(groupRoute(group)?.key);
    if(line&&overview)overview.fitBounds(line.getBounds(),{...overviewPadding(),maxZoom:16,animate});
   }
-  // The rows are plain buttons, rebuilt only when the drives on the map change (content-visibility skips the ones
-  // out of view, so hundreds stay cheap).
+  // A conversion can extend an existing route without changing its key. Update its
+  // facts in place so the selected row keeps its actions, focus and scroll position.
   function drawRows(shown){
-   const key=shown.map(item=>item.route.key).join('|');
    mapList.querySelector('.log-map-list-count').textContent=`${shown.length}개`;listHandle.querySelector('.drive-map-count').textContent=`주행 목록 ${shown.length}개`;
-   if(key===rowsKey)return;rowsKey=key;mapRow.clear();
-   mapRows.replaceChildren(...shown.map(({group,route},i)=>{
-    const row=document.createElement('div'),pick=document.createElement('button'),title=document.createElement('b'),facts=document.createElement('span'),info=routeFacts(group,true);
-    row.className='map-list-row';row.setAttribute('role','listitem');row.dataset.color=PALETTE[i%PALETTE.length];row.rvGroup=group;
-    pick.type='button';pick.className='map-list-pick';pick.dataset.noRipple='';title.textContent=info.title;facts.textContent=info.facts;pick.append(title,facts);
-    row.append(pick);mapRow.set(route.key,row);return row;
-   }));
+   const rows=shown.map(({group,route},i)=>{
+    let row=mapRow.get(route.key);
+    if(!row){
+     row=document.createElement('div');row.className='map-list-row';row.setAttribute('role','listitem');
+     const pick=document.createElement('button');pick.type='button';pick.className='map-list-pick';pick.dataset.noRipple='';
+     pick.append(document.createElement('b'),document.createElement('span'));row.append(pick);
+    }
+    const color=PALETTE[i%PALETTE.length];if(row.dataset.color!==color)row.dataset.color=color;
+    if(row.rvLogs!==group.logs||row.rvRoute!==route){
+     const {title,facts}=routeFacts(group,true),pick=row.firstElementChild;
+     if(pick.firstChild.textContent!==title)pick.firstChild.textContent=title;
+     if(pick.lastChild.textContent!==facts)pick.lastChild.textContent=facts;
+     row.rvGroup=group;row.rvLogs=group.logs;row.rvRoute=route;
+    }
+    return row;
+   });
+   mapRow.clear();for(const row of rows)mapRow.set(row.rvRoute.key,row);
+   reconcileLogs(mapRows,rows);
   }
   mapRows.addEventListener('click',event=>{const row=event.target.closest('.map-list-pick')?.parentElement;if(row)select(row.rvGroup,{fit:true,scroll:true})});
   mapRows.addEventListener('pointerover',event=>{if(event.pointerType!=='mouse')return;const group=event.target.closest('.map-list-row')?.rvGroup||null;if(group!==hovered){hovered=group;paintOverview()}});

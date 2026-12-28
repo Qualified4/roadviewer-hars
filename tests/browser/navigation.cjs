@@ -313,7 +313,7 @@ http.serve_forever()
     await page.locator('[data-filter="filter:all"]').click();await search.clear();
     await search.evaluate(input=>input.focus({preventScroll:true}));
    }
-   await page.goForward();await page.waitForURL(base+'view/'+ids[1]+'/');await page.waitForFunction(()=>document.getElementById('route').textContent==='second');
+   await page.goForward();await page.waitForURL(base+'view/'+ids[1]+'/');await page.waitForFunction(()=>document.getElementById('route')?.textContent==='second');
    if(width<1200)await page.locator('.app-bar .back').tap();else await page.locator('.app-bar .back').click();
    await page.waitForURL(base);await page.locator('.log-row .replay').first().waitFor();
    assert(await page.evaluate(()=>document.querySelector('.library-page')===originalRoot&&document.querySelector('.app-brand')===originalBrand),'app-bar back also resumes the retained list');

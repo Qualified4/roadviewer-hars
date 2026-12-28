@@ -1290,13 +1290,14 @@ function fitChips(){
  }
  const overflows=row>2,required=ordered.filter(selected).length;
  if(chipsExpanded||!overflows)keep=tags.length;
- else if(required>keep)keep=tags.length;
+ else keep=Math.max(keep,required);
  for(const [i,tag] of ordered.entries()){
   if(box.children[items.length+i]!==tag)box.insertBefore(tag,box.children[items.length+i]);
   tag.hidden=i>=keep;
  }
  const folded=tags.length-keep;
- box.classList.toggle('is-expanded',chipsExpanded||!folded&&overflows);
+ // Selected tags and the toggle may need an extra row. Still fold all other tags.
+ box.classList.toggle('is-expanded',chipsExpanded||overflows&&required>=keep);
  more.hidden=!overflows||!chipsExpanded&&!folded;
  more.setAttribute('aria-expanded',String(chipsExpanded));
  if(!more.hidden){
