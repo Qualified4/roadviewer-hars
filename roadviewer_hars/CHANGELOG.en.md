@@ -1,3 +1,10 @@
+## 2.9.2
+
+- **Eliminated tag-fold lag & initial expand-then-collapse jump**: Replaced the repeated forced synchronous layout loop in `fitChips` with a single-pass measurement and added a pre-measurement two-line clamp so tag chips no longer flash expanded on initial entry or tab switches.
+- **Instant thumbnail hover map previews & complete `#map` listing**: Attach desktop map preview strips and prefetch top route tracks immediately on snapshot restore, and populate the `#map` tab from the logical filtered route list instead of only mounted DOM cards.
+- **Live map updates while conversions complete**: Prioritize newly converted tracks and update both polylines and route rows in place while preserving the user's current viewport and selection.
+- **Smoother library scrolling**: Added card tag width caching, `transform`-based map strip transitions, and `IntersectionObserver` bottom detection to reduce scroll-time reflows.
+
 ## 2.9.1
 
 - **Restored wheel arc, slim vertical accel slider & legend**: Restored the `2.8.37` outer steering arc (actual dot / target ring), slim vertical accel/decel slider, and mini `Actual / Target` legend in the Steering & Longitudinal card, paired with spacious full-width 3-axis steering gauges below.
