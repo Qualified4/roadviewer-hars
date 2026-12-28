@@ -581,7 +581,7 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
 .log-storage{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:4px;font-size:12px;color:var(--muted)}
 .log-storage .storage-summary svg{width:13px;height:13px}
 .log-storage .storage-parts{margin:0}
-.upload-banner{position:relative;display:flex;align-items:center;gap:12px;min-width:0;margin:0 0 12px;padding:8px 12px 10px;border:1px solid var(--line);border-radius:12px;overflow:hidden;font-size:12px;line-height:18px;color:var(--muted);font-variant-numeric:tabular-nums;transition:opacity .16s linear,display .16s allow-discrete}
+.upload-banner{position:relative;display:flex;align-items:center;gap:12px;min-width:0;margin:0 0 12px;padding:8px 12px;border:1px solid var(--line);border-radius:12px;overflow:hidden;font-size:12px;line-height:18px;color:var(--muted);font-variant-numeric:tabular-nums;transition:opacity .16s linear,display .16s allow-discrete}
 .upload-banner[hidden]{display:none;opacity:0}
 @starting-style{.upload-banner{opacity:0}}
 /* The map view fits its height to the page, and this page's own upload already shows in the header chip. */
@@ -649,7 +649,7 @@ body:not(.uploading):has(#panel-logs:not([hidden])>#uploadBanner:not([hidden])~#
  .storage-warning:not([hidden]){display:flex;align-items:center;gap:10px;margin:0 0 12px;padding:6px 6px 6px 12px;border-radius:12px;background:var(--warn-soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--warn) 30%,transparent);color:var(--warn-text);font-size:13px}
  .storage-warning svg{flex:none}.storage-warning span{flex:1}
  .storage-warning button{min-height:44px;padding:0 10px;border:0;background:transparent;box-shadow:none;color:var(--warn-text);font-weight:600}
- .upload-banner{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;padding:7px 12px 10px}
+ .upload-banner{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px}
  .ub-title{grid-area:1/1}.ub-rate{grid-area:1/2}.ub-what{grid-area:2/1}.ub-left{grid-area:2/2;text-align:right}
  .upload-banner:is([data-state=completed],[data-state=interrupted],[data-state=finishing]) .ub-what{grid-column:1/-1}
  .ub-connections{display:none}

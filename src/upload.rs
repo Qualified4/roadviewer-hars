@@ -1927,14 +1927,7 @@ impl Uploads {
             .cloned()
             .collect::<Vec<_>>();
         let now_ms = now_ms();
-        let completed = self.completed.list(now_ms);
-        let active = sessions
-            .iter()
-            .filter(|s| completed.iter().all(|c| c.key != s.key))
-            .filter_map(|s| s.device_progress(now_ms))
-            .collect::<Vec<_>>();
-        (!active.is_empty() || !completed.is_empty())
-            .then(|| json!({"active":active,"completed":completed}))
+        device_uploads(&sessions, now_ms, || self.completed.list(now_ms))
     }
     pub async fn snapshot(&self) -> (u64, Value) {
         let (reserved, progress) = self.list_progress().await;
@@ -1976,6 +1969,25 @@ impl Uploads {
         }
         (reserved, (received, total))
     }
+}
+/// `completed` is read only after every session was looked at. A finish records its result before it lets go of the
+/// session, so one that ends in between is in both and counted as completed; the other order could miss it in both.
+fn device_uploads(
+    sessions: &[Arc<Session>],
+    now_ms: u64,
+    completed: impl FnOnce() -> Vec<Completed>,
+) -> Option<Value> {
+    let mut active = sessions
+        .iter()
+        .filter_map(|s| Some((s.key, s.device_progress(now_ms)?)))
+        .collect::<Vec<_>>();
+    let completed = completed();
+    active.retain(|(key, _)| completed.iter().all(|c| c.key != *key));
+    if active.is_empty() && completed.is_empty() {
+        return None;
+    }
+    let active = active.into_iter().map(|(_, v)| v).collect::<Vec<_>>();
+    Some(json!({"active":active,"completed":completed}))
 }
 fn storage_failure(error: &ApiError) -> bool {
     matches!(
@@ -2242,6 +2254,55 @@ mod tests {
         assert_eq!(s.device_progress(late).unwrap()["state"], "finishing");
         drop(finishing);
         assert!(s.device_progress(late).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_finish_ending_while_progress_is_read_is_reported_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let s = Arc::new(session(temp.path(), json!({"device_id":"d"})).await);
+        let late = s.progressed_ms.load(Ordering::Acquire) + 10 * SHOWN_MS;
+        let recent = RecentlyCompleted::default();
+        let finish = |finishing: Finishing<'_>| {
+            recent.record(Completed {
+                key: s.key,
+                bytes: 30,
+                elapsed_ms: 1,
+                added: 1,
+                updated: 0,
+                duplicates: 0,
+                at_ms: late,
+            });
+            drop(finishing);
+        };
+        let keys = |shown: &Value, list: &str| {
+            let entries = shown[list].as_array().unwrap().iter();
+            entries
+                .map(|v| v["key"].as_u64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        // The sessions were copied while this one was still finishing; it ends before the results are read.
+        let sessions = [s.clone()];
+        let finishing = Finishing::new(&s.finishing);
+        let shown = device_uploads(&sessions, late, || {
+            finish(finishing);
+            recent.list(late)
+        })
+        .unwrap();
+        assert!(keys(&shown, "active").is_empty());
+        assert_eq!(keys(&shown, "completed"), [s.key]);
+
+        // It ends right after the results are read: still finishing in this answer.
+        let recent = RecentlyCompleted::default();
+        let finishing = Finishing::new(&s.finishing);
+        let shown = device_uploads(&sessions, late, || {
+            let read = recent.list(late);
+            drop(finishing);
+            read
+        })
+        .unwrap();
+        assert_eq!(keys(&shown, "active"), [s.key]);
+        assert_eq!(shown["active"][0]["state"], "finishing");
+        assert!(keys(&shown, "completed").is_empty());
     }
 
     #[tokio::test]
