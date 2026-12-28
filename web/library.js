@@ -289,19 +289,9 @@ const dataRefresh=(()=>{
  // Each tab follows its own request; a new tab picks up the last one.
  try{current=JSON.parse(sessionStorage.getItem(KEY)||localStorage.getItem(KEY))}catch{}
  if(!/^[0-9a-f]{32}$/.test(current?.id)||!Array.isArray(current.ids))current=null;
- // Requests made in this tab; only these can be stopped here. One picked up from another tab is followed. A tab opened
- // or duplicated from this one starts with a copy of its sessionStorage, so the list is handed over, not just kept: a
- // document marks it `left` as it goes, and the next one takes it only then. That holds inside the Ingress frame too,
- // where a reload of Home Assistant makes a new frame. The list outlives this page's own mounts, as the document does.
- const own=globalThis.__rvOwnRefreshes??=(()=>{
-  const OWN=KEY+':own';let ids=[];
-  const put=left=>{try{sessionStorage.setItem(OWN,JSON.stringify({ids,left}))}catch{}};
-  const take=()=>{try{const kept=JSON.parse(sessionStorage.getItem(OWN));ids=kept?.left===true&&Array.isArray(kept.ids)?kept.ids:[]}catch{ids=[]}put(false)};
-  take();
-  globalThis.addEventListener('pagehide',()=>put(true));
-  globalThis.addEventListener('pageshow',event=>{if(event.persisted)take()});
-  return {has:id=>ids.includes(id),add(id){ids=[...ids,id].slice(-500);put(false)}};
- })();
+ // Requests made in this tab; only these can be stopped here (theme.js keeps the list). One picked up from another tab is
+ // followed. Without that script, the ones made since this page was mounted.
+ const own=globalThis.__rvOwnRefreshes||(ids=>({has:id=>ids.has(id),add:id=>ids.add(id)}))(new Set());
  const ownRequests=log=>(log.data_refresh?.requests||[]).filter(own.has);
  const save=()=>{for(const store of [sessionStorage,localStorage])try{if(current)store.setItem(KEY,JSON.stringify(current));else store.removeItem(KEY)}catch{}};
  const post=(url,body)=>api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});

@@ -150,6 +150,8 @@ async function checkDataRefresh(browser){
     return route.fulfill({json:{request:id,cancelled}});
    }
    if(p.startsWith('/api/'))return route.fulfill({status:404,json:{error:'not_found'}});
+   // A replay as the server starts it; what it would load beyond its shell is not there.
+   if(p.startsWith('/view/'))return route.fulfill({contentType:'text/html',body:fs.readFileSync('roadviewer/app/web/shell.html','utf8').replaceAll('__ASSETS__','/assets/').replaceAll('__LIBRARY__','false').replaceAll('__LIBRARY_PRELOAD__','').replaceAll('__VERSION__','test')});
    const file='roadviewer/app/web/'+(p==='/'?'library.html':p.replace('/assets/',''));
    return fs.existsSync(file)?route.fulfill({path:file}):route.abort();
   });
@@ -203,7 +205,11 @@ async function checkDataRefresh(browser){
   const [opened]=await Promise.all([context.waitForEvent('page'),page.evaluate(()=>{window.open('about:blank')})]);
   assert(await opened.evaluate(id=>Object.values(sessionStorage).some(v=>v.includes(id)),asked),'the opened tab has the copy');
   const follower=await context.newPage();
-  for(const tab of [opened,follower]){
+  // The same from a replay that was just reloaded, before the list is back.
+  await page.goto('https://rv.test/view/'+logs[0].id+'/');await page.reload();
+  const [replayed]=await Promise.all([context.waitForEvent('page'),page.evaluate(()=>{window.open('about:blank')})]);
+  assert(await replayed.evaluate(id=>Object.values(sessionStorage).some(v=>v.includes(id)),asked));
+  for(const tab of [opened,follower,replayed]){
    await serve(tab);await tab.goto('https://rv.test/');await line(tab,'데이터 갱신 중 · 0 / 1개');
    for(const again of [false,true]){
     if(again){await tab.reload();await line(tab,'데이터 갱신 중 · 0 / 1개')}
@@ -213,6 +219,7 @@ async function checkDataRefresh(browser){
    await tab.close();
   }
   assert.deepEqual(cancels,[]);assert.deepEqual(logs[0].data_refresh.requests,[asked]);
+  await page.goto('https://rv.test/');await line(page,'데이터 갱신 중 · 0 / 1개');assert.equal(await cancelItem(page).count(),1);
   await page.reload();await line(page,'데이터 갱신 중 · 0 / 1개');assert.equal(await cancelItem(page).count(),1);
   await stop(page).click();await line(page,'데이터 갱신 0개 완료 · 취소 1개');assert.deepEqual(cancels,[{id:asked,ids:undefined}]);
   // In the Ingress frame a reload of the page around it makes a new frame; it is still the same tab.

@@ -31,3 +31,16 @@
  apply();
  window.RoadViewerTheme={mode:read,theme:()=>theme(read()),set,control};
 })();
+// The data refreshes this tab asked for (library.js: only their tab can stop them). Here because this is the first script of
+// every page, the replay too. A tab opened or duplicated from this one starts with a copy of its sessionStorage, so the list
+// is handed over, not just kept: a document marks it `left` as it goes, and the next one takes it, and the mark, at once.
+// That holds inside the Ingress frame too, where a reload of Home Assistant makes a new frame.
+(()=>{
+ const key='roadviewer-data-refresh:'+new URL('../',document.currentScript.src).pathname+':own';let ids=[];
+ const put=left=>{try{sessionStorage.setItem(key,JSON.stringify({ids,left}))}catch{}};
+ const take=()=>{try{const kept=JSON.parse(sessionStorage.getItem(key));ids=kept?.left===true&&Array.isArray(kept.ids)?kept.ids:[]}catch{ids=[]}put(false)};
+ take();
+ addEventListener('pagehide',()=>put(true));
+ addEventListener('pageshow',event=>{if(event.persisted)take()});
+ window.__rvOwnRefreshes={has:id=>ids.includes(id),add(id){ids=[...ids,id].slice(-500);put(false)}};
+})();
