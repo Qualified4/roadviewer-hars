@@ -10,11 +10,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, MutexGuard, PoisonError,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
 };
 use tokio::{
@@ -39,6 +39,9 @@ const IDLE: f64 = 900.;
 const PARALLEL_CONNECTIONS: usize = 5;
 /// Files whose ranges, at their most fragmented, still fit an uploader's 2 MiB response limit.
 const PARALLEL_FILES: usize = 64;
+/// How long the library page keeps seeing a quiet device session, and a completed one.
+const SHOWN_MS: u64 = 30_000;
+const COMPLETED_KEPT: usize = 8;
 static ROUTE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"^(?:[0-9a-fA-F]{8}--[0-9a-fA-F]{10}|\d{4}-\d{2}-\d{2}--\d{2}-\d{2}-\d{2})$")
         .unwrap()
@@ -287,6 +290,73 @@ pub struct Session {
     /// A parallel chunk failed on storage, or a switch to sequential did not end: no request may use the session any
     /// more. It goes once its last request ends.
     failed: AtomicBool,
+    /// Names the session to the library page. Random, so a restart never gives a key the page knows to another session.
+    key: u64,
+    device: bool,
+    started_ms: u64,
+    /// Body bytes received so far, resent ones included: a rate source, not a stored size.
+    wire: AtomicU64,
+    /// PUTs receiving a body right now, per file.
+    active: Vec<AtomicU32>,
+    /// A finish is verifying or registering the complete files.
+    finishing: AtomicBool,
+}
+/// Counts one PUT of a file for as long as its body is being received.
+struct Receiving<'a>(&'a AtomicU32);
+impl<'a> Receiving<'a> {
+    fn new(count: &'a AtomicU32) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count)
+    }
+}
+impl Drop for Receiving<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+/// The caller holds the lifecycle write lock, so a session has at most one.
+struct Finishing<'a>(&'a AtomicBool);
+impl<'a> Finishing<'a> {
+    fn new(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::Release);
+        Self(flag)
+    }
+}
+impl Drop for Finishing<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+#[derive(Clone, Serialize)]
+struct Completed {
+    key: u64,
+    bytes: u64,
+    elapsed_ms: u64,
+    added: usize,
+    updated: usize,
+    duplicates: usize,
+    #[serde(skip)]
+    at_ms: u64,
+}
+/// Device uploads registered moments ago, so the library page can tell a finished one from one that went away.
+#[derive(Default)]
+struct RecentlyCompleted(std::sync::Mutex<VecDeque<Completed>>);
+impl RecentlyCompleted {
+    fn record(&self, entry: Completed) {
+        let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if entries.len() == COMPLETED_KEPT {
+            entries.pop_front();
+        }
+        entries.push_back(entry);
+    }
+    fn list(&self, now_ms: u64) -> Vec<Completed> {
+        let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.retain(|e| now_ms.saturating_sub(e.at_ms) < SHOWN_MS);
+        entries.iter().cloned().collect()
+    }
+}
+fn now_ms() -> u64 {
+    (now() * 1000.) as u64
 }
 impl Session {
     async fn load(path: PathBuf, files: Vec<UploadFile>, meta: Value) -> std::io::Result<Self> {
@@ -296,6 +366,7 @@ impl Session {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
+        let started_ms = progress;
         let parallel = tokio::fs::try_exists(path.join(PARALLEL)).await?;
         let mut parts = Vec::new();
         for (i, f) in files.iter().enumerate() {
@@ -330,7 +401,15 @@ impl Session {
             }
         }
         let file_locks = files.iter().map(|_| Mutex::new(())).collect();
+        let active = files.iter().map(|_| AtomicU32::new(0)).collect();
         Ok(Self {
+            // 48 bits stay exact in a JavaScript number.
+            key: rand::random::<u64>() >> 16,
+            device: meta.get("device_id").is_some(),
+            started_ms,
+            wire: AtomicU64::new(0),
+            active,
+            finishing: AtomicBool::new(false),
             path,
             files,
             meta: RwLock::new(meta),
@@ -357,6 +436,72 @@ impl Session {
     }
     fn failed(&self) -> bool {
         self.failed.load(Ordering::Acquire)
+    }
+    fn count_wire(&self, bytes: usize) {
+        self.wire.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+    /// What the library page shows of a device session, or None when there is nothing to show. Reads memory only and
+    /// takes no lock, so polling it never delays or refuses an upload request.
+    fn device_progress(&self, now_ms: u64) -> Option<Value> {
+        if !self.device {
+            return None;
+        }
+        let active = self
+            .active
+            .iter()
+            .map(|v| v.load(Ordering::Relaxed))
+            .collect::<Vec<_>>();
+        let connections = active.iter().sum::<u32>();
+        let finishing = self.finishing.load(Ordering::Acquire);
+        let quiet = now_ms.saturating_sub(self.progressed_ms.load(Ordering::Acquire));
+        if connections == 0 && !finishing && quiet >= SHOWN_MS {
+            return None;
+        }
+        let (mut received, mut total, mut files_done) = (0, 0, 0);
+        let mut segments = BTreeMap::new();
+        let (mut receiving, mut partial) = (vec![], vec![]);
+        for ((file, stored), active) in self.files.iter().zip(&self.received).zip(active) {
+            let stored = stored.load(Ordering::Acquire).min(file.size);
+            let done = stored == file.size;
+            received += stored;
+            total += file.size;
+            files_done += usize::from(done);
+            // `flatten_batch` named it route--segment--kind.
+            let mut parts = file.name.rsplitn(3, "--");
+            let (Some(kind), Some(segment), Some(route)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            *segments.entry((route, segment)).or_insert(true) &= done;
+            let entry =
+                || json!({"route":route,"segment":segment.parse::<u32>().unwrap_or(0),"kind":kind});
+            if active > 0 {
+                receiving.push(entry());
+            } else if stored > 0 && !done {
+                partial.push(entry());
+            }
+        }
+        let mut current = if receiving.is_empty() {
+            partial
+        } else {
+            receiving
+        };
+        current.truncate(PARALLEL_CONNECTIONS);
+        Some(json!({
+            "key": self.key,
+            "state": if finishing { "finishing" } else { "receiving" },
+            "started_ms": self.started_ms,
+            "received_bytes": received,
+            "total_bytes": total,
+            "wire_bytes": self.wire.load(Ordering::Relaxed),
+            "connections": connections,
+            "files_done": files_done,
+            "files_total": self.files.len(),
+            "segments_done": segments.values().filter(|done| **done).count(),
+            "segments_total": segments.len(),
+            "current": current,
+        }))
     }
     /// Turns a parallel session into a sequential one for an uploader that did not negotiate ranges: bytes after
     /// the first gap are dropped. The caller holds the lifecycle write lock.
@@ -528,6 +673,7 @@ pub struct Uploads {
     pub sessions: RwLock<BTreeMap<String, Arc<Session>>>,
     admission: Mutex<()>,
     unwritten: Unwritten,
+    completed: RecentlyCompleted,
     pub max_log: u64,
 }
 impl Uploads {
@@ -581,6 +727,7 @@ impl Uploads {
             sessions: RwLock::new(sessions),
             admission: Mutex::new(()),
             unwritten: Default::default(),
+            completed: Default::default(),
             max_log,
         }))
     }
@@ -1035,6 +1182,7 @@ impl Uploads {
         if length == 0 || length > max || end > file.size {
             return Err(bad("invalid_chunk"));
         }
+        let _receiving = Receiving::new(&s.active[index]);
         if parallel {
             if length < MIN_CHUNK && end != file.size {
                 return Err(bad("invalid_chunk"));
@@ -1060,6 +1208,7 @@ impl Uploads {
             f.seek(std::io::SeekFrom::Start(offset)).await?;
             let mut existing = vec![0; length.min(64 * 1024) as usize];
             while let Some(frame) = body.next().await? {
+                s.count_wire(frame.len());
                 for part in frame.chunks(existing.len()) {
                     f.read_exact(&mut existing[..part.len()]).await?;
                     if existing[..part.len()] != *part {
@@ -1090,6 +1239,7 @@ impl Uploads {
         let mut write_time = write.elapsed();
         let outcome: Result<()> = async {
             while let Some(frame) = body.next().await? {
+                s.count_wire(frame.len());
                 let started = std::time::Instant::now();
                 f.write_all(&frame).await?;
                 // tokio's `write_all` can return before the file system has the bytes.
@@ -1170,6 +1320,7 @@ impl Uploads {
         .await?;
         let mut at = offset;
         while let Some(frame) = body.next().await? {
+            s.count_wire(frame.len());
             let length = frame.len() as u64;
             if length > end - at {
                 return Err(bad("invalid_chunk"));
@@ -1254,7 +1405,10 @@ impl Uploads {
         let plan_path = s.path.join("commit.json");
         // Registration is separate from all UI/authentication and chunk locks.
         let registration;
+        // Starts only once every file is complete, so a refused early finish never reads as one.
+        let _finishing;
         let plan: Value = if s.registering()? {
+            _finishing = Finishing::new(&s.finishing);
             registration = self.store.registration.lock().await;
             read_json(&plan_path).await?
         } else {
@@ -1298,6 +1452,7 @@ impl Uploads {
                     return Err(conflict("incomplete_upload").into());
                 }
             }
+            _finishing = Finishing::new(&s.finishing);
             // From here on Python's `finish_upload` removes the session in every outcome, so the
             // uploader's next begin of the batch uploads it again instead of meeting the same
             // stored bytes until the idle expiry. `upload_busy` is HARS's retryable wait.
@@ -1450,6 +1605,20 @@ impl Uploads {
         crate::fault::point("finish_after_receipt");
         // Receipt is durable before removing the resumable session and reservation.
         remove_session(&s.path).await?;
+        // Recorded before the session goes, and read after it: `device_progress` always finds one of the two.
+        if s.device {
+            let count = |k: &str| result[k].as_array().map_or(0, Vec::len);
+            let at_ms = now_ms();
+            self.completed.record(Completed {
+                key: s.key,
+                bytes: s.files.iter().map(|f| f.size).sum(),
+                elapsed_ms: at_ms.saturating_sub(s.started_ms),
+                added: count("logs"),
+                updated: count("updated"),
+                duplicates: count("duplicates"),
+                at_ms,
+            });
+        }
         self.sessions.write().await.remove(name);
         Ok(result)
     }
@@ -1748,6 +1917,25 @@ impl Uploads {
         }
         Ok(removed)
     }
+    /// Device uploads under way or just completed, for the library page's banner. None when there are none.
+    pub async fn device_progress(&self) -> Option<Value> {
+        let sessions = self
+            .sessions
+            .read()
+            .await
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        let now_ms = now_ms();
+        let completed = self.completed.list(now_ms);
+        let active = sessions
+            .iter()
+            .filter(|s| completed.iter().all(|c| c.key != s.key))
+            .filter_map(|s| s.device_progress(now_ms))
+            .collect::<Vec<_>>();
+        (!active.is_empty() || !completed.is_empty())
+            .then(|| json!({"active":active,"completed":completed}))
+    }
     pub async fn snapshot(&self) -> (u64, Value) {
         let (reserved, progress) = self.list_progress().await;
         (reserved, Self::progress_json(progress))
@@ -2009,5 +2197,82 @@ mod tests {
                 .is_err()
         );
         assert_eq!(*unwritten.0.lock().unwrap(), 0);
+    }
+
+    async fn session(folder: &Path, meta: Value) -> Session {
+        std::fs::write(folder.join("reservation.json"), "{}").unwrap();
+        let file = |segment: u32, kind: &str| UploadFile {
+            name: format!("2026-11-15--12-00-00--{segment}--{kind}"),
+            size: 10,
+            sha256: None,
+        };
+        let files = vec![
+            file(3, "rlog.zst"),
+            file(3, "qcamera.ts"),
+            file(4, "rlog.zst"),
+        ];
+        Session::load(folder.to_owned(), files, meta).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_quiet_device_session_leaves_the_banner_unless_it_receives_or_finishes() {
+        let temp = tempfile::tempdir().unwrap();
+        let s = session(temp.path(), json!({"device_id":"d"})).await;
+        let last = s.progressed_ms.load(Ordering::Acquire);
+        assert!(s.device_progress(last + SHOWN_MS - 1).is_some());
+        assert!(s.device_progress(last + SHOWN_MS).is_none());
+        let late = last + 10 * SHOWN_MS;
+        let receiving = (
+            Receiving::new(&s.active[1]),
+            Receiving::new(&s.active[1]),
+            Receiving::new(&s.active[2]),
+        );
+        let shown = s.device_progress(late).unwrap();
+        assert_eq!(shown["connections"], 3);
+        assert_eq!(
+            shown["current"],
+            json!([
+                {"route":"2026-11-15--12-00-00","segment":3,"kind":"qcamera.ts"},
+                {"route":"2026-11-15--12-00-00","segment":4,"kind":"rlog.zst"},
+            ])
+        );
+        drop(receiving);
+        assert!(s.device_progress(late).is_none());
+        let finishing = Finishing::new(&s.finishing);
+        assert_eq!(s.device_progress(late).unwrap()["state"], "finishing");
+        drop(finishing);
+        assert!(s.device_progress(late).is_none());
+    }
+
+    #[tokio::test]
+    async fn only_device_sessions_are_shown_and_a_reload_changes_their_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let browser = session(temp.path(), json!({})).await;
+        let last = browser.progressed_ms.load(Ordering::Acquire);
+        assert!(browser.device_progress(last).is_none());
+        let before = session(temp.path(), json!({"device_id":"d"})).await.key;
+        let after = session(temp.path(), json!({"device_id":"d"})).await.key;
+        assert_ne!(before, after);
+        assert!(before < 1 << 48 && after < 1 << 48);
+    }
+
+    #[test]
+    fn completed_uploads_are_kept_briefly_and_in_number() {
+        let recent = RecentlyCompleted::default();
+        for key in 0..COMPLETED_KEPT as u64 + 1 {
+            recent.record(Completed {
+                key,
+                bytes: 1,
+                elapsed_ms: 1,
+                added: 1,
+                updated: 0,
+                duplicates: 0,
+                at_ms: 1000 + key,
+            });
+        }
+        let keys = |at| recent.list(at).iter().map(|c| c.key).collect::<Vec<_>>();
+        assert_eq!(keys(2000), (1..=COMPLETED_KEPT as u64).collect::<Vec<_>>());
+        assert_eq!(keys(1002 + SHOWN_MS), (3..=8).collect::<Vec<_>>());
+        assert!(keys(2000 + SHOWN_MS).is_empty());
     }
 }

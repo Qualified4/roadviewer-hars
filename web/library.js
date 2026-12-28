@@ -285,6 +285,84 @@ function requestConversion(id){
 }
 // 데이터만 다시 변환. What this page asked for is one request: the server keeps its outcome with each segment, and the
 // request itself (its id, how many segments, how many were skipped) is kept here, so a reload shows the same line.
+// Device uploads above the list, from api/progress `device_uploads`. Polled only from when a list reports an upload until
+// nothing is left to show. All durations run between answers actually received, never by counting timer ticks.
+const uploadBanner=(()=>{
+ const box=$('uploadBanner'),status=$('uploadBannerStatus'),part=name=>box.querySelector('.ub-'+name);
+ const [title,route,files,rate,remaining,connections,bar]=['title','route','files','rate','remaining','connections','bar'].map(part);
+ const KIND_NAMES={'rlog.zst':'로그','qcamera.ts':'미리보기 영상','camera.mp4':'미리보기 영상','qcamera.mp4':'미리보기 영상','fcamera.hevc':'전방 영상','fcamera.mp4':'전방 영상','ecamera.hevc':'광각 영상','ecamera.mp4':'광각 영상'};
+ // The server keeps a completed upload for 30 s: past this gap a missing one may well have completed unseen.
+ const BLIND_MS=20000,STALL_MS=10000,FAIL_MS=10000,RATE_WINDOW_MS=8000,RATE_BREAK_MS=5000,RATE_MIN_MS=1500;
+ let watching=false,known=new Map(),samples=[],travelled=0,moved=0,asked=null,answered=null,phase='idle',noteTimer=0;
+ const interrupted=new Set();
+ const set=(element,text)=>{if(element.textContent!==text)element.textContent=text};
+ const sum=(items,key)=>items.reduce((total,item)=>total+(item[key]||0),0);
+ const percentOf=items=>{const total=sum(items,'total_bytes');return total?Math.min(100,Math.floor(sum(items,'received_bytes')/total*100)):0};
+ function hide(){clearTimeout(noteTimer);noteTimer=0;box.hidden=true;phase='idle'}
+ function meter(percent){bar.hidden=percent===null;if(percent===null)return;bar.setAttribute('aria-valuenow',String(percent));bar.firstElementChild.style.transform=`scaleX(${percent/100})`}
+ function note(next,head,detail,ms){
+  clearTimeout(noteTimer);phase=next;box.dataset.state=next;box.hidden=false;
+  set(title,head);set(route,'');set(files,detail);set(rate,'');set(remaining,'');set(connections,'');meter(null);
+  set(status,`기기 ${head} · ${detail}`);noteTimer=setTimeout(hide,ms);
+ }
+ function what(active){
+  const current=active.flatMap(session=>session.current);
+  if(!current.length)return ['',`구간 ${sum(active,'segments_total')}개 중 ${sum(active,'segments_done')}개 받음`];
+  const routes=new Set(current.map(file=>file.route)),segments=current.map(file=>file.segment),from=Math.min(...segments),to=Math.max(...segments);
+  if(routes.size>1)return ['',`주행 ${routes.size}개 · 파일 ${current.length}개`];
+  if(from!==to)return [current[0].route,`구간 ${from}–${to} · 파일 ${current.length}개`];
+  return [current[0].route,`구간 ${from} · ${KIND_NAMES[current[0].kind]||'파일'}${current.length>1?` 외 ${current.length-1}개`:''}`];
+ }
+ function speed(){
+  const first=samples[0],last=samples.at(-1);
+  return first&&last[0]-first[0]>=RATE_MIN_MS?(last[1]-first[1])/(last[0]-first[0])*1000:null;
+ }
+ function show(active,now){
+  const registering=active.every(session=>session.state==='finishing'),stalled=!registering&&now-moved>=STALL_MS;
+  const next=registering?'finishing':stalled?'stalled':'receiving',percent=registering?100:percentOf(active),left=sum(active,'total_bytes')-sum(active,'received_bytes'),pace=speed();
+  const running=['receiving','stalled','finishing'].includes(phase);
+  if(!running&&active.some(session=>!interrupted.has(session.key)))set(status,'기기 업로드를 받는 중입니다.');
+  else if(stalled&&phase!=='stalled')set(status,'기기 업로드가 전송 대기 중입니다.');
+  clearTimeout(noteTimer);noteTimer=0;phase=next;box.dataset.state=next;box.hidden=false;
+  set(title,`기기 업로드${active.length>1?` ${active.length}건`:''} ${percent}%`);
+  const [drive,detail]=registering?['','받은 파일 확인·등록 중']:what(active),links=sum(active,'connections');
+  set(route,drive);set(files,detail);
+  set(rate,registering?'':stalled?'전송 대기 중':pace===null?'':storageSize(pace)+'/s');
+  set(remaining,registering?'':`${storageSize(left)} 남음`);set(connections,registering||!links?'':`연결 ${links}`);meter(percent);
+ }
+ function completedNote(done){
+  const count=key=>sum(done,key),seconds=Math.max(1,Math.round(Math.max(...done.map(item=>item.elapsed_ms))/1000));
+  const parts=[['새 구간','added'],['추가 저장','updated'],['중복','duplicates']].filter(([,key])=>count(key)).map(([label,key])=>`${label} ${count(key)}개`);
+  note('completed','업로드 완료',[...parts,storageSize(count('bytes')),seconds<60?`${seconds}초`:`${Math.floor(seconds/60)}분${seconds%60?` ${seconds%60}초`:''}`].join(' · '),5000);
+ }
+ return {
+  watch(){watching=true},
+  watching:()=>watching,
+  // `sent` is when the request went out. A frozen tab can read an answer long after the server wrote it, so the gap since
+  // the last look at the server starts there.
+  update(uploads,sent){
+   const now=performance.now(),active=uploads?.active||[],completed=uploads?.completed||[];
+   if(asked!==null&&now-asked>BLIND_MS){known=new Map();interrupted.clear();if(!active.length)hide()}
+   if(answered===null||now-answered>RATE_BREAK_MS){samples=[];moved=now}
+   asked=sent;answered=now;
+   const before=known,done=completed.filter(item=>before.has(item.key)),finished=new Set(completed.map(item=>item.key));
+   known=new Map(active.map(session=>[session.key,session]));
+   const gone=[...before.values()].filter(session=>!known.has(session.key)&&!finished.has(session.key));
+   for(const session of gone)interrupted.add(session.key);
+   let grown=0;
+   for(const session of active){const last=before.get(session.key);if(last)grown+=Math.max(0,session.wire_bytes-last.wire_bytes);else moved=now}
+   if(grown)moved=now;
+   travelled+=grown;samples.push([now,travelled]);while(samples.length>2&&now-samples[0][0]>RATE_WINDOW_MS)samples.shift();
+   if(active.length){show(active,now);for(const session of active)interrupted.delete(session.key);return}
+   samples=[];
+   if(done.length)completedNote(done);
+   else if(gone.length)note('interrupted','업로드가 멈췄습니다',`${percentOf(gone)}%까지 받음`,8000);
+   else if(!noteTimer)hide();
+   if(!uploads&&!noteTimer)watching=false;
+  },
+  failed(){if(answered!==null&&performance.now()-answered>=FAIL_MS&&!noteTimer)hide()},
+ };
+})();
 const dataRefresh=(()=>{
  const KEY='roadviewer-data-refresh:'+location.pathname,PART=500;
  let current=null,sending=false,stopping=false,wait=null;
@@ -1025,6 +1103,7 @@ function renderList(snapshot,{partial=false,settingsRevision=concurrencyRevision
   updateTagCatalog(data.logs);
   if(!partial){headerStorage.used=data.storage_used_bytes;headerStorage.logs=data.logs.length;syncHeaderStorage()}
   // Uploads from a device or another browser show in the header chip too (this page's own upload drives it itself).
+  if(!partial&&data.uploads)uploadBanner.watch();
   if(!partial&&!busy){const u=data.uploads;showUploadPill(u&&u.total_bytes>0?Math.min(100,Math.floor(u.received_bytes/u.total_bytes*100)):null)}
   if(!partial)$('uploadLimit').textContent=`한 번에 업로드할 파일 합계 최대 ${data.max_upload_mb} MB`;$('empty').hidden=!!data.logs.length;
   // Rows of folded cards are not built here: the cards show first and their rows follow in the background (buildSlice).
@@ -1055,12 +1134,14 @@ function renderList(snapshot,{partial=false,settingsRevision=concurrencyRevision
   $('list').removeAttribute('aria-busy');
 }
 async function refreshProgress(){
- if(document.hidden||busy||deviceNetwork.restarting||progressRequest||refreshing||![...logRows.values()].some(row=>row.status==='processing'||row.status==='queued'||refreshActive(row.log)))return;
- const request=progressRequest=new AbortController(),revision=listRevision;
+ if(document.hidden||busy||deviceNetwork.restarting||progressRequest||!uploadBanner.watching()&&(refreshing||![...logRows.values()].some(row=>row.status==='processing'||row.status==='queued'||refreshActive(row.log))))return;
+ const request=progressRequest=new AbortController(),revision=listRevision,sent=performance.now();
  try{
   const response=await fetch('api/progress',{cache:'no-store',signal:request.signal});
-  if(!response.ok)return;
+  if(!response.ok){uploadBanner.failed();return}
   const data=await response.json();
+  // The banner does not depend on the list, so an answer the list outran still counts.
+  if(!request.signal.aborted&&uploadBanner.watching())uploadBanner.update(data.device_uploads,sent);
   // A newer full list owns status transitions and must not be overwritten.
   if(refreshing||request.signal.aborted||revision!==listRevision)return;
   for(const [id,cached] of logRows){
@@ -1071,7 +1152,7 @@ async function refreshProgress(){
    else if(refreshActive(cached.log))showState(cached.state,{...cached.log,progress});
   }
   for(const group of logGroups.values())syncRouteBar(group);
- }catch{}finally{if(progressRequest===request)progressRequest=null}
+ }catch{if(!request.signal.aborted)uploadBanner.failed()}finally{if(progressRequest===request)progressRequest=null}
 }
 
 // Filters: one built-in chip, any number of tag chips (a log must carry all of them; 태그 없음 stands alone) and the

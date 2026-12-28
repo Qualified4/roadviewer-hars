@@ -581,6 +581,24 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
 .log-storage{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:4px;font-size:12px;color:var(--muted)}
 .log-storage .storage-summary svg{width:13px;height:13px}
 .log-storage .storage-parts{margin:0}
+.upload-banner{position:relative;display:flex;align-items:center;gap:12px;min-width:0;margin:0 0 12px;padding:8px 12px 10px;border:1px solid var(--line);border-radius:12px;overflow:hidden;font-size:12px;line-height:18px;color:var(--muted);font-variant-numeric:tabular-nums;transition:opacity .16s linear,display .16s allow-discrete}
+.upload-banner[hidden]{display:none;opacity:0}
+@starting-style{.upload-banner{opacity:0}}
+/* The map view fits its height to the page, and this page's own upload already shows in the header chip. */
+.upload-banner:has(~#list[hidden]),.uploading .upload-banner{display:none}
+body:not(.uploading):has(#panel-logs:not([hidden])>#uploadBanner:not([hidden])~#list:not([hidden])) #uploadPill{display:none}
+.ub-title,.ub-rate{flex:none;color:var(--text);font-weight:600;white-space:nowrap}
+.ub-what{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ub-rate{min-width:76px;text-align:right}
+.ub-left{flex:none;white-space:nowrap}
+.ub-route:not(:empty)::after,.ub-connections:not(:empty)::before{content:' · '}
+.upload-banner:is([data-state=completed],[data-state=interrupted],[data-state=finishing]) :is(.ub-rate,.ub-left){display:none}
+.upload-banner[data-state=stalled] .ub-rate{color:var(--warn-text)}
+.ub-bar{position:absolute;inset:auto 0 0;height:3px;background:var(--track)}
+.ub-bar[hidden]{display:none}
+.ub-bar>span{display:block;height:100%;background:var(--text-2);transform:scaleX(0);transform-origin:left;transition:transform .3s linear}
+@media(max-width:1023px){.ub-route{display:none}}
+@media(prefers-reduced-motion:reduce){.upload-banner,.ub-bar>span{transition:none}}
 .data-refresh{display:flex;align-items:center;gap:8px;margin:0 0 12px;padding:4px 8px 4px 12px;border:1px solid var(--line);border-radius:12px;font-size:12px;color:var(--muted)}
 .data-refresh[hidden]{display:none}
 .data-refresh p{flex:1;min-width:0;margin:0;line-height:1.6;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
@@ -631,6 +649,10 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
  .storage-warning:not([hidden]){display:flex;align-items:center;gap:10px;margin:0 0 12px;padding:6px 6px 6px 12px;border-radius:12px;background:var(--warn-soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--warn) 30%,transparent);color:var(--warn-text);font-size:13px}
  .storage-warning svg{flex:none}.storage-warning span{flex:1}
  .storage-warning button{min-height:44px;padding:0 10px;border:0;background:transparent;box-shadow:none;color:var(--warn-text);font-weight:600}
+ .upload-banner{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;padding:7px 12px 10px}
+ .ub-title{grid-area:1/1}.ub-rate{grid-area:1/2}.ub-what{grid-area:2/1}.ub-left{grid-area:2/2;text-align:right}
+ .upload-banner:is([data-state=completed],[data-state=interrupted],[data-state=finishing]) .ub-what{grid-column:1/-1}
+ .ub-connections{display:none}
  .log-filters{display:block}
  .log-search{max-width:none;margin-bottom:10px}
  .filter-chips{flex-wrap:nowrap;overflow-x:auto;margin:0 -12px;padding:2px 12px 6px;scrollbar-width:none;overscroll-behavior-x:contain}

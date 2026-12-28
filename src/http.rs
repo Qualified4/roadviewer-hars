@@ -866,12 +866,15 @@ async fn serve(path: PathBuf, request: Request) -> Result<Response> {
 }
 async fn progress(State(app): State<App>) -> Json<Value> {
     let progress = app.jobs.progress.read().await.clone();
+    let mut body = json!({"progress": progress});
     let device_updates = app.updates.active_summaries().await;
-    if device_updates.is_empty() {
-        Json(json!({"progress": progress}))
-    } else {
-        Json(json!({"progress": progress, "device_updates": device_updates}))
+    if !device_updates.is_empty() {
+        body["device_updates"] = json!(device_updates);
     }
+    if let Some(uploads) = app.uploads.device_progress().await {
+        body["device_uploads"] = uploads;
+    }
+    Json(body)
 }
 async fn devices(State(app): State<App>) -> Json<Value> {
     let mut value = app.auth.manage().await;
