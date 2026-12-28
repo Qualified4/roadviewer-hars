@@ -317,6 +317,8 @@ pub async fn apply(store: &Store, update: &Value) -> Result<Value> {
                 .filter_map(|k| k.as_str().map(str::to_owned))
                 .collect();
             clear_prepared(&folder, &mut meta, revision, &archived).await?;
+            // The full conversion this leads to makes the data again as well.
+            crate::reparse::supersede(&mut meta);
             let settings = store.processing.read().await.clone();
             let queued = meta["manual_conversion"] == true
                 || (settings["auto_convert"] == true && meta["auto_excluded"] != true);

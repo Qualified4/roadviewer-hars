@@ -1,6 +1,6 @@
 'use strict';
 (()=>{
- const panel=$('panel-logs'),list=$('list'),dock=$('bulkDock'),bar=$('bulkBar'),all=$('bulkAll'),convert=$('bulkConvert'),remove=$('bulkRemove'),del=$('bulkDelete'),close=$('bulkClose'),includePinned=$('bulkIncludePinned'),download=$('bulkDownload'),downloadMenu=$('bulkDownloadMenu');
+ const panel=$('panel-logs'),list=$('list'),dock=$('bulkDock'),bar=$('bulkBar'),all=$('bulkAll'),convert=$('bulkConvert'),reparse=$('bulkReparse'),remove=$('bulkRemove'),del=$('bulkDelete'),close=$('bulkClose'),includePinned=$('bulkIncludePinned'),download=$('bulkDownload'),downloadMenu=$('bulkDownloadMenu');
  const selected=new Set();let active=false,running=false,returnFocus=null,press=null,suppressClick=null,resultMessage='';
  // Selection is data: segment IDs. It covers every log (logRows), built or not; only rows and cards that exist get
  // checkboxes, and a row or card built later (library.js: unfolding, the background build) takes its state then. Building
@@ -44,6 +44,7 @@
   setText($('bulkCount'),`${picked.length}개 구간 선택${pinned?` · 고정 ${pinned}`:''}${hidden?` · 필터로 숨김 ${hidden}개`:''}`);
   $('bulkTags').disabled=download.disabled=$('bulkExport').disabled=running||!picked.length;
   convert.disabled=running||!picked.some(row=>!['ready','queued','processing'].includes(row.log.status));
+  reparse.disabled=running||!picked.some(row=>row.log.status==='ready');
   const targets=picked.filter(row=>includePinned.checked||!row.log.pinned),blocked=!running&&!includePinned.checked&&picked.length>0&&pinned===picked.length;
   remove.disabled=running||!targets.some(row=>row.log.status!=='processing');del.disabled=running||!targets.length;
   includePinned.disabled=running;includePinned.closest('.bulk-pin-option').classList.toggle('needs-pinned',blocked);
@@ -165,5 +166,9 @@
   downloadExport(all?null:logs.map(log=>log.id));feedback(`${logs.length}개 구간 내보내기를 시작했습니다. 받는 동안 이 화면을 닫아도 됩니다.`);
  };
  $('bulkTags').onclick=()=>editRecordingTags(chosen().map(row=>row.log),changes=>{for(const change of changes){const row=logRows.get(change.id);if(row)recordingChanged({...row.log,tags:change.tags})}void refresh()},true);
+ reparse.onclick=()=>{
+  const logs=chosen().map(row=>row.log);if(!logs.length||running||dataRefresh.sending)return;
+  $('bulkExtra').classList.remove('is-expanded');$('bulkMore').setAttribute('aria-expanded','false');void dataRefresh.start(logs);
+ };
  convert.onclick=()=>perform('convert');remove.onclick=()=>perform('remove');del.onclick=()=>perform('delete');
 })();

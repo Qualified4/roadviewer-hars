@@ -27,8 +27,26 @@ function showState(state,m){
  bar.hidden=p.stage==='summary_save'||p.stage==='registering';state.firstChild.nodeValue=processingText(m,Math.floor(value*100));
  bar.dataset.revision=revision;bar.firstChild.style.setProperty('--progress',String(value));bar.setAttribute('aria-valuenow',String(Math.round(value*1000)/10));
 }
+// 데이터만 다시 변환: the segment stays playable, so its state follows 재생 가능 instead of replacing it.
+const REFRESH_FAILURES={
+ reparse_log_missing:'원본 로그가 없습니다',reparse_log_corrupt:'원본 로그가 손상되었습니다',
+ reparse_unsupported:'영상과 시간을 맞출 근거가 없어 전체 변환이 필요합니다',
+ reparse_out_of_memory:'메모리가 부족합니다',reparse_failed:'로그를 분석하지 못했습니다',
+ reparse_not_ready:'재생 가능한 구간이 아닙니다',reparse_local_unsupported:'재생 데이터가 NAS에 있는 구간만 지원합니다',
+ reparse_busy:'다른 작업이 진행 중입니다',not_found:'구간이 없습니다'
+};
+const refreshActive=m=>m.status==='ready'&&['queued','running'].includes(m.data_refresh?.state);
+function refreshText(m){
+ const {state,code}=m.data_refresh,p=m.progress||{};
+ if(state==='failed')return `데이터 갱신 실패: ${REFRESH_FAILURES[code]||'다시 시도해 주세요'}`;
+ if(state==='queued')return '데이터 갱신 대기';
+ if(p.stage==='waiting_memory')return '데이터 갱신 · 메모리 대기';
+ const range=STAGE_PROGRESS[p.stage];
+ return range?`데이터 갱신 중 ${Math.floor((range[0]+(range[1]-range[0])*(Number.isFinite(p.percent)?Math.max(0,Math.min(1,p.percent/100)):0))*100)}%`:'데이터 갱신 중';
+}
 function processingText(m,overallPercent=null){
  if(m.status==='queued'&&m.progress?.stage==='waiting_upload')return '업로드 완료 대기 중';
+ if(m.status==='ready'&&m.data_refresh?.state)return `${names.ready} · ${refreshText(m)}`;
  if(m.status!=='processing')return m.status==='unconverted'&&m.auto_excluded?'미변환 · 수동 변환 필요':names[m.status];
  const p=m.progress||{},frames=Number.isFinite(p.frames)?Math.max(0,Math.floor(p.frames)).toLocaleString():'0';
  const pct=overallPercent??(Number.isFinite(p.percent)?Math.max(0,Math.min(100,Math.floor(p.percent))):0);
@@ -263,6 +281,87 @@ function requestConversion(id){
  }
  return request;
 }
+// 데이터만 다시 변환. What this page asked for is one request: the server keeps its outcome with each segment, and the
+// request itself (its id, how many segments, how many were skipped) is kept here, so a reload shows the same line.
+const dataRefresh=(()=>{
+ const KEY='roadviewer-data-refresh:'+location.pathname,PART=500;
+ let current=null,sending=false,stopping=false,wait=null;
+ // Each tab follows its own request; a new tab picks up the last one.
+ try{current=JSON.parse(sessionStorage.getItem(KEY)||localStorage.getItem(KEY))}catch{}
+ if(!/^[0-9a-f]{32}$/.test(current?.id)||!Array.isArray(current.ids))current=null;
+ const save=()=>{for(const store of [sessionStorage,localStorage])try{if(current)store.setItem(KEY,JSON.stringify(current));else store.removeItem(KEY)}catch{}};
+ const post=(url,body)=>api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ const newId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+ function counts(){
+  const n={done:0,failed:0,cancelled:0,active:0};
+  for(const id of current.ids){
+   const r=logRows.get(id)?.log.data_refresh,outcome=r?.results?.[current.id];
+   if(outcome)n[outcome]++;else if(r?.requests?.includes(current.id))n.active++;
+  }
+  // Deleted meanwhile, or pushed out of the few outcomes a segment keeps.
+  n.gone=current.ids.length-n.done-n.failed-n.cancelled-n.active;return n;
+ }
+ const WAITS={archive:'원본 저장소 연결 대기',space:'디스크 공간 대기',prepared:'재생 데이터 저장소 연결 대기'};
+ function show(){
+  const box=$('dataRefresh');
+  if(!current){box.hidden=true;return}
+  const n=counts(),skipped=Object.values(current.skipped||{}).reduce((a,b)=>a+b,0),total=current.ids.length,ended=total-n.active;
+  const reasons=Object.entries(current.skipped||{}).map(([code,count])=>`${REFRESH_FAILURES[code]||'요청 실패'} ${count}개`).join(', ');
+  const parts=[];
+  if(sending)parts.push(`데이터 갱신 요청 중 · ${total} / ${current.asked}개`);
+  else if(n.active)parts.push(`데이터 갱신 중 · ${ended} / ${total}개`,...wait?[WAITS[wait]||'저장소 대기']:[]);
+  else if(total)parts.push(`데이터 갱신 ${n.done}개 완료`);
+  else parts.push('데이터를 갱신할 구간이 없습니다');
+  if(n.failed)parts.push(`실패 ${n.failed}개`);if(n.cancelled)parts.push(`취소 ${n.cancelled}개`);
+  if(skipped)parts.push(`건너뜀 ${skipped}개 (${reasons})`);if(current.unsent)parts.push(`전송 못 함 ${current.unsent}개`);
+  const text=parts.join(' · ');if($('dataRefreshStatus').textContent!==text)$('dataRefreshStatus').textContent=text;
+  $('dataRefreshStop').hidden=!sending&&!n.active;$('dataRefreshStop').disabled=stopping;$('dataRefreshClose').hidden=sending||n.active>0;
+  box.hidden=false;
+ }
+ async function start(logs){
+  if(sending)return;
+  const targets=logs.filter(log=>log.status==='ready');if(!targets.length)return;
+  if(current&&counts().active&&targets.length>1&&!confirm('앞서 요청한 데이터 갱신이 진행 중입니다. 새 요청의 진행 상황으로 바꿔 표시할까요? 앞선 작업은 계속됩니다.'))return;
+  if(targets.length>1){
+   const bytes=targets.every(log=>log.log_bytes>0)?targets.reduce((sum,log)=>sum+log.log_bytes,0):0;
+   if(!confirm(`${targets.length}개 구간의 데이터만 다시 만듭니다. 영상·북마크·태그는 유지되고 작업 중에도 재생할 수 있습니다.${bytes?` 원본 로그 약 ${storageSize(bytes)}를 읽습니다.`:''}`))return;
+  }
+  const request=current={id:newId(),ids:[],asked:targets.length,skipped:{},unsent:0};
+  sending=true;stopping=false;save();show();
+  const ids=targets.map(log=>log.id);
+  try{
+   for(let i=0;i<ids.length&&!stopping;i+=PART){
+    const part=ids.slice(i,i+PART),answer=await post('api/logs/reparse',{request:request.id,ids:part});
+    const accepted=[...answer.queued,...answer.joined];request.ids.push(...accepted);
+    for(const {reason} of answer.skipped)request.skipped[reason]=(request.skipped[reason]||0)+1;
+    for(const id of accepted){
+     const log=logRows.get(id)?.log;
+     if(log)recordingChanged({id,status:log.status,data_refresh:{...log.data_refresh,state:log.data_refresh?.state==='running'?'running':'queued',requests:[...new Set([...(log.data_refresh?.requests||[]),request.id])]}});
+    }
+    save();show();
+   }
+  }catch(e){error(e.message)}
+  request.unsent=request.asked-request.ids.length-Object.values(request.skipped).reduce((a,b)=>a+b,0);
+  sending=false;save();
+  // A part whose answer was lost may have been taken: the request is withdrawn as a whole, not by the known ids.
+  if(stopping){await withdraw(request.id);stopping=false}
+  show();await refresh();
+ }
+ async function withdraw(id){try{await post('api/logs/reparse/cancel',{request:id})}catch(e){error(e.message)}}
+ async function stop(){
+  if(!current||stopping)return;stopping=true;show();
+  if(sending)return; // `start` withdraws it once the part on its way is answered.
+  await withdraw(current.id);stopping=false;show();await refresh();
+ }
+ async function cancel(log){
+  for(const request of log.data_refresh?.requests||[])
+   try{await post('api/logs/reparse/cancel',{request,ids:[log.id]})}catch(e){error(e.message)}
+  await refresh();
+ }
+ $('dataRefreshStop').onclick=()=>void stop();
+ $('dataRefreshClose').onclick=()=>{current=null;save();show()};
+ return {start,cancel,listed(data){wait=data.data_refresh_wait||null;if(!sending)show()},get sending(){return sending}};
+})();
 // Segment row: one primary action (재생 / 변환 / 대기 중 / 처리 중) and the ⋯ menu with everything else.
 function recordingActions(m){
  const actions=document.createElement('div');actions.className='actions';
@@ -289,6 +388,10 @@ function recordingActions(m){
  };
  if(m.status==='queued'){const queued=document.createElement('button');queued.type='button';queued.textContent=names.queued;queued.disabled=true;queued.className='recording-pending';actions.append(queued)}
  (removing?menu:actions).append(conversion);
+ if(m.status==='ready'){
+  if(refreshActive(m))menuButton(menu,'데이터 갱신 취소',()=>dataRefresh.cancel(m),'data-refresh-cancel');
+  else menuButton(menu,m.data_refresh?.state==='failed'?'데이터 갱신 다시 시도':'데이터만 다시 변환',()=>dataRefresh.start([m]),'data-refresh');
+ }
  if(m.download_options||listIsSummary)menuButton(menu,'다운로드',()=>downloadLogs([m]));
  menuButton(menu,'태그 편집',()=>editRecordingTags([m],()=>refresh()),'tag-edit');
  if(m.has_track)menuButton(menu,'지도에서 보기',()=>openSegmentMap(m.id),'map-segment');
@@ -319,6 +422,7 @@ function routeActions(group,ready,convertible){
  pin.title=partial?`${pinnedCount}/${group.logs.length}개 구간 고정됨 · 전체 구간 고정`:allPinned?'전체 구간 고정 해제':'전체 구간 고정';pin.setAttribute('aria-label',pin.title);pin.setAttribute('aria-pressed',partial?'mixed':String(allPinned));pin.disabled=!!group.pinning;
  pin.innerHTML=PIN_ICON;pin.onclick=()=>pinLogGroup(group,!allPinned);actions.append(pin);
  const {more,menu}=moreMenu('주행 관리 메뉴');
+ if(ready)menuButton(menu,'전체 구간 데이터 다시 변환',()=>dataRefresh.start(group.logs),'data-refresh');
  menuButton(menu,'전체 구간 다운로드',()=>downloadLogs(group.logs));
  menuButton(menu,'전체 구간 태그 편집',()=>editRecordingTags(group.logs,()=>refresh(),true));
  actions.append(more);return actions;
@@ -799,7 +903,7 @@ const LIST_SNAPSHOT_VERSION=2,listStorageKey='roadviewer-log-summary:'+LIST_SNAP
 // Columns are positional in storage so a snapshot can keep whole drives within its byte budget.
 const SNAPSHOT_FIELDS=['id','name','status','uploaded','started_at','duration','tags','pinned','files',
  'video','camera_mask','drive_summary','has_track','conversion_revision','bytes','prepared_bytes',
- 'thumbnail','thumbnail_version','storage_locations','video_status','archive_error','auto_excluded','error','prepared_stale'];
+ 'thumbnail','thumbnail_version','storage_locations','video_status','archive_error','auto_excluded','error','prepared_stale','data_refresh'];
 function removeListSnapshot(){try{localStorage.removeItem(listStorageKey)}catch{}}
 function saveListSnapshot(snapshot){
  if(!snapshot.tag||snapshot.data.view!=='summary')return;
@@ -914,7 +1018,7 @@ function renderList(snapshot,{partial=false,settingsRevision=concurrencyRevision
    if(cached?.row){
     const signature=rowSignature(m);
     if(cached.signature!==signature)Object.assign(cached,renderRow(m,cached),{signature,search:null});
-    else if(m.status==='processing'||m.status==='queued')showState(cached.state,m);
+    else if(m.status==='processing'||m.status==='queued'||refreshActive(m))showState(cached.state,m);
     Object.assign(cached,fields);
    }else{
     cached=Object.assign(cached||{row:null},fields,{search:null});
@@ -926,13 +1030,14 @@ function renderList(snapshot,{partial=false,settingsRevision=concurrencyRevision
   // Only rows in an open card can move on screen; rows of folded cards (most of a long list) are not measured.
   const motion=window.RoadViewerMotion,before=new Map([...logRows].filter(([,cached])=>cached.row?.parentNode?.parentNode?.open).map(([id,cached])=>[id,motion.capture(cached.row)]));
   const ids=new Set(data.logs.map(m=>m.id));for(const id of logRows.keys())if(!ids.has(id))logRows.delete(id);
+  if(!partial)dataRefresh.listed(data);
   arrangeLogGroups(data.logs,entries);renderChips();applyFilters();if(!partial)mapPreviews.listed(data.logs);if(motion.allowed())entries.forEach(entry=>entry.row&&before.has(entry.log.id)&&motion.play(entry.row,before.get(entry.log.id)));
   $('bulkOpen').disabled=partial||!!bulkSelection?.running;
   if(!partial){$('bulkOpen').hidden=false;listShown=snapshot.tag;scheduleRowBuild()}
   $('list').removeAttribute('aria-busy');
 }
 async function refreshProgress(){
- if(document.hidden||busy||deviceNetwork.restarting||progressRequest||refreshing||![...logRows.values()].some(row=>row.status==='processing'||row.status==='queued'))return;
+ if(document.hidden||busy||deviceNetwork.restarting||progressRequest||refreshing||![...logRows.values()].some(row=>row.status==='processing'||row.status==='queued'||refreshActive(row.log)))return;
  const request=progressRequest=new AbortController(),revision=listRevision;
  try{
   const response=await fetch('api/progress',{cache:'no-store',signal:request.signal});
@@ -945,6 +1050,7 @@ async function refreshProgress(){
    const progress=data.progress?.[id]||null;
    if(cached.status==='processing'&&progress)showState(cached.state,{status:'processing',progress,video:cached.video,conversion_revision:cached.conversion_revision});
    else if(cached.status==='queued')showState(cached.state,{status:'queued',progress});
+   else if(refreshActive(cached.log))showState(cached.state,{...cached.log,progress});
   }
   for(const group of logGroups.values())syncRouteBar(group);
  }catch{}finally{if(progressRequest===request)progressRequest=null}
@@ -952,7 +1058,7 @@ async function refreshProgress(){
 
 // Filters: one built-in chip, any number of tag chips (a log must carry all of them; 태그 없음 stands alone) and the
 // search text, combined with AND.
-const FILTERS=[['all','전체',()=>true],['pinned','고정',m=>!!m.pinned],['unconverted','미변환',m=>m.status==='unconverted'||m.status==='error'],['processing','처리 중',m=>m.status==='queued'||m.status==='processing'],
+const FILTERS=[['all','전체',()=>true],['pinned','고정',m=>!!m.pinned],['unconverted','미변환',m=>m.status==='unconverted'||m.status==='error'],['processing','처리 중',m=>m.status==='queued'||m.status==='processing'||refreshActive(m)],
  ['gdrive','Drive',m=>Object.values(m.storage_locations||{}).includes('gdrive')],['nas','NAS',m=>Object.values(m.storage_locations||{}).includes('nas')]];
 let logFilter='all',logQuery='';const tagFilter=new Set();
 function searchText(m,identity){

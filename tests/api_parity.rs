@@ -1205,13 +1205,13 @@ async fn replay_data_carries_the_clock_shift_of_its_drive() {
         let (_, headers, _) = send(ingress(a.clone()), "GET", &path, vec![], &[]).await;
         assert_eq!(headers["x-roadviewer-clock-shift"], expected);
         // A browser that kept the replay from before the other segments arrived takes the header from the 304.
-        let since = headers["last-modified"].to_str().unwrap();
+        let tag = headers["etag"].to_str().unwrap().to_owned();
         let (status, headers, _) = send(
             ingress(a.clone()),
             "GET",
             &path,
             vec![],
-            &[("if-modified-since", since)],
+            &[("if-none-match", &tag)],
         )
         .await;
         assert_eq!(status, StatusCode::NOT_MODIFIED);

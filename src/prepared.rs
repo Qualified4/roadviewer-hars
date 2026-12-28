@@ -27,6 +27,28 @@ pub(crate) const PROBE: Duration = Duration::from_secs(3);
 const TRACK_READ: Duration = Duration::from_secs(30);
 const PLAYBACK: Duration = Duration::from_secs(45);
 pub const MOVE_JOURNAL: &str = ".prepared-move.json";
+/// NAS generations a data-only conversion replaced, until no reader can still be opening them:
+/// `[{"location": ..., "after": ...}]` in the recording folder.
+pub const RETIRED: &str = ".prepared-retired.json";
+/// What a data-only conversion writes anew. Everything else in a generation is carried over.
+const DATA_FILES: [&str; 8] = [
+    "data.json.gz",
+    "data.json",
+    "telemetry.json.gz",
+    "telemetry.json",
+    "track.json.gz",
+    "track.json",
+    "summary.json",
+    ".generation",
+];
+const CARRIED_FILES: [&str; 6] = [
+    "camera.mp4",
+    "fcamera.mp4",
+    "ecamera.mp4",
+    "thumbnail.jpg",
+    "thumbnail.json",
+    "thumbnail.failed",
+];
 const COPY_IDLE: Duration = Duration::from_secs(60);
 pub const WAITING: &str = "prepared_storage";
 pub const WAIT_MESSAGE: &str = "재생 데이터 NAS 연결을 기다리는 중입니다.";
@@ -67,6 +89,27 @@ impl Manifest {
 pub struct NasLocation {
     pub share: PathBuf,
     pub generation: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct Retired {
+    pub location: NasLocation,
+    pub after: f64,
+}
+pub(crate) async fn read_retired(folder: &Path) -> io::Result<Vec<Retired>> {
+    match read_json(&folder.join(RETIRED)).await {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        result => result,
+    }
+}
+pub(crate) async fn write_retired(folder: &Path, retired: &[Retired]) -> io::Result<()> {
+    if !retired.is_empty() {
+        return atomic_json(&folder.join(RETIRED), &retired).await;
+    }
+    match tokio::fs::remove_file(folder.join(RETIRED)).await {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 pub fn location(meta: &Value) -> io::Result<Option<NasLocation>> {
@@ -377,7 +420,7 @@ impl Prepared {
         Arc::clone(stream)
     }
 
-    async fn playing(&self, id: &str) -> bool {
+    pub(crate) async fn playing(&self, id: &str) -> bool {
         self.playback
             .lock()
             .await
@@ -424,6 +467,39 @@ impl Prepared {
             let result = copy_generation(&source, &dir, &generation, &progress, still_owned);
             still_owned()?;
             Ok(Manifest::read(&source, result?))
+        })
+        .await
+    }
+
+    /// A new generation next to `base` with the data files of `source` and the videos and
+    /// thumbnail of `base`. `base` is only read; nothing refers to the result until the caller
+    /// commits its location.
+    pub(crate) async fn derive(
+        &self,
+        folder: &Path,
+        source: &Path,
+        base: &NasLocation,
+        generation: &str,
+    ) -> io::Result<Manifest> {
+        let record = recording_id(folder)?.to_owned();
+        let share = self.share_for(base).await;
+        let (base, generation) = (base.generation.clone(), generation.to_owned());
+        let source = source.to_owned();
+        self.write(move |progress| {
+            let pin = share.owned()?;
+            progress.touch()?;
+            let parent = pin.record(&record, false)?;
+            let from = parent.generation(&base)?;
+            let target = parent.generation(&generation)?;
+            let still_owned = || pin.confirm(&share.owned()?);
+            let sizes = derive_generation(&source, &from, &target, &progress, still_owned)?;
+            Ok(Manifest::read(
+                &target,
+                Integrity {
+                    sizes,
+                    sha256: BTreeMap::new(),
+                },
+            ))
         })
         .await
     }
@@ -477,6 +553,12 @@ impl Prepared {
                 }
             }
         }
+        remote.extend(
+            read_retired(folder)
+                .await?
+                .into_iter()
+                .map(|old| old.location),
+        );
         for target in remote {
             // Deletion recovery must return promptly even while holding the registration lock.
             self.remove_nas(record, &target).await?;
@@ -554,6 +636,7 @@ impl Prepared {
         let folder = store.root.join(record);
         if self.playing(record).await
             || matches!(meta["status"].as_str(), Some("processing" | "queued"))
+            || crate::reparse::running(&meta)
             || folder.join(".conversion.json").exists()
         {
             return Ok(MoveResult::Skipped);
@@ -1162,4 +1245,151 @@ fn copy_generation(
     sync_directory(parent)?;
     crate::fault::point("prepared_generation_installed");
     Ok(integrity)
+}
+
+/// Builds `target` from the data files of `source` and the carried files of `from`, both read
+/// only. Returns the finished generation's file sizes; a failure leaves no part behind.
+fn derive_generation(
+    source: &Path,
+    from: &Path,
+    target: &Path,
+    progress: &CopyProgress,
+    still_owned: impl Fn() -> io::Result<()>,
+) -> io::Result<Sizes> {
+    let published = files(from)?;
+    if let Some(name) = published
+        .keys()
+        .find(|n| !DATA_FILES.contains(&n.as_str()) && !CARRIED_FILES.contains(&n.as_str()))
+    {
+        tracing::warn!(%name, "prepared_unknown_file");
+        return Err(io::Error::new(
+            ErrorKind::Unsupported,
+            "prepared_unknown_file",
+        ));
+    }
+    let made = files(source)?;
+    if !made.contains_key("data.json.gz")
+        || !made.contains_key("summary.json")
+        || !made.contains_key(".generation")
+        || made.keys().any(|n| !DATA_FILES.contains(&n.as_str()))
+    {
+        return Err(io::Error::other("incomplete_prepared_generation"));
+    }
+    if fs::symlink_metadata(target).is_ok() {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    let parent = target.parent().unwrap();
+    let generation = target.file_name().unwrap().to_string_lossy();
+    let part = parent.join(format!(".part-{generation}"));
+    fs::create_dir(&part)?;
+    let build = || -> io::Result<Sizes> {
+        let mut buffer = vec![0; archive::CHUNK];
+        for name in made.keys() {
+            copy_new(&source.join(name), &part.join(name), progress, &mut buffer)?;
+        }
+        let mut sizes = made.clone();
+        for (name, size) in published
+            .iter()
+            .filter(|(n, _)| CARRIED_FILES.contains(&n.as_str()))
+        {
+            carry(
+                &from.join(name),
+                &part.join(name),
+                progress,
+                &mut buffer,
+                &still_owned,
+            )?;
+            sizes.insert(name.clone(), *size);
+        }
+        if files(&part)? != sizes {
+            return Err(io::Error::other("prepared_size_mismatch"));
+        }
+        sync_directory(&part)?;
+        still_owned()?;
+        progress.touch()?;
+        crate::fault::point("reparse_before_install");
+        fs::rename(&part, target)?;
+        sync_directory(parent)?;
+        crate::fault::point("reparse_installed");
+        Ok(sizes)
+    };
+    let built = build();
+    if built.is_err() {
+        // Names only: a linked video keeps its published name and content.
+        let _ = fs::remove_dir_all(&part);
+        let _ = fs::remove_dir_all(target);
+    }
+    built
+}
+
+/// The file under a second name, or where the share has no such link, an exact copy that also has
+/// its modification time. `to` never exists before: writing to a linked file would change `from`.
+fn carry(
+    from: &Path,
+    to: &Path,
+    progress: &CopyProgress,
+    buffer: &mut [u8],
+    still_owned: &impl Fn() -> io::Result<()>,
+) -> io::Result<()> {
+    let original = nas::open_share_file(from)?.metadata()?;
+    let linked = match injected_link_error() {
+        Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+        None => fs::hard_link(from, to),
+    };
+    match linked {
+        Ok(()) => {}
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(libc::EXDEV | libc::EOPNOTSUPP | libc::EPERM)
+            ) =>
+        {
+            still_owned()?;
+            tracing::info!(errno = e.raw_os_error(), "prepared_link_unsupported");
+            copy_new(from, to, progress, buffer)?;
+        }
+        Err(e) => return Err(e),
+    }
+    let carried = nas::open_share_file(to)?.metadata()?;
+    if carried.len() != original.len() || carried.modified()? != original.modified()? {
+        return Err(io::Error::new(
+            ErrorKind::Unsupported,
+            "prepared_carry_mismatch",
+        ));
+    }
+    Ok(())
+}
+
+fn injected_link_error() -> Option<i32> {
+    [
+        ("link_exdev", libc::EXDEV),
+        ("link_eopnotsupp", libc::EOPNOTSUPP),
+        ("link_eperm", libc::EPERM),
+        ("link_eio", libc::EIO),
+    ]
+    .into_iter()
+    .find_map(|(name, errno)| crate::fault::injected(name).then_some(errno))
+}
+
+fn copy_new(from: &Path, to: &Path, progress: &CopyProgress, buffer: &mut [u8]) -> io::Result<()> {
+    let source = nas::open_share_file(from)?;
+    let original = source.metadata()?;
+    let mut copy = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    let digest = progress.copy(source, &mut copy, buffer)?;
+    if crate::fault::injected("carry_enospc") && to.extension().is_some_and(|e| e == "mp4") {
+        return Err(ErrorKind::StorageFull.into());
+    }
+    copy.set_times(fs::FileTimes::new().set_modified(original.modified()?))?;
+    copy.sync_all()?;
+    drop(copy);
+    let written = nas::open_share_file(to)?;
+    if written.metadata()?.len() != original.len()
+        || progress.copy(written, io::sink(), buffer)? != digest
+    {
+        return Err(io::Error::other("prepared_sha256_mismatch"));
+    }
+    Ok(())
 }

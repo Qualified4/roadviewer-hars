@@ -246,6 +246,21 @@ impl Store {
         crate::track::invalidate_recording(&folder);
         Ok(())
     }
+    /// Takes over what `meta.json` says after a save that failed: its rename may have happened.
+    /// Under the recording's lock.
+    pub(crate) async fn adopt(&self, name: &str) -> std::io::Result<()> {
+        let folder = self.root.join(name);
+        #[cfg(unix)]
+        {
+            let dir = folder.clone();
+            tokio::task::spawn_blocking(move || std::fs::File::open(dir)?.sync_all()).await??;
+        }
+        let meta: Value = read_json(&folder.join("meta.json")).await?;
+        self.records.write().await.insert(name.to_owned(), meta);
+        self.invalidate_list();
+        crate::track::invalidate_recording(&folder);
+        Ok(())
+    }
     pub fn archive(&self) -> Option<Arc<crate::archive::Archive>> {
         self.archive
             .read()

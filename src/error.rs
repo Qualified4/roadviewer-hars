@@ -25,6 +25,15 @@ impl IntoResponse for ApiError {
             "log_unavailable" if self.0 == StatusCode::CONFLICT => Some(
                 "원본 로그가 없어 영상을 추가할 수 없습니다. 로그와 영상을 함께 다시 업로드하세요.",
             ),
+            "reparse_not_ready" => Some("재생 가능한 구간만 데이터를 다시 변환할 수 있습니다."),
+            "reparse_log_missing" => Some("원본 로그가 없어 데이터를 다시 변환할 수 없습니다."),
+            "reparse_local_unsupported" => Some(
+                "재생 데이터를 NAS에 저장한 구간만 지원합니다. 이 구간은 변환 데이터를 제거한 뒤 다시 변환하세요.",
+            ),
+            "reparse_busy" => Some("다른 작업이 진행 중입니다. 잠시 후 다시 시도하세요."),
+            "replay_changed" => {
+                Some("재생 데이터가 새로 변환되었습니다. 화면을 새로고침해 주세요.")
+            }
             _ => None,
         };
         let body = match crate::storage::message(self.1) {

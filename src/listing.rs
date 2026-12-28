@@ -34,12 +34,14 @@ const SUMMARY_COPIES: [&str; 10] = [
     "start_v",
 ];
 /// HARS bookkeeping that Python metadata does not have.
-const INTERNAL: [&str; 5] = [
+const INTERNAL: [&str; 7] = [
     "queued_at",
     "conversion_id",
     "cancel_requested",
     "video_downloads",
     "imported_from",
+    "reparse",
+    "data_key",
 ];
 const EARLIEST: f64 = 1420070400.;
 /// Seconds between a segment's own start and the one its drive gives it that mean a wrong clock.
@@ -317,6 +319,9 @@ pub fn row(folder: &Path, meta: &Value) -> Map<String, Value> {
     {
         row.remove(*key);
     }
+    if let Some(refresh) = crate::reparse::public(meta) {
+        row.insert("data_refresh".into(), refresh);
+    }
     if meta["prepared_stale"] == true {
         row.insert("prepared_stale".into(), json!(true));
     } else {
@@ -390,6 +395,7 @@ pub(crate) fn summarize(row: &mut Map<String, Value>) {
                 | "bytes"
                 | "prepared_bytes"
                 | "prepared_stale"
+                | "data_refresh"
                 | "thumbnail"
                 | "thumbnail_version"
                 | "storage_locations"

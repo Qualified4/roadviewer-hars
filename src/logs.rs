@@ -411,6 +411,28 @@ pub fn write_gzip(path: &Path, value: &Value) -> anyhow::Result<()> {
     gz.finish()?.sync_all()?;
     Ok(())
 }
+/// Where a published replay lies in time. Read without building its frame tree, which costs more
+/// memory than the rest of a data-only conversion's inputs.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReplayTimes {
+    pub log_start: Option<f64>,
+    pub duration: Option<f64>,
+    pub timeline_started_at: Option<f64>,
+}
+/// From `data.json.gz`, or the `data.json` an older version published.
+pub fn replay_times(prepared: &Path) -> anyhow::Result<ReplayTimes> {
+    let gz = prepared.join("data.json.gz");
+    if gz.is_file() {
+        let file = crate::archive::nas::open_share_file(&gz)?;
+        let body = flate2::read::GzDecoder::new(BufReader::new(file)).take(LOG_LIMIT);
+        return Ok(serde_json::from_reader(BufReader::new(body))?);
+    }
+    let file = crate::archive::nas::open_share_file(&prepared.join("data.json"))?;
+    Ok(serde_json::from_reader(
+        BufReader::new(file).take(LOG_LIMIT),
+    )?)
+}
 pub fn read_gzip(path: &Path) -> anyhow::Result<Value> {
     read_gzip_file(std::fs::File::open(path)?)
 }

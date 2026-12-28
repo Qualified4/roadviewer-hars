@@ -22,9 +22,10 @@ use tokio::{
 };
 
 pub struct Jobs {
-    store: Arc<Store>,
+    pub(crate) store: Arc<Store>,
     uploads: Arc<Uploads>,
-    active: Mutex<BTreeMap<String, Arc<Notify>>>,
+    pub(crate) reparse: crate::reparse::Queue,
+    pub(crate) active: Mutex<BTreeMap<String, Arc<Notify>>>,
     pending_nas: Mutex<BTreeSet<String>>,
     // Held while one admission measures, decides and reserves.
     memory: Mutex<Arc<MemoryGate>>,
@@ -32,6 +33,7 @@ pub struct Jobs {
 }
 
 const MIB: u64 = 1024 * 1024;
+pub(crate) const DECODER_VERSION: &str = "hars-v28-runtime-geometry";
 const MEMORY_HEADROOM: u64 = 256 * MIB;
 // Preparation resolves inputs and stages one file at a time per active job.
 // Allow a chunk, its file-read buffer, and Tokio's 2 MiB file-write buffer.
@@ -52,7 +54,7 @@ const LOG_RESERVATION_FACTOR: u64 = 18;
 // Swap this low means the next allocations come from RAM another process may also need.
 const SWAP_LOW: u64 = 128 * MIB;
 // Conversions that ran out of memory are queued again after these delays, then fail.
-const MEMORY_RETRY_DELAYS: [f64; 2] = [5., 15.];
+pub(crate) const MEMORY_RETRY_DELAYS: [f64; 2] = [5., 15.];
 // Exit code of a conversion child whose failure was the system running out of memory.
 pub const MEMORY_EXIT_CODE: i32 = 75;
 
@@ -156,6 +158,50 @@ impl Usage {
         self.rss.store(rss, Ordering::Relaxed);
         self.peak.fetch_max(rss.max(hwm), Ordering::Relaxed);
     }
+}
+
+/// How a conversion child ended.
+pub(crate) enum Supervised {
+    Exited(anyhow::Result<()>),
+    Superseded,
+    Cancelled,
+}
+
+/// `convert-log` at low priority in a process group of its own. The caller adds its inputs.
+pub(crate) fn conversion_command(
+    worker: &std::path::Path,
+    log: &std::path::Path,
+    staging: &std::path::Path,
+    label: &str,
+    folder: &std::path::Path,
+) -> Command {
+    #[cfg(unix)]
+    let mut command = {
+        let mut c = Command::new("nice");
+        c.args(["-n", "10"])
+            .arg("ionice")
+            .args(["-c", "2", "-n", "7"])
+            .arg(worker);
+        c
+    };
+    #[cfg(not(unix))]
+    let mut command = Command::new(worker);
+    command
+        .arg("convert-log")
+        .arg(log)
+        .arg(staging)
+        .arg(label)
+        .env(crate::convert::RECORDING_DIR, folder)
+        .env_remove(crate::convert::DATA_ONLY)
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // Its media workers die with it (they also die with it on its own SIGKILL).
+    crate::media::die_with_parent(&mut command);
+    #[cfg(unix)]
+    command.process_group(0);
+    command
 }
 
 #[derive(Default)]
@@ -288,7 +334,7 @@ impl MemoryGate {
     }
 }
 
-struct PreparationReservation {
+pub(crate) struct PreparationReservation {
     gate: Arc<MemoryGate>,
     bytes: u64,
 }
@@ -527,6 +573,7 @@ impl Jobs {
         let jobs = Arc::new(Self {
             store,
             uploads,
+            reparse: Default::default(),
             active: Mutex::new(BTreeMap::new()),
             pending_nas: Mutex::default(),
             memory: Mutex::new(Arc::new(MemoryGate::default())),
@@ -549,6 +596,7 @@ impl Jobs {
             let journal = folder.join(".conversion.json");
             let mut journaled = None;
             let mut nas_pending = false;
+            crate::reparse::recover(&jobs, &record, &folder).await?;
             if journal.is_file() {
                 let work: Value = read_json(&journal).await?;
                 let generation = work["generation"]
@@ -642,6 +690,20 @@ impl Jobs {
                 .map_err(|_| anyhow::anyhow!("save cancellation failed"))?;
         }
         Ok(())
+    }
+
+    /// [`try_start`](Self::try_start) for a data-only conversion, within the same limits.
+    pub(crate) async fn try_start_data(
+        &self,
+        record: &str,
+        limit: usize,
+    ) -> Option<(Arc<Notify>, PreparationReservation)> {
+        let gate = Arc::clone(&*self.memory.lock().await);
+        self.try_start(record, limit, || measure(gate)).await
+    }
+    /// A child ran out of memory: conversions start one by one again.
+    pub(crate) async fn memory_was_exhausted(&self) {
+        Arc::clone(&*self.memory.lock().await).memory_exhausted();
     }
 
     async fn try_start(
@@ -765,6 +827,7 @@ impl Jobs {
                         .total_cmp(&b["uploaded"].as_f64().unwrap_or(0.))
                 })
         });
+        let refreshes = crate::reparse::candidates(&rows);
         let mut nas_ready = BTreeMap::new();
         let pending = self.pending_nas.lock().await.clone();
         if !pending.is_empty() {
@@ -802,6 +865,10 @@ impl Jobs {
             let Ok(mut meta) = self.store.meta(record).await else {
                 continue;
             };
+            // Its publication journal still belongs to a data-only conversion.
+            if self.reparse.unsettled(record) {
+                continue;
+            }
             if resume {
                 let journal = self.store.root.join(record).join(".conversion.json");
                 let work: Value = match read_json(&journal).await {
@@ -930,6 +997,8 @@ impl Jobs {
                 }
             });
         }
+        // Conversions of new recordings go first: a recording waiting here plays meanwhile.
+        crate::reparse::tick(self, refreshes, limit, admission_blocked).await;
         Ok(())
     }
     pub(crate) async fn set_progress(&self, record: &str, value: Value) {
@@ -1161,51 +1230,109 @@ impl Jobs {
                 }
             }
         };
-        #[cfg(unix)]
-        let mut command = {
-            let mut c = Command::new("nice");
-            c.args(["-n", "10"])
-                .arg("ionice")
-                .args(["-c", "2", "-n", "7"])
-                .arg(worker);
-            c
-        };
-        #[cfg(not(unix))]
-        let mut command = Command::new(worker);
         let media = crate::convert::VIDEO_INPUTS
             .iter()
             .map(|k| ((*k).to_owned(), json!(input(k))))
             .collect::<serde_json::Map<_, _>>();
+        let log = input("rlog.zst");
+        let mut command = conversion_command(&worker, &log, staging, &label, folder);
         if let Some(previous) = previous {
             command.env(crate::convert::PREPARED_DIR, previous);
         }
-        command
-            .arg("convert-log")
-            .arg(input("rlog.zst"))
-            .arg(staging)
-            .arg(label)
-            .env(
-                crate::convert::MEDIA_PATHS,
-                Value::Object(media).to_string(),
-            )
-            .env(crate::convert::RECORDING_DIR, folder)
-            .kill_on_drop(true)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        // Its media workers die with it (they also die with it on its own SIGKILL).
-        crate::media::die_with_parent(&mut command);
-        #[cfg(unix)]
-        command.process_group(0);
-        let gate = Arc::clone(&*self.memory.lock().await);
-        let log_bytes = tokio::fs::metadata(input("rlog.zst"))
+        command.env(
+            crate::convert::MEDIA_PATHS,
+            Value::Object(media).to_string(),
+        );
+        match self
+            .supervise(record, command, &log, timeout, &cancel, superseded)
+            .await?
+        {
+            Supervised::Exited(Ok(())) => {}
+            Supervised::Exited(Err(error)) => {
+                // Nothing of this generation was published yet: its partial output goes with its
+                // processes.
+                let kept = read_json::<Value>(&staging.join(crate::convert::KEPT_PREVIOUS))
+                    .await
+                    .ok();
+                let _ = tokio::fs::remove_dir_all(&staging).await;
+                if let Some(kept) = kept
+                    && self
+                        .keep_previous(record, generation, &kept["warning"])
+                        .await?
+                {
+                    return Ok(());
+                }
+                return Err(error);
+            }
+            Supervised::Superseded => {
+                let _ = tokio::fs::remove_dir_all(&staging).await;
+                return Ok(());
+            }
+            Supervised::Cancelled => {
+                let _ = tokio::fs::remove_dir_all(&staging).await;
+                return self.save_cancellation(record, generation).await;
+            }
+        }
+        let _summary: Value = read_json(&staging.join("summary.json"))
             .await
-            .ok()
-            .map(|m| m.len());
+            .context("conversion summary missing")?;
+        atomic_json(&staging.join(".generation"), &generation).await?;
+        // MP4s of the published result this one took over: the journal carries the list, so
+        // `prepared/` keeps the layout it always has.
+        let carried_path = staging.join(crate::convert::CARRIED_PREVIOUS);
+        // Only an absent list means nothing was taken over. A list that cannot be read must stop
+        // the publication: read as empty, a carried MP4 would count as produced and, with originals
+        // not retained, replace the original the engine refused.
+        let carried = match read_json::<Value>(&carried_path).await {
+            Ok(list) => {
+                tokio::fs::remove_file(&carried_path).await?;
+                list
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!([]),
+            Err(e) => return Err(e).context("carried camera list unreadable"),
+        };
+        // The MP4s this generation wrote, by size: a resumed publication tells one it moved next to
+        // its original from a stored MP4 that was there before (a conversion of MP4 inputs writes none).
+        let mut produced = serde_json::Map::new();
+        for (_, _, mp4) in CAMERA_FILES {
+            if is_listed(&carried, mp4) {
+                continue;
+            }
+            if let Ok(stat) = tokio::fs::metadata(staging.join(mp4)).await {
+                produced.insert(mp4.into(), json!(stat.len()));
+            }
+        }
+        let mut work = json!({"generation":generation,"produced":produced,"carried":carried});
+        if let Some(target) = target {
+            work["prepared_target"] = json!(target);
+        }
+        if let Some(previous) = previous_nas {
+            work["prepared_previous"] = json!(previous);
+        }
+        atomic_json(&folder.join(".conversion.json"), &work).await?;
+        if work.get("prepared_target").is_some() || work.get("prepared_previous").is_some() {
+            self.pending_nas.lock().await.insert(record.to_owned());
+        }
+        self.publish(record, generation).await
+    }
+    /// Runs one conversion child within the memory gate, relaying its progress, until it exits,
+    /// its time is up, or `cancel` or `superseded` stops it. The child and its media workers are
+    /// gone when this returns.
+    pub(crate) async fn supervise<Changed: Future<Output = ()>>(
+        &self,
+        record: &str,
+        mut command: Command,
+        log: &std::path::Path,
+        timeout: u64,
+        cancel: &Notify,
+        superseded: impl Fn() -> Changed,
+    ) -> anyhow::Result<Supervised> {
+        let gate = Arc::clone(&*self.memory.lock().await);
+        let log_bytes = tokio::fs::metadata(log).await.ok().map(|m| m.len());
         let permit = tokio::select! {
             biased;
-            _ = cancel.notified() => return self.save_cancellation(record, generation).await,
-            _ = superseded() => return Ok(()),
+            _ = cancel.notified() => return Ok(Supervised::Cancelled),
+            _ = superseded() => return Ok(Supervised::Superseded),
             permit = self.admit(record, log_bytes, || measure(gate.clone())) => permit,
         };
         // The time limit counts from admission: waiting for memory is not converting.
@@ -1263,79 +1390,31 @@ impl Jobs {
             }
         };
         tokio::select! {
-            result=tokio::time::timeout_at(deadline,future)=>{
-                if let Err(error)=result.context("conversion deadline exceeded; original data preserved").and_then(|r|r){
-                    // Nothing of this generation was published yet: its partial output goes with its
-                    // processes. A reaped leader's id may belong to another group by now; its media
-                    // workers die with it (PDEATHSIG).
-                    if !reaped.load(std::sync::atomic::Ordering::Relaxed) {
-                        let _=stop(&mut child);
-                        let _=child.wait().await;
-                    }
-                    let kept=read_json::<Value>(&staging.join(crate::convert::KEPT_PREVIOUS)).await.ok();
-                    let _=tokio::fs::remove_dir_all(&staging).await;
-                    if let Some(kept)=kept && self.keep_previous(record,generation,&kept["warning"]).await? {
-                        return Ok(());
-                    }
-                    return Err(error);
+            result = tokio::time::timeout_at(deadline, future) => {
+                let result = result
+                    .context("conversion deadline exceeded; original data preserved")
+                    .and_then(|r| r);
+                if result.is_ok() {
+                    permit.succeeded();
+                } else if !reaped.load(std::sync::atomic::Ordering::Relaxed) {
+                    // A reaped leader's id may belong to another group by now; its media workers
+                    // die with it (PDEATHSIG).
+                    let _ = stop(&mut child);
+                    let _ = child.wait().await;
                 }
-            },
-            _=superseded()=>{
+                Ok(Supervised::Exited(result))
+            }
+            _ = superseded() => {
                 stop(&mut child)?;
                 child.wait().await?;
-                let _=tokio::fs::remove_dir_all(&staging).await;
-                return Ok(());
+                Ok(Supervised::Superseded)
             }
-            _=cancel.notified()=>{
+            _ = cancel.notified() => {
                 stop(&mut child)?;
                 child.wait().await?;
-                let _=tokio::fs::remove_dir_all(&staging).await;
-                return self.save_cancellation(record, generation).await;
+                Ok(Supervised::Cancelled)
             }
         }
-        permit.succeeded();
-        drop(permit);
-        let _summary: Value = read_json(&staging.join("summary.json"))
-            .await
-            .context("conversion summary missing")?;
-        atomic_json(&staging.join(".generation"), &generation).await?;
-        // MP4s of the published result this one took over: the journal carries the list, so
-        // `prepared/` keeps the layout it always has.
-        let carried_path = staging.join(crate::convert::CARRIED_PREVIOUS);
-        // Only an absent list means nothing was taken over. A list that cannot be read must stop
-        // the publication: read as empty, a carried MP4 would count as produced and, with originals
-        // not retained, replace the original the engine refused.
-        let carried = match read_json::<Value>(&carried_path).await {
-            Ok(list) => {
-                tokio::fs::remove_file(&carried_path).await?;
-                list
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!([]),
-            Err(e) => return Err(e).context("carried camera list unreadable"),
-        };
-        // The MP4s this generation wrote, by size: a resumed publication tells one it moved next to
-        // its original from a stored MP4 that was there before (a conversion of MP4 inputs writes none).
-        let mut produced = serde_json::Map::new();
-        for (_, _, mp4) in CAMERA_FILES {
-            if is_listed(&carried, mp4) {
-                continue;
-            }
-            if let Ok(stat) = tokio::fs::metadata(staging.join(mp4)).await {
-                produced.insert(mp4.into(), json!(stat.len()));
-            }
-        }
-        let mut work = json!({"generation":generation,"produced":produced,"carried":carried});
-        if let Some(target) = target {
-            work["prepared_target"] = json!(target);
-        }
-        if let Some(previous) = previous_nas {
-            work["prepared_previous"] = json!(previous);
-        }
-        atomic_json(&folder.join(".conversion.json"), &work).await?;
-        if work.get("prepared_target").is_some() || work.get("prepared_previous").is_some() {
-            self.pending_nas.lock().await.insert(record.to_owned());
-        }
-        self.publish(record, generation).await
     }
     async fn publish(&self, record: &str, generation: &str) -> anyhow::Result<()> {
         let contents = self.original_contents(record).await;
@@ -1599,7 +1678,7 @@ impl Jobs {
         }
         meta["error"] = Value::Null;
         meta["manual_conversion"] = json!(false);
-        meta["decoder_version"] = json!("hars-v28-runtime-geometry");
+        meta["decoder_version"] = json!(DECODER_VERSION);
         // Originals go only after the index that describes their absence (a promoted copy, a visible
         // MP4) is durable; until then every step above is redone the same on a restart. Once it is,
         // the journal is what still names them.
@@ -1768,7 +1847,7 @@ const CAMERA_FILES: [(&str, &str, &str); 3] = [
     ("wide", "ecamera.hevc", "ecamera.mp4"),
 ];
 
-fn apply_summary(meta: &mut Value, summary: &Value) {
+pub(crate) fn apply_summary(meta: &mut Value, summary: &Value) {
     for key in [
         "duration",
         "warnings",

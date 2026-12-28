@@ -265,6 +265,8 @@ pub fn ingress(app: App) -> Router {
         .route("/api/logs", get(http_list::list))
         .route("/api/logs/download.zip", get(crate::transfer::download_zip))
         .route("/api/logs/export.tar", get(crate::transfer::export))
+        .route("/api/logs/reparse", post(crate::reparse::enqueue_many))
+        .route("/api/logs/reparse/cancel", post(crate::reparse::cancel))
         .route("/api/logs/import", post(crate::transfer::begin))
         .route(
             "/api/logs/import/{id}/finish",
@@ -389,6 +391,7 @@ pub fn ingress(app: App) -> Router {
         .route("/api/logs/{id}/pin", post(http_storage::pin))
         .route("/api/logs/{id}/data", get(data))
         .route("/api/logs/{id}/convert", post(convert))
+        .route("/api/logs/{id}/reparse", post(crate::reparse::enqueue_one))
         .route("/api/logs/{id}/prepared", delete(remove_prepared))
         .route("/api/logs/{id}/cancel", post(cancel_conversion))
         .route("/api/logs/{id}/telemetry", get(telemetry))
@@ -1180,7 +1183,8 @@ async fn remove_prepared(
     {
         return Ok(Json(json!({"skipped":"pinned"})));
     }
-    if meta["status"] == "processing" || app.jobs.busy(&id).await {
+    if meta["status"] == "processing" || app.jobs.busy(&id).await || app.jobs.reparse.unsettled(&id)
+    {
         return Err(crate::error::conflict(
             "처리 중에는 변환 데이터를 제거할 수 없습니다.",
         ));
@@ -1211,6 +1215,7 @@ async fn remove_prepared(
     meta["status"] = json!("unconverted");
     meta["manual_conversion"] = json!(false);
     meta["auto_excluded"] = json!(true);
+    crate::reparse::supersede(&mut meta);
     meta.as_object_mut().unwrap().remove("deferred");
     app.store.save_meta(meta).await?;
     if app.jobs.progress.write().await.remove(&id).is_some() {
@@ -1345,12 +1350,62 @@ async fn open_prepared_nas(
         .map_err(prepared_storage::api_error)
 }
 
+/// A replay file's validator. The generation is part of it: two results can share a size and a
+/// modification time to the second, which is all `Last-Modified` tells apart.
+fn replay_tag(meta: &Value, name: &str, file: &std::fs::Metadata, gzip: bool) -> String {
+    let written = file
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        "{}\"{}-{name}-{written:x}-{:x}\"",
+        if gzip { "" } else { "W/" },
+        meta["conversion_id"].as_str().unwrap_or("0"),
+        file.len()
+    )
+}
+/// Answers a request that names `tag` with 304, else takes every other condition off it.
+fn revalidate(request: &mut Request, tag: &str) -> Option<Response> {
+    let opaque = |t: &str| t.trim().trim_start_matches("W/").to_owned();
+    let headers = request.headers_mut();
+    let known = headers
+        .get_all(h::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|t| opaque(t) == opaque(tag));
+    if headers.get(h::IF_RANGE).is_some_and(|v| v != tag) {
+        headers.remove(h::RANGE);
+    }
+    for condition in [
+        h::IF_NONE_MATCH,
+        h::IF_MODIFIED_SINCE,
+        h::IF_UNMODIFIED_SINCE,
+        h::IF_MATCH,
+        h::IF_RANGE,
+    ] {
+        headers.remove(condition);
+    }
+    known.then(|| tagged(StatusCode::NOT_MODIFIED.into_response(), tag))
+}
+fn tagged(mut response: Response, tag: &str) -> Response {
+    let headers = response.headers_mut();
+    headers.remove(h::LAST_MODIFIED);
+    headers.insert(h::ETAG, tag.parse().unwrap());
+    headers.insert(h::CACHE_CONTROL, "private, no-cache".parse().unwrap());
+    response
+}
+fn uncached(value: Value) -> Response {
+    ([(h::CACHE_CONTROL, "no-store")], Json(value)).into_response()
+}
+
 async fn prepared(
     app: &App,
     id: &str,
     name: &str,
     query: &BTreeMap<String, String>,
-    request: Request,
+    mut request: Request,
 ) -> Result<Response> {
     let (meta, _lease) = playback_meta(app, id).await?;
     let folder = app.store.folder(id).await?;
@@ -1370,11 +1425,32 @@ async fn prepared(
         };
         return Ok((StatusCode::CONFLICT, Json(body)).into_response());
     }
+    // An open page asks for the telemetry of the replay it holds. A data-only conversion since then
+    // replaced both.
+    if name == "telemetry"
+        && meta["data_key"].is_string()
+        && meta["data_key"] == meta["conversion_id"]
+        && query.get("v").is_some_and(|v| meta["data_key"] != *v)
+    {
+        return Ok((
+            StatusCode::CONFLICT,
+            [(h::CACHE_CONTROL, "no-store")],
+            Json(json!({"code":"replay_changed","error":"재생 데이터가 새로 변환되었습니다. 화면을 새로고침해 주세요."})),
+        )
+            .into_response());
+    }
     if let Some(target) = prepared_storage::location(&meta)? {
         match open_prepared_nas(app, &target, id, format!("{name}.json.gz")).await {
             Ok(file) if query.get("format").is_some_and(|v| v == "gzip") => {
+                let tag = replay_tag(&meta, name, &file.metadata()?, true);
+                if let Some(same) = revalidate(&mut request, &tag) {
+                    return Ok(same);
+                }
                 return Ok(hold_playback(
-                    serve_nas_file(app, file, request, "application/gzip").await?,
+                    tagged(
+                        serve_nas_file(app, file, request, "application/gzip").await?,
+                        &tag,
+                    ),
                     _lease,
                 ));
             }
@@ -1385,15 +1461,22 @@ async fn prepared(
                     .quick(move || crate::logs::read_gzip_file(file).map_err(std::io::Error::other))
                     .await
                     .map_err(prepared_storage::api_error)?;
-                return Ok(Json(result).into_response());
+                return Ok(uncached(result));
             }
             Err(e) if e.0 == StatusCode::NOT_FOUND => {}
             Err(e) => return Err(e),
         }
         match open_prepared_nas(app, &target, id, format!("{name}.json")).await {
             Ok(file) => {
+                let tag = replay_tag(&meta, name, &file.metadata()?, false);
+                if let Some(same) = revalidate(&mut request, &tag) {
+                    return Ok(same);
+                }
                 return Ok(hold_playback(
-                    serve_nas_file(app, file, request, "application/json").await?,
+                    tagged(
+                        serve_nas_file(app, file, request, "application/json").await?,
+                        &tag,
+                    ),
                     _lease,
                 ));
             }
@@ -1407,23 +1490,31 @@ async fn prepared(
     if path.exists() {
         safe_file(&folder, &path).await?;
         if query.get("format").is_some_and(|v| v == "gzip") {
+            let tag = replay_tag(&meta, name, &tokio::fs::metadata(&path).await?, true);
+            if let Some(same) = revalidate(&mut request, &tag) {
+                return Ok(same);
+            }
             let mut res = serve(path, request).await?;
             res.headers_mut()
                 .insert(h::CONTENT_TYPE, "application/gzip".parse().unwrap());
-            return Ok(res);
+            return Ok(tagged(res, &tag));
         }
         let result = tokio::task::spawn_blocking(move || crate::logs::read_gzip(&path))
             .await
             .map_err(|_| bad("invalid_prepared_data"))?
             .map_err(|_| bad("invalid_prepared_data"))?;
-        return Ok(Json(result).into_response());
+        return Ok(uncached(result));
     }
     let path = folder.join("prepared").join(format!("{name}.json"));
     if name == "telemetry" && !path.is_file() {
         return Ok(no_telemetry());
     }
     safe_file(&folder, &path).await?;
-    serve(path, request).await
+    let tag = replay_tag(&meta, name, &tokio::fs::metadata(&path).await?, false);
+    if let Some(same) = revalidate(&mut request, &tag) {
+        return Ok(same);
+    }
+    Ok(tagged(serve(path, request).await?, &tag))
 }
 fn no_telemetry() -> Response {
     (StatusCode::NOT_FOUND, Json(json!({"error":"차량 정보가 없는 변환 데이터입니다. 로그 목록에서 제거 후 변환해 주세요."}))).into_response()
@@ -1482,10 +1573,40 @@ async fn telemetry(
 ) -> Result<Response> {
     prepared(&app, &id, "telemetry", &q, request).await
 }
+type Locations = BTreeMap<String, NasLocation>;
+/// The generations a track query read. It holds no lease on them, so one that was replaced and
+/// removed meanwhile reads as missing.
+fn read_locations(shares: &BTreeMap<String, (NasLocation, prepared_storage::Share)>) -> Locations {
+    shares
+        .iter()
+        .map(|(id, (location, _))| (id.clone(), location.clone()))
+        .collect()
+}
+async fn replaced(app: &App, read: &Locations) -> bool {
+    let records = app.store.records.read().await;
+    read.iter().any(|(id, location)| {
+        records.get(id).is_some_and(|m| {
+            prepared_storage::location(m).is_ok_and(|now| now.is_some_and(|now| now != *location))
+        })
+    })
+}
 async fn track(
     State(app): State<App>,
     Path(id): Path<String>,
     headers: HeaderMap,
+) -> Result<Response> {
+    let mut read = Locations::new();
+    let answer = track_once(&app, id.clone(), &headers, &mut read).await;
+    if replaced(&app, &read).await {
+        return track_once(&app, id, &headers, &mut read).await;
+    }
+    answer
+}
+async fn track_once(
+    app: &App,
+    id: String,
+    headers: &HeaderMap,
+    read: &mut Locations,
 ) -> Result<Response> {
     let target = app.store.meta(&id).await?;
     let key = crate::track::route_order(&target).0;
@@ -1504,13 +1625,14 @@ async fn track(
         .collect();
     unconverted.sort_unstable();
     let shares = app.store.prepared.track_shares(&ready).await?;
+    *read = read_locations(&shares);
     let mut ready_segments = ready
         .iter()
         .filter_map(|m| Some((crate::track::route_order(m).1, m["id"].as_str()?.to_owned())))
         .collect::<Vec<_>>();
     ready_segments.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     let root = app.store.root.clone();
-    let if_none_match = header(&headers, "if-none-match").to_owned();
+    let if_none_match = header(headers, "if-none-match").to_owned();
     let reads = prepared_storage::TrackReads::new(&root, shares, true);
     let has_nas = reads.needs_nas();
     let operation = move || {
@@ -1525,7 +1647,7 @@ async fn track(
             &if_none_match,
         ))
     };
-    let answer = run_tracks(&app, has_nas, operation).await?;
+    let answer = run_tracks(app, has_nas, operation).await?;
     Ok(tracks_answer_response(answer))
 }
 fn tracks_answer_response(answer: crate::track::TracksAnswer) -> Response {
@@ -1547,6 +1669,19 @@ async fn tracks(
     State(app): State<App>,
     Query(q): Query<BTreeMap<String, String>>,
     headers: HeaderMap,
+) -> Result<Response> {
+    let mut read = Locations::new();
+    let answer = tracks_once(&app, &q, &headers, &mut read).await;
+    if replaced(&app, &read).await {
+        return tracks_once(&app, &q, &headers, &mut read).await;
+    }
+    answer
+}
+async fn tracks_once(
+    app: &App,
+    q: &BTreeMap<String, String>,
+    headers: &HeaderMap,
+    read: &mut Locations,
 ) -> Result<Response> {
     let mut metas = app
         .store
@@ -1571,8 +1706,9 @@ async fn tracks(
         metas.retain(|m| routes.contains(&crate::track::route_order(m).0));
     }
     let shares = app.store.prepared.track_shares(&metas).await?;
+    *read = read_locations(&shares);
     let root = app.store.root.clone();
-    let if_none_match = header(&headers, "if-none-match").to_owned();
+    let if_none_match = header(headers, "if-none-match").to_owned();
     let reads = prepared_storage::TrackReads::new(&root, shares, false);
     let has_nas = reads.needs_nas();
     let operation = move || {
@@ -1586,7 +1722,7 @@ async fn tracks(
         ))
     };
     Ok(tracks_answer_response(
-        run_tracks(&app, has_nas, operation).await?,
+        run_tracks(app, has_nas, operation).await?,
     ))
 }
 async fn run_tracks(
@@ -1804,7 +1940,18 @@ async fn thumbnail(
         if meta["prepared_stale"] == true {
             return Err(missing("not_found"));
         }
-        let file = open_prepared_nas(&app, &target, &id, "thumbnail.jpg".into()).await?;
+        let file = match open_prepared_nas(&app, &target, &id, "thumbnail.jpg".into()).await {
+            // Replaced and removed since its location was read: the picture went to the new one.
+            Err(e) if e.0 == StatusCode::NOT_FOUND => {
+                match prepared_storage::location(&app.store.meta(&id).await?)? {
+                    Some(now) if now != target => {
+                        open_prepared_nas(&app, &now, &id, "thumbnail.jpg".into()).await?
+                    }
+                    _ => return Err(e),
+                }
+            }
+            file => file?,
+        };
         serve_nas_file(&app, file, request, "image/jpeg").await?
     } else {
         let path = folder.join("prepared/thumbnail.jpg");

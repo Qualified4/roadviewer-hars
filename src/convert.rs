@@ -55,6 +55,177 @@ pub const KEPT_PREVIOUS: &str = "kept-previous.json";
 /// the publication neither moves those MP4s nor deletes their originals.
 pub const CARRIED_PREVIOUS: &str = "carried-previous.json";
 
+/// Names the generation of a data-only conversion: the replay data is made again from the log
+/// alone, and the published result (`PREPARED_DIR`) describes the videos, which are not opened.
+pub const DATA_ONLY: &str = "HARS_DATA_ONLY";
+/// Left in the staging directory by a data-only conversion that cannot tie the new data to the
+/// published videos: `{"reason": ...}`. Nothing of the published result changes.
+pub const REFUSED: &str = "data-refused.json";
+/// How far the same instant may lie apart in the published result and the new one. Published
+/// times are rounded to a microsecond; a difference above this is another time origin.
+const SAME_INSTANT: f64 = 0.001;
+const LOG_CUT: &str = "로그 파일 끝";
+const NO_VIDEO: &str = "재생 가능한 영상이 없어 도로 형태만 표시합니다.";
+
+/// The published result a data-only conversion replaces the data of.
+struct Published {
+    summary: Value,
+    times: logs::ReplayTimes,
+    warnings: Vec<String>,
+    last_bookmark: f64,
+}
+impl Published {
+    async fn read(recording: &Path, meta: &Value) -> anyhow::Result<Self> {
+        let prepared = previous_dir(recording);
+        let summary: Value = store::read_json(&prepared.join("summary.json")).await?;
+        let times = tokio::task::spawn_blocking(move || logs::replay_times(&prepared)).await??;
+        let warnings = [&meta["warnings"], &summary["warnings"]]
+            .into_iter()
+            .find_map(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            // What the log itself says is said again by this reading of it.
+            .filter(|w| !w.starts_with(LOG_CUT) && *w != NO_VIDEO)
+            .map(str::to_owned)
+            .collect();
+        let last_bookmark = meta["bookmarks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|b| b["time"].as_f64())
+            .fold(0., f64::max);
+        Ok(Self {
+            summary,
+            times,
+            warnings,
+            last_bookmark,
+        })
+    }
+
+    /// The published cameras with their `start` counted from this log's origin, or why the log
+    /// does not confirm them. The videos are not read, so only what the log and the published
+    /// entries say about each other is checked.
+    fn videos(
+        &self,
+        decoded: &logs::Decoded,
+        origin: f64,
+    ) -> Result<BTreeMap<String, Value>, &'static str> {
+        let log_start = self
+            .times
+            .log_start
+            .filter(|v| v.is_finite())
+            .ok_or("published time origin unknown")?;
+        let mut out = BTreeMap::new();
+        for (name, entry) in self.summary["videos"].as_object().into_iter().flatten() {
+            let (.., topic) = CAMERAS
+                .iter()
+                .find(|c| c.0 == name)
+                .ok_or("unknown published camera")?;
+            let finite = |key: &str| entry[key].as_f64().filter(|v| v.is_finite());
+            let (Some(start), Some(duration), Some(frames)) = (
+                finite("start"),
+                finite("duration"),
+                entry["frames"].as_u64(),
+            ) else {
+                return Err("published video entry incomplete");
+            };
+            let mut rows = decoded
+                .streams
+                .get(*topic)
+                .map(|r| r.iter().map(|r| &r.value).collect::<Vec<_>>())
+                .unwrap_or_default();
+            rows.sort_by_key(|r| r["segmentId"].as_u64().unwrap_or(u64::MAX));
+            if rows.is_empty()
+                || !rows
+                    .iter()
+                    .enumerate()
+                    .all(|(i, r)| r["segmentId"].as_u64() == Some(i as u64))
+            {
+                return Err("camera frame index not contiguous");
+            }
+            let eofs = rows
+                .iter()
+                .map(|r| r["timestampEof"].as_u64())
+                .collect::<Option<Vec<_>>>()
+                .filter(|t| t[0] > 0 && t.windows(2).all(|w| w[1] > w[0]))
+                .ok_or("camera frame times not increasing")?;
+            let trimmed = entry["trimmed"] == true || entry["reversible"] == false;
+            let expected = if trimmed {
+                (entry["trim"]["keptFrames"].as_u64() == Some(frames))
+                    .then(|| entry["trim"]["logFrames"].as_u64())
+                    .flatten()
+                    .ok_or("trimmed video without its frame counts")?
+            } else {
+                frames
+            };
+            if frames == 0 || expected != eofs.len() as u64 || frames > expected {
+                return Err("camera frame count changed");
+            }
+            let raw = eofs[0] as f64 / 1e9 - origin;
+            // Also refuses an MP4 whose first timestamp is not zero: its offset was measured on
+            // the video and is recorded nowhere.
+            if (start - log_start - raw).abs() > SAME_INSTANT {
+                return Err("video start differs");
+            }
+            let shown = (eofs[frames as usize - 1] - eofs[0]) as f64 / 1e9;
+            if duration + SAME_INSTANT < shown {
+                return Err("video duration differs");
+            }
+            let mut entry = entry.clone();
+            entry["start"] = json!(raw);
+            out.insert(name.clone(), entry);
+        }
+        Ok(out)
+    }
+
+    /// The new timeline must start at the published one's instant and cover what it covered.
+    fn same_timeline(
+        &self,
+        zero: f64,
+        log_start: f64,
+        duration: f64,
+        has_video: bool,
+    ) -> Result<(), &'static str> {
+        let published_zero = self
+            .times
+            .timeline_started_at
+            .zip(self.summary["started_at"].as_f64())
+            .zip(self.summary["first_mono"].as_u64())
+            .map(|((zero, wall), mono)| zero - wall + mono as f64 / 1e9);
+        match published_zero {
+            Some(published) if (published - zero).abs() > SAME_INSTANT => {
+                return Err("time origin differs");
+            }
+            None if !has_video => return Err("published time origin unknown"),
+            _ => {}
+        }
+        if self
+            .times
+            .log_start
+            .is_none_or(|v| (v - log_start).abs() > SAME_INSTANT)
+        {
+            return Err("log start differs");
+        }
+        if self
+            .times
+            .duration
+            .is_none_or(|v| duration + SAME_INSTANT < v)
+            || self.last_bookmark > duration + SAME_INSTANT
+        {
+            return Err("recording became shorter");
+        }
+        Ok(())
+    }
+}
+async fn refuse(dest: &Path, reason: &str) -> anyhow::Error {
+    let written = store::atomic_json(&dest.join(REFUSED), &json!({"reason": reason})).await;
+    match written {
+        Ok(()) => anyhow::anyhow!("data-only conversion refused: {reason}"),
+        Err(e) => anyhow::Error::new(e).context("data-only refusal not recorded"),
+    }
+}
+
 /// A camera of the published result taken into this conversion's result as it is: its summary
 /// entry, the published conversion's log start (its entry's `start` is relative to that), and
 /// the local MP4 the new result plays, if any (an archived one is played from the archive).
@@ -443,7 +614,30 @@ pub async fn prepare(
     let log_truncated = decoded.truncated.is_some();
     let mut playable = BTreeMap::new();
     let mut carried = Vec::new();
-    for (index, (name, raw, mp4, topic)) in CAMERAS.iter().enumerate() {
+    let data_only = std::env::var(DATA_ONLY).ok();
+    let mut published = None;
+    if data_only.is_some() {
+        crate::fault::point("data_only_decoded");
+        let previous = match Published::read(&recording, &meta).await {
+            Ok(previous) => previous,
+            Err(e) => {
+                tracing::warn!(reason = %format!("{e:#}"), "data_only_published_unreadable");
+                return Err(refuse(&dest, "published result unreadable").await);
+            }
+        };
+        match previous.videos(&decoded, origin) {
+            Ok(entries) => videos = entries,
+            Err(reason) => return Err(refuse(&dest, reason).await),
+        }
+        warnings.extend(previous.warnings.iter().cloned());
+        published = Some(previous);
+    }
+    let cameras = if data_only.is_some() {
+        &[][..]
+    } else {
+        &CAMERAS[..]
+    };
+    for (index, (name, raw, mp4, topic)) in cameras.iter().enumerate() {
         let a = input(&source, raw);
         let b = input(&source, mp4);
         let (path, kind) = if a.is_file() {
@@ -566,7 +760,7 @@ pub async fn prepare(
         }
     }
     if videos.is_empty() {
-        warnings.push("재생 가능한 영상이 없어 도로 형태만 표시합니다.".to_owned());
+        warnings.push(NO_VIDEO.to_owned());
     }
     if !carried.is_empty() {
         store::atomic_json(
@@ -631,7 +825,15 @@ pub async fn prepare(
         .values()
         .map(|v| v["start"].as_f64().unwrap() + v["duration"].as_f64().unwrap())
         .fold(log_end, f64::max);
+    if let Some(published) = &published
+        && let Err(reason) =
+            published.same_timeline(origin + start, log_start, duration, !videos.is_empty())
+    {
+        return Err(refuse(&dest, reason).await);
+    }
     let telemetry_origin = origin - log_start;
+    // The log and its time stay the same when it is read again; its generation tells the results apart.
+    let key = data_only.unwrap_or_else(|| store::sha(cache_seed)[..20].to_owned());
     progress("telemetry_build", 0.);
     let target = dest.clone();
     let label = label.clone();
@@ -656,7 +858,7 @@ pub async fn prepare(
         let counts=std::mem::take(&mut decoded.counts);
         drop(decoded);
         let fcw_events = replay::fcw_events(&frames);
-        let mut data=json!({"route":label,"key":&store::sha(cache_seed)[..20],"duration":duration,"logStart":log_start,"logEnd":log_end,"video":video,"videos":videos,"defaultVideo":default_video,"warnings":warnings,"counts":counts});
+        let mut data=json!({"route":label,"key":key,"duration":duration,"logStart":log_start,"logEnd":log_end,"video":video,"videos":videos,"defaultVideo":default_video,"warnings":warnings,"counts":counts});
         // started_at describes the first log event. Replay zero can instead be a camera frame.
         if let (Some(wall), Some(mono)) = (summary["started_at"].as_f64(), summary["first_mono"].as_u64()) {
             data["timelineStartedAt"] = json!(replay::r(wall + (origin + start - mono as f64 / 1e9), 6));
@@ -693,4 +895,105 @@ pub async fn prepare(
     store::atomic_json(&dest.join("summary.json"), &summary).await?;
     progress("summary_save", 100.);
     Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EOF: u64 = 10_000_000_000;
+    const STEP: u64 = 50_000_000;
+    fn log(topic: &str, frames: u64) -> logs::Decoded {
+        let rows = (0..frames)
+            .map(|i| logs::Sample {
+                stamp: EOF + i * STEP,
+                valid: true,
+                value: json!({"segmentId":i,"timestampEof":EOF + i * STEP}),
+            })
+            .collect();
+        logs::Decoded {
+            streams: [(topic.to_owned(), rows)].into(),
+            ..Default::default()
+        }
+    }
+    fn published(videos: Value) -> Published {
+        Published {
+            summary: json!({"videos":videos,"started_at":1000.0,"first_mono":8_000_000_000u64}),
+            times: logs::ReplayTimes {
+                log_start: Some(0.25),
+                duration: Some(1.25),
+                timeline_started_at: Some(1002.0),
+            },
+            warnings: vec![],
+            last_bookmark: 1.0,
+        }
+    }
+    // The log starts 0.25 s after the first frame, which is the published zero.
+    const ORIGIN: f64 = 10.25;
+    fn front() -> Value {
+        json!({"start":0.0,"duration":1.0,"frames":20})
+    }
+
+    #[test]
+    fn a_published_camera_is_taken_over_only_where_the_log_confirms_it() {
+        let topic = "roadEncodeIdx";
+        let check = |entry: Value, log: &logs::Decoded| {
+            published(json!({"front":entry})).videos(log, ORIGIN)
+        };
+        let with = |key: &str, value: Value| {
+            let mut entry = front();
+            entry[key] = value;
+            entry
+        };
+        let whole = log(topic, 20);
+        let videos = check(front(), &whole).unwrap();
+        assert!((videos["front"]["start"].as_f64().unwrap() + 0.25).abs() < 1e-9);
+        assert_eq!(videos["front"]["frames"], 20);
+        // An MP4 whose first timestamp was 20 ms: that offset is recorded nowhere.
+        assert!(check(with("start", json!(-0.02)), &whole).is_err());
+        assert!(check(with("frames", json!(19)), &whole).is_err());
+        assert!(check(with("duration", json!(0.5)), &whole).is_err());
+        assert!(check(with("duration", Value::Null), &whole).is_err());
+        assert!(check(front(), &log("qRoadEncodeIdx", 20)).is_err());
+        // A trimmed video shows fewer frames than its log, by the numbers it was trimmed with.
+        let trimmed = |kept: u64, logged: u64| {
+            json!({"start":0.0,"duration":1.0,"frames":18,"trimmed":true,"reversible":false,
+                "trim":{"keptFrames":kept,"logFrames":logged}})
+        };
+        assert!(check(trimmed(18, 20), &whole).is_ok());
+        assert!(check(trimmed(18, 19), &whole).is_err());
+        assert!(check(trimmed(17, 20), &whole).is_err());
+        assert!(check(with("trimmed", json!(true)), &whole).is_err());
+        // A row lost in the middle, and times that do not increase.
+        let mut gap = log(topic, 21);
+        gap.streams.get_mut(topic).unwrap().remove(7);
+        assert!(check(front(), &gap).is_err());
+        let mut back = log(topic, 20);
+        back.streams.get_mut(topic).unwrap()[5].value["timestampEof"] = json!(EOF);
+        assert!(check(front(), &back).is_err());
+        let mut unknown = published(json!({"front":front()}));
+        unknown.times.log_start = None;
+        assert!(unknown.videos(&whole, ORIGIN).is_err());
+    }
+
+    #[test]
+    fn the_new_timeline_starts_where_the_published_one_did_and_covers_it() {
+        let whole = published(json!({}));
+        let check = |p: &Published, zero, log_start, duration, video| {
+            p.same_timeline(zero, log_start, duration, video)
+        };
+        assert_eq!(check(&whole, 10., 0.25, 1.25, true), Ok(()));
+        assert_eq!(check(&whole, 10., 0.25, 1.5, false), Ok(()));
+        assert!(check(&whole, 10.01, 0.25, 1.25, true).is_err());
+        assert!(check(&whole, 10., 0.26, 1.25, true).is_err());
+        assert!(check(&whole, 10., 0.25, 1.2, true).is_err());
+        let mut bookmarked = published(json!({}));
+        bookmarked.last_bookmark = 1.4;
+        assert!(check(&bookmarked, 10., 0.25, 1.25, true).is_err());
+        // Without a video only the recorded clock ties the two together.
+        let mut unknown = published(json!({}));
+        unknown.times.timeline_started_at = None;
+        assert_eq!(check(&unknown, 10., 0.25, 1.25, true), Ok(()));
+        assert!(check(&unknown, 10., 0.25, 1.25, false).is_err());
+    }
 }

@@ -207,7 +207,12 @@ impl RecordFacts {
         Self {
             route: route_key(meta),
             uploaded: meta["uploaded"].as_f64().unwrap_or(0.),
-            status: meta["status"].as_str().unwrap_or_default().to_owned(),
+            // A data-only conversion leaves the recording `ready`; its files are in use all the same.
+            status: if crate::reparse::running(meta) {
+                "processing".to_owned()
+            } else {
+                meta["status"].as_str().unwrap_or_default().to_owned()
+            },
             pinned: pinned.contains(&id),
             bytes,
             remote_refs: has_remote_refs(meta),

@@ -257,3 +257,66 @@ async fn converting_again_keeps_the_only_copy_of_each_camera() {
         (StatusCode::CONFLICT, json!("media_corrupt"))
     );
 }
+
+#[tokio::test]
+async fn a_data_refresh_reads_only_the_log_and_tells_gone_damaged_and_away_apart() {
+    use media_read::{LogInput, log_input};
+    let e = Env::new().await;
+    e.use_drive(json!({"archive_mode": "move", "archive_allow_local_delete": true}))
+        .await;
+    let log = data(300, 40);
+    let id = moved(&e, &data(4000, 41), &log).await;
+    let folder = e.root.join(&id);
+    let meta = e.meta(&id).await;
+    let read = async |meta: &Value| {
+        e.a().backend().invalidate();
+        log_input(e.a(), &folder, &id, meta).await
+    };
+    let (video, _) = e.drive_file(&id, "fcamera.hevc").unwrap();
+    let (file, original) = e.drive_file(&id, "rlog.zst").unwrap();
+    let mark = e.fake.mark();
+    let LogInput::Ready { path, staged } = read(&meta).await else {
+        panic!("the log is there");
+    };
+    assert_eq!(std::fs::read(&path).unwrap(), log);
+    assert!(path.starts_with(folder.join(".staging")));
+    assert!(
+        e.fake
+            .requests(mark)
+            .iter()
+            .all(|r| !r.path.contains(&video)),
+        "no camera is asked for"
+    );
+    staged.unwrap().remove().await;
+    assert!(!folder.join(".staging").exists());
+
+    // What the index knows must agree with itself and with the content.
+    let mut other = meta.clone();
+    other["content_hashes"]["rlog.zst"]["sha256"] = json!("0".repeat(64));
+    assert!(matches!(read(&other).await, LogInput::Corrupt));
+    let mut unknown = meta.clone();
+    unknown["content_hashes"] = json!({});
+    unknown["storage"]["rlog.zst"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sha256");
+    assert!(matches!(read(&unknown).await, LogInput::Unverifiable));
+
+    // Damaged on Drive: settled at once, not waited for.
+    let mut damaged = original.clone();
+    damaged.content = data(299, 42);
+    e.fake.put(&file, damaged);
+    assert!(matches!(read(&meta).await, LogInput::Corrupt));
+    let mut trashed = original.clone();
+    trashed.trashed = true;
+    e.fake.put(&file, trashed);
+    assert!(matches!(read(&meta).await, LogInput::Missing));
+    e.fake.st().files.remove(&file);
+    assert!(matches!(read(&meta).await, LogInput::Missing));
+    assert!(!folder.join(".staging").exists());
+
+    // Another backend took over: the file may well be there, nobody can tell now.
+    e.fake.put(&file, original);
+    e.use_nas(json!({"archive_nas_margin_mb": 0})).await;
+    assert!(matches!(read(&meta).await, LogInput::Wait));
+}

@@ -119,7 +119,7 @@ pub async fn delete_log(
         &[],
         "manual",
         |m, _| {
-            if m["status"] == "processing" {
+            if m["status"] == "processing" || crate::reparse::running(m) {
                 storage::Judgement::KeepAll
             } else {
                 storage::Judgement::Delete
@@ -154,6 +154,16 @@ async fn refusal(app: &App, id: &str, skip_pinned: bool) -> Result<Option<Json<V
 }
 
 async fn stop_conversion(app: &App, id: &str) -> Result<()> {
+    {
+        // A waiting data-only conversion would otherwise start between here and the deletion.
+        let lock = app.store.record_lock(id).await;
+        let _guard = lock.lock().await;
+        let mut meta = app.store.meta(id).await?;
+        if meta["reparse"].get("job").is_some() {
+            crate::reparse::supersede(&mut meta);
+            app.store.save_meta(meta).await?;
+        }
+    }
     if !app.jobs.busy(id).await {
         return Ok(());
     }

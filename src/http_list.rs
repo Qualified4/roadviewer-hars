@@ -150,6 +150,7 @@ pub(crate) async fn list(
     let pins = crate::storage::pins(&crate::storage::load_settings(&app.store.root).await?);
     let settings = app.store.processing.read().await.clone();
     let progress = app.jobs.progress.read().await.clone();
+    let refresh_wait = app.jobs.reparse.waiting();
     let metas = app.store.records.read().await.clone();
     let share = if metas.values().any(http_archive::touched) {
         Some(http_archive::list_state(&app.archive).await)
@@ -184,6 +185,9 @@ pub(crate) async fn list(
             "concurrency": settings["concurrency"], "auto_convert": settings["auto_convert"],
             "keep_original_video": settings["keep_original_video"]
         });
+        if let Some(wait) = refresh_wait {
+            value["data_refresh_wait"] = json!(wait);
+        }
         value["logs"] = Value::Array(logs.into_iter().map(Value::Object).collect());
         if summary {
             value["view"] = json!("summary");

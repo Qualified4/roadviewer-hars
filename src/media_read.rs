@@ -377,6 +377,89 @@ pub async fn conversion_inputs(archive: &Archive, folder: &Path, id: &str, meta:
     }
 }
 
+/// A recording's original log for a data-only conversion. No other file of it is resolved.
+#[derive(Debug)]
+pub enum LogInput {
+    /// Verified against the recorded size and SHA-256; `staged` is a copy the caller drops.
+    Ready {
+        path: PathBuf,
+        staged: Option<Temporary>,
+    },
+    Missing,
+    Corrupt,
+    /// Nothing recorded says what the log's content must be.
+    Unverifiable,
+    /// The storage cannot answer now.
+    Wait,
+    /// No room to stage the log.
+    Space,
+}
+
+pub async fn log_input(archive: &Archive, folder: &Path, id: &str, meta: &Value) -> LogInput {
+    const LOG: &str = "rlog.zst";
+    let (found, state) = archive.resolve(id, meta, LOG).await;
+    // Settled before anything that waits: a damaged Drive file still resolves to a remote one.
+    match state {
+        "missing" => return LogInput::Missing,
+        "corrupt" => return LogInput::Corrupt,
+        "available" => {}
+        _ => return LogInput::Wait,
+    }
+    let entry = index::entry(meta, LOG);
+    let remote = index::remote(meta, LOG);
+    let recorded = index::known_hash(meta, LOG);
+    // A local file answers for itself: its remote copy may be the damaged one (`remote_mismatch`).
+    let copy = remote.filter(|_| matches!(found, Resolved::Remote(_)));
+    let mut hashes = recorded
+        .iter()
+        .map(|(_, sha)| sha.as_str())
+        .chain(entry["sha256"].as_str())
+        .chain(copy.iter().filter_map(|b| b["sha256"].as_str()))
+        .filter(|sha| !sha.is_empty());
+    let Some(sha) = hashes.next().map(str::to_owned) else {
+        return LogInput::Unverifiable;
+    };
+    if hashes.any(|other| other != sha) {
+        return LogInput::Corrupt;
+    }
+    let size = recorded
+        .and_then(|(size, _)| size)
+        .or_else(|| entry["bytes"].as_u64());
+    let (path, staged) = match found {
+        Resolved::Local(path) => (path, None),
+        Resolved::Remote(file) => match stage(archive, folder, &file).await {
+            Ok(copy) => (copy.path().to_owned(), Some(copy)),
+            Err(e) => {
+                return match e.code {
+                    "not_found" => LogInput::Missing,
+                    "media_corrupt" => LogInput::Corrupt,
+                    "insufficient_disk_space" => LogInput::Space,
+                    _ => LogInput::Wait,
+                };
+            }
+        },
+        Resolved::Nothing => return LogInput::Missing,
+    };
+    let matches = match tokio::fs::metadata(&path).await {
+        Ok(m) if size.is_some_and(|size| size != m.len()) => Ok(false),
+        Ok(_) => crate::upload::file_hash(&path).await.map(|h| h == sha),
+        Err(e) => Err(e),
+    };
+    match matches {
+        Ok(true) => LogInput::Ready { path, staged },
+        outcome => {
+            if let Some(copy) = staged {
+                copy.remove().await;
+            }
+            match outcome {
+                Ok(_) => LogInput::Corrupt,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => LogInput::Missing,
+                Err(_) => LogInput::Wait,
+            }
+        }
+    }
+}
+
 /// Python `cleanup_uploads(startup=True)`: copies of remote files left by an interrupted download or conversion.
 pub fn cleanup_staging(root: &Path) -> std::io::Result<()> {
     for entry in std::fs::read_dir(root)? {

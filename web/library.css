@@ -581,6 +581,10 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
 .log-storage{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:4px;font-size:12px;color:var(--muted)}
 .log-storage .storage-summary svg{width:13px;height:13px}
 .log-storage .storage-parts{margin:0}
+.data-refresh{display:flex;align-items:center;gap:8px;margin:0 0 12px;padding:4px 8px 4px 12px;border:1px solid var(--line);border-radius:12px;font-size:12px;color:var(--muted)}
+.data-refresh[hidden]{display:none}
+.data-refresh p{flex:1;min-width:0;margin:0;line-height:1.6;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.data-refresh button{flex:none;min-width:44px;min-height:44px;padding:0 12px;font-size:12px}
 .log-error{margin-top:6px;font-size:12px;color:var(--danger-text);overflow-wrap:anywhere}
 .state{display:inline-flex;align-items:center;gap:6px;max-width:100%;font-size:12px;font-weight:500;line-height:1.5;color:var(--muted)}
 .state:not(.state-processing)::before{content:"";width:7px;height:7px;flex:none;border-radius:50%;background:var(--unconverted)}
@@ -720,7 +724,7 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
 .bulk-buttons,.bulk-destructive,.bulk-extra{display:flex;align-items:center;gap:4px}
 .bulk-buttons,.bulk-destructive{padding-left:10px;border-left:1px solid var(--line-strong)}
 .bulk-extra{gap:10px}.bulk-destructive{flex:none}
-#bulkExport,#bulkRemove,#bulkDelete,#bulkClose{border-color:transparent;background:transparent;box-shadow:none}#bulkDelete{color:var(--danger-text)}
+#bulkReparse,#bulkExport,#bulkRemove,#bulkDelete,#bulkClose{border-color:transparent;background:transparent;box-shadow:none}#bulkDelete{color:var(--danger-text)}
 #bulkOpen[aria-pressed=true]{background:var(--accent-soft);border-color:transparent;box-shadow:inset 0 0 0 1px var(--accent-line);color:var(--accent-text)}
 .bulk-pin-option{position:relative;flex:none}
 .bulk-pin-option input{width:16px;height:16px;margin:0;accent-color:var(--danger);cursor:pointer}
@@ -733,7 +737,7 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
 #panel-logs:not(.selection-mode) #bulkDismiss{display:block;flex:none;width:44px;font-size:22px;padding:0}
 .bulk-download{position:static}.bulk-download-menu{position:absolute;bottom:calc(100% + 8px);left:0;width:330px;max-width:100%;max-height:min(340px,calc(100dvh - 200px));overflow:auto;z-index:2;padding:8px;border:1px solid var(--line);border-radius:14px;background:var(--pop);box-shadow:var(--pop-shadow)}
 .bulk-download-menu p{margin:8px;font-size:12px;color:var(--muted)}.bulk-download-menu a{display:flex;flex-direction:column;justify-content:center;gap:3px;min-height:52px;padding:8px 12px;border-radius:8px;color:var(--text);font-size:14px;text-decoration:none}.bulk-download-menu a small{color:var(--muted);font-size:12px}.bulk-download-menu a:hover{background:var(--well)}
-@media(hover:hover) and (pointer:fine){#bulkExport:hover:enabled,#bulkRemove:hover:enabled,#bulkClose:hover:enabled{background:var(--hover)}#bulkDelete:hover:enabled{background:var(--danger-soft)}}
+@media(hover:hover) and (pointer:fine){#bulkReparse:hover:enabled,#bulkExport:hover:enabled,#bulkRemove:hover:enabled,#bulkClose:hover:enabled{background:var(--hover)}#bulkDelete:hover:enabled{background:var(--danger-soft)}}
 @media(max-width:1099px){
  .bulk-bar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 8px;padding:4px 10px}
  .bulk-selection-head{gap:10px;justify-content:space-between}.bulk-selection-head #bulkCount{font-size:12px}
@@ -742,7 +746,7 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
  .bulk-buttons button{width:100%;padding:0 8px}.bulk-buttons #bulkMore{display:block}
  .bulk-extra{display:none;position:absolute;right:0;bottom:calc(100% + 8px);width:260px;max-width:100%;z-index:2;padding:8px;border:1px solid var(--line-strong);border-radius:12px;background:var(--pop);box-shadow:var(--pop-shadow)}
  .bulk-extra.is-expanded{display:flex;flex-direction:column;align-items:stretch;gap:0}.bulk-destructive{flex-direction:column;align-items:stretch;padding:0;border:0}
- .bulk-destructive button,#bulkExport{text-align:left}.bulk-pin-option{padding:0 10px;border-top:1px solid var(--line)}
+ .bulk-destructive button,#bulkReparse,#bulkExport{text-align:left}.bulk-pin-option{padding:0 10px;border-top:1px solid var(--line)}
  .bulk-pin-option label{font-size:13px}.bulk-pin-option #bulkPinHint{right:0;bottom:100%}
 }
 @media(max-width:719px){
