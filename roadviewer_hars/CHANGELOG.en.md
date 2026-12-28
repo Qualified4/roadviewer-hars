@@ -1,3 +1,8 @@
+## 2.9.1
+
+- **Restored wheel arc, slim vertical accel slider & legend**: Restored the `2.8.37` outer steering arc (actual dot / target ring), slim vertical accel/decel slider, and mini `Actual / Target` legend in the Steering & Longitudinal card, paired with spacious full-width 3-axis steering gauges below.
+- **Full-width 5-row lead, speed & accel comparison**: Organized lead distance, lead/ego speed (shared speed axis), and lead/ego acceleration (shared center-zero axis) into 5 full-width rows with a clean 3-column `Plan / Cmd / Output` footer.
+
 ## 2.9.0
 
 - **Live tab bidirectional steering & longitudinal gauges**: Added a vertical ego accel/decel gauge beside the rotating steering wheel and replaced the 6-row text table with 3 center-zero horizontal bidirectional gauges (steering angle, lateral accel, torque) showing actual fill bars and target ticks (removed redundant arc dots and vertical torque bar).
