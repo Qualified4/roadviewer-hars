@@ -1262,38 +1262,58 @@ button.fcw-jump{display:inline-flex;align-items:center;gap:5px;min-height:28px;p
 .live-grid{display:grid;gap:8px}
 .live-grid section{padding:8px 12px;border-radius:12px;background:var(--well)}
 .live-grid h3{display:flex;align-items:center;justify-content:space-between;margin:0 0 4px;font-size:15px;line-height:20px}
-.live-grid h3 span,.live-grid dt,.live-scale,#liveStatus{color:var(--muted);font-size:12px;font-weight:500}
+.live-grid h3 span,.live-grid dt,.live-accel,#liveStatus{color:var(--muted);font-size:12px;font-weight:500}
 .live-grid h3 .intervening{color:var(--takeover-text)}
-.live-steering{display:grid;grid-template-columns:44% 1fr;gap:12px;align-items:center}
-.live-steering svg{width:100%;max-height:160px;justify-self:center}
-.live-steering circle[data-live],.live-steering g[data-live]{transform-origin:60px 60px}
-.live-steering g[data-live]{will-change:transform}
+.live-steering{display:grid;grid-template-columns:23% auto 1fr;gap:12px;align-items:center}
+.live-steering svg{width:100%;max-height:112px;justify-self:center}
+.live-steering g[data-live]{transform-origin:46px 46px;will-change:transform}
+.live-gauges{display:grid;gap:10px;min-width:0}
+.live-gauge{display:grid;grid-template-columns:auto 1fr minmax(74px,auto);align-items:baseline;row-gap:5px;line-height:18px;white-space:nowrap}
+.live-gauge>span,.live-gauge>small{color:var(--muted);font-size:12px;font-weight:500}
+.live-gauge>b{padding-left:8px;font-size:14px;font-weight:600}
+.live-gauge>small{text-align:right}
+.live-gauge>small span{color:var(--chart-4);font-weight:600}
+/* A size container, so the target tick can travel in cqw or cqh with a transform alone. */
+.live-axis{grid-column:1/-1;position:relative;container-type:inline-size;height:7px}
+.live-axis i{position:absolute;inset:0;width:auto;height:auto;margin:0;overflow:hidden;border-radius:4px;background:var(--line-strong)}
+.live-axis i b{position:absolute;inset:0 0 0 50%;transform:scaleX(0);transform-origin:left;background:var(--text)}
+.live-axis:after{content:"";position:absolute;inset:-2px auto -2px calc(50% - .5px);width:1px;background:var(--muted)}
+.live-axis u{position:absolute;z-index:1;inset:-3px auto -3px calc(50% - 1.5px);width:3px;border-radius:2px;background:var(--chart-4);box-shadow:0 0 0 1.5px var(--well);visibility:hidden}
+.live-accel{align-self:stretch;display:flex;flex-direction:column;align-items:center;gap:4px;line-height:14px}
+.live-accel .live-axis{flex:1;width:9px;height:auto;container-type:size}
+.live-accel .live-axis i b{inset:0 0 50%;transform:scaleY(0);transform-origin:bottom}
+.live-accel .live-axis:after{inset:calc(50% - .5px) -3px auto;width:auto;height:1px}
+.live-accel .live-axis u{inset:calc(50% - 1.5px) -4px auto;width:auto;height:3px}
 .live-grid dl,.live-grid dd{margin:0}
 .live-grid dl{display:grid;line-height:19px}
 .live-grid dd,.live-pedals b{font-size:14px;font-weight:600;white-space:nowrap;text-align:right}
-.live-steer dl{grid-template-columns:auto 1fr}
-.live-steer dd:nth-child(4n){color:var(--chart-4)}
 .live-pedals>div{display:grid;grid-template-columns:20% 1fr 16% 25%;align-items:center;line-height:24px}
 .live-pedals b{position:relative}
 .live-pedals b:first-of-type{margin-right:16px}
 .live-pedals i,.live-pedals b:before{content:"";position:absolute;inset:auto 0 0;height:2px;background:var(--line-strong)}
 .live-pedals i{width:auto;background:var(--chart-4);transform-origin:left}
-.live-long dl{grid-template-columns:repeat(4,1fr);text-align:center}
-.live-long dd{grid-row:2;text-align:center;font-size:16px}
-.live-scale{display:flex;align-items:center;gap:8px;margin-bottom:4px}
-.live-scale i{position:relative;flex:1;height:6px;background:var(--line-strong);border-radius:4px}
-.live-scale b{position:absolute;inset:0 0 0 50%;transform-origin:left;background:var(--chart-4)}
-.live-scale i:after{content:"";position:absolute;inset:-4px auto -4px 50%;width:1px;background:var(--text)}
+.live-long header{display:flex;align-items:center;justify-content:space-between;margin-bottom:4px}
+.live-long header h3{margin:0}
+.live-long dl{display:flex;align-items:baseline;gap:4px}
+.live-long dd+dt{margin-left:8px}
+.live-pair{display:grid;grid-template-columns:1fr 1fr;gap:6px 16px}
+.live-pair .live-gauge{grid-template-columns:auto 1fr}
+.live-pair .live-gauge>b{text-align:right}
+.live-distance i b{inset:0;transform-origin:left}
+.live-distance:after{content:none}
+.live-long [data-live=command]{color:var(--chart-4)}
 #liveStatus:not(:empty){padding:8px}
 @container (max-width:340px){
  .live-grid section{padding:8px}
- .live-steering{grid-template-columns:40% 1fr;gap:8px}
+ .live-steering{grid-template-columns:19% auto 1fr;gap:8px}
+ .live-gauge{grid-template-columns:auto 1fr auto}
+ .live-pair{column-gap:12px}
+ .live-gauge>b{font-size:13px;padding-left:6px}
  .live-grid dd,.live-pedals b{font-size:13px}
 }
 @media(max-width:719px){
  .live-grid{gap:4px}
  .live-grid section{padding-block:4px}
- .live-steering svg{max-height:112px}
 }
 @container (min-width:560px){
  .live-grid{grid-template-columns:1fr 1fr;row-gap:4px}
@@ -1302,10 +1322,7 @@ button.fcw-jump{display:inline-flex;align-items:center;gap:5px;min-height:28px;p
  .live-grid section{padding-block:4px}
  .live-grid h3{margin:0}
  .live-pedals>div{line-height:20px}
- .live-long h3{float:left;margin-right:12px;gap:4px}
- .live-scale{height:20px;margin-bottom:0}
  .live-grid dl{line-height:18px}
- .live-steering svg{max-height:112px}
 }
 /* Shared colours keep each seek interval and its legend sample in sync. */
 .playback [data-event=signal]{--event-color:light-dark(#ad426f,#db82a8)}

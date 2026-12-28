@@ -71,8 +71,46 @@
    const pick={distance:frame=>frame.selected?.x,target:road,gap:frame=>frame.gapTarget>0?frame.gapTarget:null}[source.key],frames=data?.frames||[];
    result={times:frames.map(frame=>frame.t),values:frames.map(frame=>{const value=frame.valid?pick(frame):null;return Number.isFinite(value)?Math.round(value*10)/10:null})};
   }
+  if(payload&&source.topic==='liveLead'){
+   const frames=data?.frames||[],times=frames.map(frame=>frame.t),leads=frames.map(frame=>frame.valid?leadOf(frame):null);
+   const values={present:()=>frames.map((frame,i)=>frame.valid?!!leads[i]:null),distance:()=>leads.map(lead=>lead?lead.x:null),accel:()=>leadAcceleration(times,leads)}[source.key]();
+   result={times,values};
+  }
   if(source.fallback&&!result.values.some(valid))result=series(source.fallback);
   if(payload)seriesCache.set(cacheKey,result);return result;
+ }
+ // The car ahead for the live tab: the radarState lead, else a model lead likely enough to be real (the model always
+ // lists one). `id` names the source of the speed, so that two cars or two sensors are never differentiated together.
+ function leadOf(frame){
+  const {selected,egoSpeedKph:ego}=frame,model=frame.leads?.[0];
+  if(Number.isFinite(selected?.x)){
+   const speed=Number.isFinite(selected.vRel)&&Number.isFinite(ego)?ego/3.6+selected.vRel:null;
+   return {x:selected.x,speed,id:'selected:'+selected.trackId};
+  }
+  if(!(model?.p>=.5)||!Number.isFinite(model.x))return null;
+  return {x:model.x,speed:Number.isFinite(model.speedKph)?model.speedKph/3.6:null,id:'model'};
+ }
+ // Lead acceleration: the least-squares slope of its speed over ±0.3 s of one uninterrupted track. A track needs 0.25 s
+ // of history first, so a switch to another car reads as unknown and not as a spike.
+ function leadAcceleration(times,leads){
+  const starts=[];
+  leads.forEach((lead,i)=>{
+   const before=leads[i-1],dt=times[i]-times[i-1];
+   // Without a track id only a jump no car could make tells two cars apart (80 m/s closing, 60 m/s²).
+   const same=lead&&before&&lead.id===before.id&&dt>0&&dt<(payload?.maxGap||.15)&&lead.speed!==null&&before.speed!==null&&
+    Math.abs(lead.x-before.x)<=80*dt&&Math.abs(lead.speed-before.speed)<=60*dt;
+   starts.push(same?starts[i-1]:i);
+  });
+  return leads.map((lead,i)=>{
+   if(!lead||times[i]-times[starts[i]]<.25-1e-6)return null;
+   let from=i,to=i;
+   while(from>starts[i]&&times[i]-times[from-1]<=.3+1e-6)from--;
+   while(starts[to+1]===starts[i]&&times[to+1]-times[i]<=.3+1e-6)to++;
+   let n=0,st=0,sv=0,stt=0,stv=0;
+   for(let k=from;k<=to;k++){const dt=times[k]-times[i],v=leads[k].speed;n++;st+=dt;sv+=v;stt+=dt*dt;stv+=dt*v}
+   const spread=n*stt-st*st;
+   return n>=3&&spread>0?(n*stv-st*sv)/spread:null;
+  });
  }
  const valid=value=>typeof value==='boolean'||Number.isFinite(value);
  const initialPreviewTimes=new Set();
@@ -99,7 +137,7 @@
   const car=k=>current(cs(k)),control=k=>current(cc(k)),state=k=>current(ctl(k));
   const lat=control('latActive'),long=control('longActive');
   const active=(flag,value)=>flag===true?value:flag===false?OFF:null;
-  const speed=car('speed');
+  const speed=car('speed'),lead=k=>current(line('liveLead',k));
   function lateral(kind){
    const value=state(kind+'LateralAccel');
    if(value!==null)return value;
@@ -121,7 +159,8 @@
    lateral:lateral('actual'),targetLateral:active(lat,lateral('desired')),
    torque:active(lat,current(out('outputTorque'))),targetTorque:active(lat,control('commandTorque')),
    driver:car('steeringPressed'),gas:pedal('gas'),brake:pedal('brake'),accel:request('accel'),decel:request('decel'),
-   plan:active(long,control('plannedAcceleration')),command,output:active(long,current(out('outputAcceleration'))),actual:car('acceleration')
+   plan:active(long,control('plannedAcceleration')),command,output:active(long,current(out('outputAcceleration'))),actual:car('acceleration'),
+   speed,leadPresent:lead('present'),leadDistance:lead('distance'),leadAccel:lead('accel')
   };
  }
  const liveStatus=$('liveStatus'),retryLive=$('retryLive');
@@ -137,10 +176,23 @@
   const el=live[name];
   if(el.style.transform!==transform)el.style.transform=transform;
  }
- function marker(name,value,arc){
-  const show=Number.isFinite(value),visibility=show?'visible':'hidden';
-  if(live[name].style.visibility!==visibility)live[name].style.visibility=visibility;
-  if(show)transformLive(name,arc?'rotate('+(90*clampLive(value/3))+'deg)':'translateY('+(-44*clampLive(value))+'px)');
+ // Gauge position from -1 (full left or down) to 1 (full right or up). Curvature is positive to the right, angle and
+ // torque to the left. Compressed scales let corrections of a few degrees or tenths of m/s² still move the bar.
+ const compress=(value,full,power)=>Math.sign(value)*Math.min(1,(Math.abs(value)/full)**power);
+ const liveGauges=[
+  ['angle','targetAngle','X',value=>-compress(value,90,.6)],
+  ['lateral','targetLateral','X',value=>clampLive(value/3)],
+  ['torque','targetTorque','X',value=>-clampLive(value)],
+  ['actual','command','Y',value=>compress(value,4,.7)],
+  ['leadAccel',null,'X',value=>compress(value,4,.7)],
+  ['leadDistance',null,'X',value=>compress(Math.max(0,value),100,.6)]
+ ];
+ function gauge([actual,target,axis,position],v){
+  transformLive(actual+'Bar','scale'+axis+'('+(Number.isFinite(v[actual])?position(v[actual]):0)+')');
+  if(!target)return;
+  const tick=target+'Tick',show=Number.isFinite(v[target]),visibility=show?'visible':'hidden';
+  if(live[tick].style.visibility!==visibility)live[tick].style.visibility=visibility;
+  if(show)transformLive(tick,'translate'+axis+'('+(axis==='X'?50:-50)*position(v[target])+(axis==='X'?'cqw)':'cqh)'));
  }
  let liveAt=-Infinity;
  function renderLive(lazy){
@@ -150,19 +202,21 @@
   transformLive('wheel','rotate('+(-v.angle)+'deg)');
   const opacity=v.angle===null?'0.3':'1';
   if(live.wheel.style.opacity!==opacity)live.wheel.style.opacity=opacity;
-  marker('arc',v.lateral,true);marker('aimArc',v.targetLateral,true);
-  marker('torqueBar',v.torque,false);marker('aimBar',v.targetTorque,false);
+  for(const spec of liveGauges)gauge(spec,v);
   for(const key of ['gas','brake'])transformLive(key+'Bar','scaleX('+clampLive(v[key].percent/100)+')');
-  for(const key of ['accel','decel','actual']){
+  for(const key of ['accel','decel']){
    const scale=Number.isFinite(v[key])?clampLive(v[key]/4):0;
    transformLive(key+'Bar','scaleX('+scale+')');
   }
+  // The closer the car ahead, the stronger the bar: full strength at 0 m, 40% from 100 m.
+  const strength=(1-.6*Math.min(1,Math.max(0,v.leadDistance??100)/100)).toFixed(2);
+  if(live.leadDistanceBar.style.opacity!==strength)live.leadDistanceBar.style.opacity=strength;
   const now=performance.now();
   if(lazy===true&&now-liveAt<100)return;
   liveAt=now;
   for(const key of ['angle','targetAngle'])setTextIfChanged(live[key],directed(v[key],1,'°'));
-  // Curvature is positive to the right, angle and torque to the left.
-  for(const key of ['lateral','targetLateral'])setTextIfChanged(live[key],directed(v[key],2,' m/s²',-1));
+  setTextIfChanged(live.lateral,directed(v.lateral,2,' m/s²',-1));
+  setTextIfChanged(live.targetLateral,directed(v.targetLateral,2,'',-1));
   for(const key of ['torque','targetTorque'])setTextIfChanged(live[key],directed(v[key],0,'%',100));
   setTextIfChanged(live.driver,'운전자 조향 '+(v.driver===null?'—':v.driver?'개입':'없음'));
   live.driver.classList.toggle('intervening',v.driver===true);
@@ -170,12 +224,14 @@
    const {pressed,percent}=v[key];
    setTextIfChanged(live[key],pressed===null?'—':!pressed?'뗌':percent===null?'밟음':'밟음 '+percent.toFixed(0)+'%');
   }
-  for(const key of ['accel','decel','plan','command','output','actual']){
+  setTextIfChanged(live.egoSpeed,v.speed===null?'—':v.speed.toFixed(1)+' km/h');
+  setTextIfChanged(live.leadDistance,v.leadDistance!==null?v.leadDistance.toFixed(1)+' m':v.leadPresent===false?'앞차 없음':'—');
+  for(const key of ['accel','decel','plan','command','output','actual','leadAccel']){
    const value=v[key];
    if(!Number.isFinite(value)){setTextIfChanged(live[key],missing(value));continue}
-   const magnitude=Math.abs(value).toFixed(2);
+   const magnitude=Math.abs(value).toFixed(key==='leadAccel'?1:2);
    const sign=Number(magnitude)===0||key==='accel'||key==='decel'?'':value>0?'+':'-';
-   setTextIfChanged(live[key],sign+magnitude);
+   setTextIfChanged(live[key],sign+magnitude+(key==='actual'||key==='leadAccel'?' m/s²':''));
   }
   const empty=payload&&!Object.keys(payload.streams).length;
   const message=empty?'기록된 차량 정보가 없습니다.':initialPreviewTimes.size?'시작 데이터 미리보기 · 첫 유효값':'';
