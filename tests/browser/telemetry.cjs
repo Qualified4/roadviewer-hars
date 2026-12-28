@@ -230,7 +230,7 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
   await page.waitForFunction(()=>document.querySelector('[data-live="angle"]').textContent==='0.0°');
   await page.evaluate(()=>{document.getElementById('mapTab').hidden=false;document.getElementById('bookmarkCount').textContent='12'});
   // Signed gauge geometry relative to its centre: positive is right. A tick that is not shown is null.
-  const gauges=()=>page.evaluate(()=>Object.fromEntries([['angle','targetAngle'],['lateral','targetLateral'],['torque','targetTorque']].map(([actual,target])=>{
+  const gauges=()=>page.evaluate(()=>Object.fromEntries([['angle','targetAngle'],['lateral','targetLateral'],['torque','targetTorque'],['actual','command']].map(([actual,target])=>{
    const el=key=>document.querySelector('[data-live="'+key+'"]'),bar=el(actual+'Bar').getBoundingClientRect(),tick=el(target+'Tick');
    const axis=tick.parentElement.getBoundingClientRect(),centre=axis.left+axis.width/2,half=axis.width/2,box=tick.getBoundingClientRect();
    const round=n=>Math.round(n*100)/100;
@@ -240,10 +240,9 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
   })));
   // The acceleration gauge beside the wheel: positive is up.
   const accelGauge=()=>page.evaluate(()=>{
-   const el=key=>document.querySelector('[data-live="'+key+'"]'),bar=el('actualBar').getBoundingClientRect(),tick=el('commandTick'),box=tick.getBoundingClientRect();
+   const el=key=>document.querySelector('[data-live="'+key+'"]'),bar=el('actualSlider').getBoundingClientRect(),tick=el('commandSlider'),box=tick.getBoundingClientRect();
    const axis=tick.parentElement.getBoundingClientRect(),centre=axis.top+axis.height/2,half=axis.height/2;
-   const up=(centre-bar.top)/half,down=(centre-bar.bottom)/half;
-   return {height:axis.height,fill:Math.abs(up)>Math.abs(down)?up:down,tick:getComputedStyle(tick).visibility==='visible'?(centre-box.top-box.height/2)/half:null};
+   return {height:axis.height,fill:(centre-bar.top-bar.height/2)/half,tick:getComputedStyle(tick).visibility==='visible'?(centre-box.top-box.height/2)/half:null};
   });
   const near=(actual,expected,label)=>assert(actual!==null&&Math.abs(actual-expected)<=.02,label+': '+actual+' vs '+expected);
   for(const width of [320,344,360,412,390]){
@@ -264,19 +263,24 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
    assert(await page.evaluate(()=>{
     // The longest readouts these fields can show, so a big turn cannot clip or collide.
     const long={angle:'좌 456.7°',targetAngle:'좌 456.7°',lateral:'우 10.48 m/s²',targetLateral:'우 10.52',torque:'좌 100%',targetTorque:'좌 100%',
-     plan:'-10.00',command:'-10.00',output:'-10.00',leadDistance:'앞차 없음',leadAccel:'-10.0 m/s²',egoSpeed:'188.8 km/h',actual:'-10.00 m/s²'},old={};
+     plan:'-10.00',command:'-10.00',output:'-10.00',leadDistance:'앞차 없음',leadAccel:'-10.0 m/s²',leadSpeed:'188.8 km/h',egoSpeed:'188.8 km/h',actual:'-10.00 m/s²'},old={};
     for(const key in long){const el=document.querySelector('[data-live="'+key+'"]');old[key]=el.textContent;el.textContent=long[key]}
     const view=document.getElementById('liveView');
-    const fits=view.scrollWidth<=view.clientWidth&&[...document.querySelectorAll('.live-gauge,.live-long header')].every(row=>{
+    const stack=view.querySelector('.live-long .live-gauges'),axes=[...stack.querySelectorAll('.live-axis')].map(el=>el.getBoundingClientRect());
+    const fullRows=axes.length===5&&axes.every((axis,i)=>Math.abs(axis.width-stack.getBoundingClientRect().width)<1&&
+     axis.height===axes[0].height&&(!i||axis.top>axes[i-1].bottom+20));
+    const fits=fullRows&&view.scrollWidth<=view.clientWidth&&[...view.querySelectorAll('.live-gauge,.live-pedals>div,.live-long dl')].every(row=>{
      const boxes=[...row.children].filter(el=>!el.matches('.live-axis')).map(el=>{const range=document.createRange();range.selectNodeContents(el);return range.getBoundingClientRect()});
-     return boxes.every((box,i)=>box.height<=24&&(i?boxes[i-1].right<box.left:true)&&box.right<=row.getBoundingClientRect().right+.5);
+     return boxes.every((box,i)=>box.height<=(row.matches('dl')?48:24)&&(i?boxes[i-1].right<box.left:true)&&box.right<=row.getBoundingClientRect().right+.5);
     });
     for(const key in old)document.querySelector('[data-live="'+key+'"]').textContent=old[key];
     return fits;
    }),'live gauges fit at '+width);
   }
   await page.setViewportSize({width:390,height:844});await settle(page);
+  await page.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));await settle(page);
   assert(await page.evaluate(()=>document.querySelector('.live-long').getBoundingClientRect().bottom<=document.querySelector('.playback').getBoundingClientRect().top),'transport clears the live panel');
+  await page.evaluate(()=>window.scrollTo(0,0));await settle(page);
   const videoRect=await page.locator('#video').boundingBox();
   const paused=await page.evaluate(()=>{
    setTime(.1);playing=true;setTime(.11,false,true);
@@ -293,17 +297,22 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
   near(held.lateral.fill,.16,'right lateral fills right');near(held.lateral.tick,.4,'target lateral tick');
   const accel=await accelGauge();assert(accel.height>=50,'the vertical gauge has room to read');
   near(accel.fill,(Math.sin(.66)/4)**.7,'acceleration fills up');near(accel.tick,.05**.7,'commanded acceleration tick');
+  near(held.actual.fill,accel.fill,'same horizontal and vertical acceleration');near(held.actual.tick,accel.tick,'same command');
+  const arc=key=>page.locator('[data-live="'+key+'"]').evaluate(el=>getComputedStyle(el).visibility==='visible'?parseFloat(el.style.transform.slice(7))/90:null);
+  near(await arc('arc'),held.angle.fill,'wheel dot tracks angle');near(await arc('aimArc'),held.angle.tick,'wheel ring tracks target');
   near(held.torque.fill,-.1,'left torque fills left');near(held.torque.tick,0,'target torque tick');
   assert.equal(await liveText('brake'),'밟음');assert.equal(await liveText('gas'),'뗌');
   assert.equal(await liveText('accel'),'0.00');assert.equal(await liveText('decel'),'0.20');
   await page.evaluate(()=>setTime(.12));assert.equal(await liveText('targetAngle'),'꺼짐');
   const off=await gauges();
-  assert.deepEqual(Object.values(off).map(axis=>axis.tick),[null,null,null],'no target ticks while steering control is off');
+  assert.deepEqual([off.angle.tick,off.lateral.tick,off.torque.tick],[null,null,null],'no target ticks while steering control is off');
+  assert.equal(await arc('aimArc'),null);
   assert(off.angle.fill<0&&off.torque.fill===0,'the measured angle stays, applied torque empties');
   await page.evaluate(()=>setTime(.13));assert.equal(await liveText('targetAngle'),'—');
   assert.equal((await gauges()).angle.tick,null,'no target tick for an unknown state');
   await page.evaluate(()=>setTime(1));near((await accelGauge()).fill,-((-Math.sin(6)/4)**.7),'braking fills down');
   await page.evaluate(()=>setTime(1.3));assert.equal(await liveText('command'),'꺼짐');
+  assert.equal((await gauges()).actual.tick,null);
   assert.equal((await accelGauge()).tick,null,'no command tick while longitudinal control is off');
   assert.equal(await page.evaluate(()=>{
    let reads=0;
@@ -323,7 +332,8 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
    return page.evaluate(()=>{
     const el=key=>document.querySelector('[data-live="'+key+'"]'),box=key=>el(key).getBoundingClientRect();
     const track=key=>el(key).closest('.live-axis').getBoundingClientRect(),d=track('leadDistanceBar'),a=track('leadAccelBar'),centre=a.left+a.width/2,bar=box('leadAccelBar');
-    return {distance:el('leadDistance').textContent,accel:el('leadAccel').textContent,fill:box('leadDistanceBar').width/d.width,
+    const speedFill=key=>box(key+'Bar').width/track(key+'Bar').width;
+    return {speed:el('leadSpeed').textContent,leadFill:speedFill('leadSpeed'),egoFill:speedFill('egoSpeed'),distance:el('leadDistance').textContent,accel:el('leadAccel').textContent,fill:box('leadDistanceBar').width/d.width,
      strength:Number(el('leadDistanceBar').style.opacity),signed:bar.width<.5?0:(bar.left+bar.width/2-centre>0?1:-1)*bar.width/(a.width/2)};
    });
   };
@@ -335,6 +345,9 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
   await setLead('lead-tracks',ids.map(i=>({selected:i<20?{x:25,y:0,radar:true,trackId:7,vRel:-2*i/20}:{x:55,y:0,radar:true,trackId:8,vRel:5+(i-20)/20}})));
   await page.waitForFunction(()=>{setTime(.5);return document.querySelector('[data-live="leadAccel"]').textContent==='-2.0 m/s²'});
   const braking=await lead(.5);
+  assert.equal(braking.speed,'68.4 km/h');near(braking.leadFill,68.4/140,'radar speed');
+  const moving=await lead(.8);
+  near(moving.leadFill,(72-1.6*3.6)/140,'lead scale');near(moving.egoFill,(72+Math.sin(6.4))/140,'ego scale');
   assert.equal(braking.distance,'25.0 m');near(braking.fill,.25**.6,'distance fill');near(braking.signed,-(.5**.7),'a braking lead fills left');
   assert.equal((await lead(.1)).accel,'—','no slope from too little history');
   assert.equal((await lead(.95)).accel,'-2.0 m/s²','the slope before a switch ignores the next car');
@@ -345,8 +358,8 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
   // Model leads stand in for a missing radarState lead only when likely; an unlikely one is no lead at all.
   await setLead('lead-model',ids.map(i=>({leads:[{x:40,y:0,p:i<20?.9:.1,speedKph:72+3.6*i/20}]})));
   await page.waitForFunction(()=>{setTime(.5);return document.querySelector('[data-live="leadAccel"]').textContent==='+1.0 m/s²'});
-  assert.equal((await lead(.5)).distance,'40.0 m');
-  const none=await lead(1.5);assert.deepEqual([none.distance,none.accel,none.fill,none.signed],['앞차 없음','—',0,0]);
+  const model=await lead(.5);assert.equal(model.distance,'40.0 m');assert.equal(model.speed,'73.8 km/h');near(model.leadFill,73.8/140,'model speed');
+  const none=await lead(1.5);assert.deepEqual([none.distance,none.speed,none.accel,none.fill,none.leadFill,none.signed],['앞차 없음','—','—',0,0,0]);
   await page.locator('#roadTab').click();await settle(page);
   assert.deepEqual(await page.locator('#video').boundingBox(),videoRect);
   assert.equal(await page.evaluate(()=>{

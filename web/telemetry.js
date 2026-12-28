@@ -73,8 +73,12 @@
   }
   if(payload&&source.topic==='liveLead'){
    const frames=data?.frames||[],times=frames.map(frame=>frame.t),leads=frames.map(frame=>frame.valid?leadOf(frame):null);
-   const values={present:()=>frames.map((frame,i)=>frame.valid?!!leads[i]:null),distance:()=>leads.map(lead=>lead?lead.x:null),accel:()=>leadAcceleration(times,leads)}[source.key]();
-   result={times,values};
+   // Build all four series together so distance, speed and slope use the same lead.
+   seriesCache.set('liveLead.present',{times,values:frames.map((frame,i)=>frame.valid?!!leads[i]:null)});
+   seriesCache.set('liveLead.distance',{times,values:leads.map(lead=>lead?.x??null)});
+   seriesCache.set('liveLead.speed',{times,values:leads.map(lead=>Number.isFinite(lead?.speed)?Math.max(0,lead.speed*3.6):null)});
+   seriesCache.set('liveLead.accel',{times,values:leadAcceleration(times,leads)});
+   return seriesCache.get(cacheKey);
   }
   if(source.fallback&&!result.values.some(valid))result=series(source.fallback);
   if(payload)seriesCache.set(cacheKey,result);return result;
@@ -160,7 +164,7 @@
    torque:active(lat,current(out('outputTorque'))),targetTorque:active(lat,control('commandTorque')),
    driver:car('steeringPressed'),gas:pedal('gas'),brake:pedal('brake'),accel:request('accel'),decel:request('decel'),
    plan:active(long,control('plannedAcceleration')),command,output:active(long,current(out('outputAcceleration'))),actual:car('acceleration'),
-   speed,leadPresent:lead('present'),leadDistance:lead('distance'),leadAccel:lead('accel')
+   egoSpeed:speed,leadSpeed:lead('speed'),leadPresent:lead('present'),leadDistance:lead('distance'),leadAccel:lead('accel')
   };
  }
  const liveStatus=$('liveStatus'),retryLive=$('retryLive');
@@ -179,20 +183,29 @@
  // Gauge position from -1 (full left or down) to 1 (full right or up). Curvature is positive to the right, angle and
  // torque to the left. Compressed scales let corrections of a few degrees or tenths of m/s² still move the bar.
  const compress=(value,full,power)=>Math.sign(value)*Math.min(1,(Math.abs(value)/full)**power);
+ const speedPosition=value=>Math.min(1,Math.max(0,value)/140);
+ const accelPosition=value=>compress(value,4,.7);
+ const anglePosition=value=>-compress(value,90,.6);
  const liveGauges=[
-  ['angle','targetAngle','X',value=>-compress(value,90,.6)],
-  ['lateral','targetLateral','X',value=>clampLive(value/3)],
-  ['torque','targetTorque','X',value=>-clampLive(value)],
-  ['actual','command','Y',value=>compress(value,4,.7)],
-  ['leadAccel',null,'X',value=>compress(value,4,.7)],
-  ['leadDistance',null,'X',value=>compress(Math.max(0,value),100,.6)]
+  ['angle','targetAngle',anglePosition],
+  ['lateral','targetLateral',value=>clampLive(value/3)],
+  ['torque','targetTorque',value=>-clampLive(value)],
+  ['actual','command',accelPosition],
+  ['leadAccel',null,accelPosition],
+  ['leadSpeed',null,speedPosition],
+  ['egoSpeed',null,speedPosition],
+  ['leadDistance',null,value=>compress(Math.max(0,value),100,.6)]
  ];
- function gauge([actual,target,axis,position],v){
-  transformLive(actual+'Bar','scale'+axis+'('+(Number.isFinite(v[actual])?position(v[actual]):0)+')');
-  if(!target)return;
-  const tick=target+'Tick',show=Number.isFinite(v[target]),visibility=show?'visible':'hidden';
-  if(live[tick].style.visibility!==visibility)live[tick].style.visibility=visibility;
-  if(show)transformLive(tick,'translate'+axis+'('+(axis==='X'?50:-50)*position(v[target])+(axis==='X'?'cqw)':'cqh)'));
+ function marker(name,value,position,axis){
+  const show=Number.isFinite(value),visibility=show?'visible':'hidden';
+  if(live[name].style.visibility!==visibility)live[name].style.visibility=visibility;
+  if(!show)return;
+  const x=position(value);
+  transformLive(name,axis==='arc'?'rotate('+90*x+'deg)':axis==='Y'?'translateY('+(-50*x)+'cqh)':'translateX('+50*x+'cqw)');
+ }
+ function gauge([actual,target,position],v){
+  transformLive(actual+'Bar','scaleX('+(Number.isFinite(v[actual])?position(v[actual]):0)+')');
+  if(target)marker(target+'Tick',v[target],position,'X');
  }
  let liveAt=-Infinity;
  function renderLive(lazy){
@@ -202,6 +215,10 @@
   transformLive('wheel','rotate('+(-v.angle)+'deg)');
   const opacity=v.angle===null?'0.3':'1';
   if(live.wheel.style.opacity!==opacity)live.wheel.style.opacity=opacity;
+  marker('arc',v.angle,anglePosition,'arc');
+  marker('aimArc',v.targetAngle,anglePosition,'arc');
+  marker('actualSlider',v.actual,accelPosition,'Y');
+  marker('commandSlider',v.command,accelPosition,'Y');
   for(const spec of liveGauges)gauge(spec,v);
   for(const key of ['gas','brake'])transformLive(key+'Bar','scaleX('+clampLive(v[key].percent/100)+')');
   for(const key of ['accel','decel']){
@@ -224,7 +241,7 @@
    const {pressed,percent}=v[key];
    setTextIfChanged(live[key],pressed===null?'—':!pressed?'뗌':percent===null?'밟음':'밟음 '+percent.toFixed(0)+'%');
   }
-  setTextIfChanged(live.egoSpeed,v.speed===null?'—':v.speed.toFixed(1)+' km/h');
+  for(const key of ['leadSpeed','egoSpeed'])setTextIfChanged(live[key],format(v[key],'km/h',1));
   setTextIfChanged(live.leadDistance,v.leadDistance!==null?v.leadDistance.toFixed(1)+' m':v.leadPresent===false?'앞차 없음':'—');
   for(const key of ['accel','decel','plan','command','output','actual','leadAccel']){
    const value=v[key];

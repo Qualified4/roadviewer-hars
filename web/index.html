@@ -106,16 +106,20 @@
   <div class="live-grid">
    <section class="live-steer">
     <h3>조향 · 가감속 <span data-live="driver">—</span></h3>
+    <div class="live-legend"><span>실제</span><span>목표</span></div>
     <div class="live-steering">
-     <svg aria-hidden="true" viewBox="0 0 92 92" fill="none" stroke="currentColor" stroke-linecap="round">
+     <svg aria-hidden="true" viewBox="0 0 120 112" fill="none" stroke="currentColor" stroke-linecap="round">
+      <path d="M6 60a54 54 0 0 1 108 0M60 3v6M19 19l5 5m72 0 5-5" stroke="var(--muted)" stroke-width="2"/>
       <g data-live="wheel" stroke-width="7">
-       <circle cx="46" cy="46" r="41"/>
-       <path d="M6 41l40 6 40-6M46 50v36"/>
-       <circle cx="46" cy="46" r="11" fill="var(--well)" stroke-width="5"/>
-       <path d="M46 2v6" stroke="var(--chart-4)" stroke-width="4"/>
+       <circle cx="60" cy="60" r="41"/>
+       <path d="M20 55l40 6 40-6M60 64v36"/>
+       <circle cx="60" cy="60" r="11" fill="var(--well)" stroke-width="5"/>
+       <path d="M60 16v6" stroke="var(--chart-4)" stroke-width="4"/>
       </g>
+      <circle data-live="aimArc" cx="60" cy="6" r="5" stroke="var(--chart-4)" stroke-width="2"/>
+      <circle data-live="arc" cx="60" cy="6" r="3" fill="currentColor"/>
      </svg>
-     <div class="live-accel" aria-hidden="true">가속<div class="live-axis"><i><b data-live="actualBar"></b></i><u data-live="commandTick"></u></div>감속</div>
+     <div class="live-accel" aria-hidden="true">가속<div class="live-axis"><b data-live="actualSlider"></b><u data-live="commandSlider"></u></div>감속</div>
      <div class="live-gauges">
       <div class="live-gauge"><span>조향각</span><b data-live="angle">—</b><small>목표 <span data-live="targetAngle">—</span></small><div class="live-axis" aria-hidden="true"><i><b data-live="angleBar"></b></i><u data-live="targetAngleTick"></u></div></div>
       <div class="live-gauge"><span>횡가속</span><b data-live="lateral">—</b><small>목표 <span data-live="targetLateral">—</span></small><div class="live-axis" aria-hidden="true"><i><b data-live="lateralBar"></b></i><u data-live="targetLateralTick"></u></div></div>
@@ -129,13 +133,19 @@
     <div><span>브레이크</span><b><span data-live="brake">—</span><i aria-hidden="true" data-live="brakeBar"></i></b><span>감속</span><b><span data-live="decel">—</span><i aria-hidden="true" data-live="decelBar"></i></b></div>
    </section>
    <section class="live-long">
-    <header><h3>가감속</h3><dl><dt>계획</dt><dd data-live="plan">—</dd><dt>명령</dt><dd data-live="command">—</dd><dt>출력</dt><dd data-live="output">—</dd></dl></header>
-    <div class="live-pair">
-     <div class="live-gauge"><span>앞차 거리</span><b data-live="leadDistance">—</b><div class="live-axis live-distance" aria-hidden="true"><i><b data-live="leadDistanceBar"></b></i></div></div>
-     <div class="live-gauge"><span>앞차 가감속</span><b data-live="leadAccel">—</b><div class="live-axis" aria-hidden="true"><i><b data-live="leadAccelBar"></b></i></div></div>
-     <div class="live-gauge"><span>자차 속도</span><b data-live="egoSpeed">—</b></div>
-     <div class="live-gauge"><span>자차 가감속</span><b data-live="actual">—</b></div>
+    <h3>앞차 · 속도 · 가속도</h3>
+    <div class="live-gauges">
+     <div class="live-gauge"><span>앞차 거리</span><b data-live="leadDistance">—</b><div class="live-axis live-unsigned" aria-hidden="true"><i><b data-live="leadDistanceBar"></b></i></div></div>
+     <div class="live-gauge"><span>앞차 속도</span><b data-live="leadSpeed">—</b><div class="live-axis live-unsigned" aria-hidden="true"><i><b data-live="leadSpeedBar"></b></i></div></div>
+     <div class="live-gauge"><span>자차 속도</span><b data-live="egoSpeed">—</b><div class="live-axis live-unsigned" aria-hidden="true"><i><b data-live="egoSpeedBar"></b></i></div></div>
+     <div class="live-gauge"><span>앞차 가속도</span><b data-live="leadAccel">—</b><div class="live-axis" aria-hidden="true"><i><b data-live="leadAccelBar"></b></i></div></div>
+     <div class="live-gauge"><span>자차 가속도</span><b data-live="actual">—</b><div class="live-axis" aria-hidden="true"><i><b data-live="actualBar"></b></i><u data-live="commandTick"></u></div></div>
     </div>
+    <dl aria-label="가감속 (m/s²)">
+     <div><dt>계획</dt><dd data-live="plan">—</dd></div>
+     <div><dt>명령</dt><dd data-live="command">—</dd></div>
+     <div><dt>출력</dt><dd data-live="output">—</dd></div>
+    </dl>
    </section>
   </div>
   <div role="status" id="liveStatus"></div><button type="button" id="retryLive" hidden>다시 불러오기</button>
