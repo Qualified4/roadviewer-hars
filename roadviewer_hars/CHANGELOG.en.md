@@ -1,3 +1,11 @@
+## 2.8.37
+
+- **Fast data-only reparse**: Re-parse `rlog` to atomically refresh `faceSignals` and telemetry without re-encoding video (segment, route, and bulk actions; playback continues uninterrupted and previous generation stays intact on failure).
+- **Live steering & acceleration tab**: Added a real-time telemetry tab in the replay analysis panel showing a rotating steering wheel, torque bar, driver/system pedal indicators, bidirectional longitudinal gauge, and live numeric readouts (works on existing converted logs).
+- **Automatic timeline event markers & library summary badges/filters**: Highlight traffic stops, tunnels, section-control zones, and hard decelerations as color-coded seekbar markers with legend and jump list, plus compact library summary badges and event filters.
+- **Live device upload progress banner**: Show real-time progress, transfer speed (`MB/s`), and active upload summary above the library list while a device is uploading (hidden at 0px height when idle).
+- **New app icon**: Updated `roadviewer_hars/icon.png` and `web/icon.svg` to the new emerald-green family-look squircle icon.
+
 ## 2.8.36
 
 - Sync web/mici_face.wasm with openpilot 84d51701 (prioritize daytime tunnel-exit squint over normal Lead while keeping warnings and close-approach alerts highest priority)
