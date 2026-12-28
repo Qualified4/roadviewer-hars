@@ -1230,3 +1230,23 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
 .log-placeholder::before,.log-placeholder::after{content:"";display:block;border-radius:8px;background:var(--line-strong)}
 .log-placeholder::before{width:80px;height:64px}
 .log-placeholder::after{width:min(48%,240px);height:24px}
+/* The badge occupies only unused space after the existing line's last item. */
+.event-tail{position:relative;min-width:0}
+.event-line,.route-facts:has(.event-badge){position:relative;overflow:clip}
+.event-badge{position:absolute;margin-left:12px;white-space:nowrap;overflow:hidden;text-overflow:clip;font-size:12px;font-weight:400;font-variant-numeric:tabular-nums;color:var(--muted)}
+.event-tail>.event-badge{left:100%;top:50%;transform:translateY(-50%);width:max-content}
+.event-badge span+span::before{content:' · '}
+.event-filter{max-width:min(360px,92vw);padding:20px;color:var(--text);background:var(--panel)}
+.event-filter h2{font-size:18px;margin:0}
+.event-filter p{font-size:13px;color:var(--muted);line-height:1.5}
+.event-filter label,.event-filter footer{display:flex;align-items:center;gap:12px;min-height:44px}
+.event-filter label span{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums}
+.event-filter input{width:18px;height:18px;margin:0}
+.event-filter footer{justify-content:flex-end}
+.event-filter button{min-height:44px;padding:0 16px}
+.route-facts>.event-tail{display:flex;flex-grow:1;align-items:center}
+.route-facts .event-badge{position:static;transform:none;display:flex;flex-wrap:wrap;flex:1 1 0;width:0;margin:0;height:16px;line-height:16px}
+.route-facts .event-badge span{overflow:hidden;text-overflow:ellipsis;padding-left:8px}
+.route-facts .event-badge span+span::before{content:none}
+.event-filter input{accent-color:var(--accent)}
+.event-filter button.primary{background:var(--text);color:var(--panel);box-shadow:none}

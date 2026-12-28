@@ -619,7 +619,7 @@ function syncRouteBar(group){
 // The route card summarises its segments; only changed parts are rebuilt so polling never flickers.
 function syncRouteCard(group,route){
  const logs=group.logs,thumb=cardThumbnail(group),duration=logs.reduce((sum,log)=>sum+(Number.isFinite(log.duration)?log.duration:0),0);
- const statusSignature=JSON.stringify([route.title,group.firstLog.id,group.firstLog.started_at,group.firstLog.uploaded,logs.map(log=>[log.id,log.status,log.progress?.stage==='waiting_upload',log.duration,log.tags,log.drive_summary,log.storage_locations,log.camera_mask||log.video_downloads?.map(video=>video.source),log.name])]);
+ const statusSignature=JSON.stringify([route.title,group.firstLog.id,group.firstLog.started_at,group.firstLog.uploaded,logs.map(log=>[log.id,log.status,log.progress?.stage==='waiting_upload',log.duration,log.tags,log.drive_summary,log.event_counts,log.storage_locations,log.camera_mask||log.video_downloads?.map(video=>video.source),log.name])]);
  setThumbnail(group.thumb,thumbnailUrl(thumb));
  if(group.cardSignature!==statusSignature){
   group.cardSignature=statusSignature;
@@ -649,6 +649,11 @@ function syncRouteCard(group,route){
   if(drive)facts.push(driveLine(drive));
   const summaries=[...new Set(logs.map(storageSummary).filter(Boolean))];
   if(summaries.length)facts.push(storageLine(summaries.length===1?summaries[0]:'혼합',summaries.length>1?'구간마다 저장 위치가 다릅니다. 펼쳐서 확인하세요.':''));
+  const badge=eventBadge(ordered);
+  if(badge){
+   const tail=document.createElement('span');tail.className='event-tail';
+   tail.append(facts.pop(),badge);facts.push(tail);
+  }
   group.facts.replaceChildren(...facts);
  }
  syncRouteBar(group);
@@ -813,6 +818,11 @@ function renderRow(m,cached){
  if(videoState){const badge=document.createElement('span');badge.className='media-state media-state-'+videoState;badge.textContent=MEDIA_STATE_LABELS[videoState];meta.append(metaStart,badge)}else meta.textContent=metaStart+videoText;
  const lines=[title,meta],where=storageSummary(m);
  if(where){const line=document.createElement('div');line.className='log-storage';line.append(storageLine(where,storagePlaces(m).map(p=>`${p.label}: ${STORAGE_PLACE_NAMES[p.place]}`).join('\n')));if(where==='혼합')line.append(storageParts(m));lines.push(line)}
+ const badge=eventBadge([m]);
+ if(badge){
+  const host=where==='혼합'?meta:lines.at(-1);host.classList.add('event-line');
+  if(host===meta)host.append(badge);else{host.lastElementChild.classList.add('event-tail');host.lastElementChild.append(badge)}
+ }
  if(m.error){const e=document.createElement('div');e.className='log-error';e.textContent=m.error;lines.push(e)}
  if(m.archive_error)lines.push(archiveRetry(m));
  // The title (and its processing badge) stays connected so its animations keep their timeline.
@@ -907,11 +917,11 @@ new MutationObserver(records=>{for(const {target} of records)if(target.open&&tar
 // Keep the row/title/state connected when metadata changes so CSS animations retain their live timeline.
 const listError='로그 목록을 읽을 수 없습니다.',LIST_URL='api/logs?view=summary';
 let listFailures=0,listErrorShown=null,listShown=null,listPartial=false;
-const LIST_SNAPSHOT_VERSION=2,listStorageKey='roadviewer-log-summary:'+LIST_SNAPSHOT_VERSION+':'+location.pathname;
+const LIST_SNAPSHOT_VERSION=3,listStorageKey='roadviewer-log-summary:'+LIST_SNAPSHOT_VERSION+':'+location.pathname;
 // Columns are positional in storage so a snapshot can keep whole drives within its byte budget.
 const SNAPSHOT_FIELDS=['id','name','status','uploaded','started_at','duration','tags','pinned','files',
  'video','camera_mask','drive_summary','has_track','conversion_revision','bytes','prepared_bytes',
- 'thumbnail','thumbnail_version','storage_locations','video_status','archive_error','auto_excluded','error','prepared_stale','data_refresh'];
+ 'thumbnail','thumbnail_version','storage_locations','video_status','archive_error','auto_excluded','error','prepared_stale','data_refresh','event_counts'];
 function removeListSnapshot(){try{localStorage.removeItem(listStorageKey)}catch{}}
 function saveListSnapshot(snapshot){
  if(!snapshot.tag||snapshot.data.view!=='summary')return;
@@ -1074,6 +1084,48 @@ function searchText(m,identity){
  return [identity.display,identity.original,route.key,route.title,...(m.tags||[]).map(tag=>tag.name),...(uploaded?[localeText(uploaded)]:[]),...(date?[localeText(date),fullDay(date),dayLabel(date)[0],localeDate(date),clockText(date)]:[])].join('\n').toLowerCase();
 }
 const tagMatches=(tags,value)=>!value||(value==='untagged'?!tags.length:tags.some(tag=>'tag:'+tagKey(tag.name)===value));
+const eventLabels={brake:'급감속',signal:'신호 정차',tunnel:'터널',section:'구간단속',takeover:'개입'};
+const eventFilter=new Set();
+function eventBadge(ordered){
+ const parts=[];
+ for(const k of Object.keys(eventLabels)){
+  if(k==='takeover')continue;
+  let count=0,previous=null;
+  for(const log of ordered){
+   const c=log.event_counts,segment=logRoute(log).segment;
+   count+=c?.[k]||0;
+   if(segment!==null&&previous===segment-1&&c?.prev?.includes(k))count--;
+   previous=segment!==null&&c?.next?.includes(k)?segment:null;
+  }
+  if(count>0)parts.push((k==='signal'?'신호':eventLabels[k])+' '+count);
+ }
+ if(!parts.length)return null;
+ const badge=document.createElement('span');
+ badge.className='event-badge';badge.title=parts.join(' · ');badge.setAttribute('aria-label',badge.title);
+ for(const part of parts){const text=document.createElement('span');text.textContent=part;badge.append(text)}
+ return badge;
+}
+function openEventFilter(){
+ const dialog=document.createElement('dialog');dialog.className='editor-dialog event-filter';
+ dialog.setAttribute('aria-labelledby','eventFilterTitle');
+ dialog.innerHTML='<form method="dialog"><h2 id="eventFilterTitle">주행 이벤트</h2><p>선택한 이벤트 중 하나라도 있는 구간을 표시합니다.</p><div></div><p>신호 정차 · 자동 주행이 신호로 멈춘 구간</p><footer><button value="cancel">취소</button><button class="primary" value="apply">적용</button></footer></form>';
+ const logs=[...logRows.values()].map(row=>row.log);
+ for(const [k,label] of Object.entries(eventLabels)){
+  const line=document.createElement('label'),input=document.createElement('input'),n=document.createElement('span');
+  input.type='checkbox';input.value=k;input.checked=eventFilter.has(k);
+  n.textContent=logs.filter(log=>log?.event_counts?.[k]>0).length+'개';
+  line.append(input,label,n);dialog.querySelector('div').append(line);
+ }
+ dialog.onclose=()=>{
+  if(dialog.returnValue==='apply'){
+   eventFilter.clear();for(const input of dialog.querySelectorAll(':checked'))eventFilter.add(input.value);
+   renderChips();applyFilters();
+  }
+  dialog.remove();$('logChips').querySelector('[data-filter=events]')?.focus({preventScroll:true});
+ };
+ dialog.onclick=e=>{if(e.target===dialog)dialog.close()};
+ document.body.append(dialog);dialog.showModal();
+}
 function chip(value,label,count,pressed,color){
  const button=document.createElement('button');button.type='button';button.className='filter-chip';button.dataset.filter=value;button.setAttribute('aria-pressed',String(pressed));
  if(color){const dot=document.createElement('i');dot.className='chip-dot';dot.dataset.color=color;dot.setAttribute('aria-hidden','true');button.append(dot)}
@@ -1083,7 +1135,8 @@ function chip(value,label,count,pressed,color){
 }
 function renderChips(){
  const logs=[...logRows.values()].map(cached=>cached.log).filter(Boolean),box=$('logChips');
- const items=FILTERS.filter(([value,,test])=>value==='all'||value===logFilter||!['gdrive','nas'].includes(value)||logs.some(test)).map(([value,label,test])=>chip('filter:'+value,label,value==='all'?null:logs.filter(test).length,value==='all'?logFilter==='all'&&!tagFilter.size:logFilter===value));
+ const items=FILTERS.filter(([value,,test])=>value==='all'||value===logFilter||!['gdrive','nas'].includes(value)||logs.some(test)).map(([value,label,test])=>chip('filter:'+value,label,value==='all'?null:logs.filter(test).length,value==='all'?logFilter==='all'&&!tagFilter.size&&!eventFilter.size:logFilter===value));
+ items.push(chip('events',eventFilter.size===1?eventLabels[[...eventFilter][0]]:'이벤트',eventFilter.size>1?eventFilter.size:null,!!eventFilter.size));
  const tags=[...recordingTagCatalog];
  // A selected tag that no log carries any more stays visible with (0) so it can be cleared.
  for(const value of tagFilter)if(value.startsWith('tag:')&&!tags.some(tag=>'tag:'+tagKey(tag.name)===value))tags.push({name:value.slice(4),color:'slate',missing:true});
@@ -1141,7 +1194,8 @@ $('logChips').addEventListener('click',e=>{
  if(e.target.closest('.chip-more')){chipsExpanded=!chipsExpanded;renderChips();return}
  const button=e.target.closest('.filter-chip');if(!button)return;
  const [kind,...rest]=button.dataset.filter.split(':'),value=rest.join(':');
- if(kind==='filter'){if(value==='all'){logFilter='all';tagFilter.clear()}else logFilter=logFilter===value?'all':value}
+ if(kind==='events'){openEventFilter();return}
+ if(kind==='filter'){if(value==='all'){logFilter='all';tagFilter.clear();eventFilter.clear()}else logFilter=logFilter===value?'all':value}
  else if(tagFilter.has(value))tagFilter.delete(value);
  else{if(value==='untagged')tagFilter.clear();else tagFilter.delete('untagged');tagFilter.add(value)}
  renderChips();applyFilters();
@@ -1152,20 +1206,24 @@ $('logChips').addEventListener('click',e=>{
 $('logSearch').addEventListener('input',()=>{logQuery=$('logSearch').value.trim().toLowerCase();applyFilters()});
 function syncCardFilter(group){
  if(!group.element)return;
- const active=logFilter!=='all'||!!tagFilter.size||!!logQuery,visible=group.entries.filter(entry=>!entry.hidden).length;
+ const active=eventFilter.size>0||logFilter!=='all'||!!tagFilter.size||!!logQuery,visible=group.entries.filter(entry=>!entry.hidden).length;
  group.element.hidden=!visible;
  group.count.textContent=active?`${visible} / ${group.entries.length}개 구간`:`${group.entries.length}개 구간`;
 }
 function applyFilters(){
- const test=FILTERS.find(([value])=>value===logFilter)?.[2]||(()=>true),query=logQuery.replace(/\s+/g,' '),active=logFilter!=='all'||!!tagFilter.size||!!query;let shown=0;
+ const test=FILTERS.find(([value])=>value===logFilter)?.[2]||(()=>true),query=logQuery.replace(/\s+/g,' '),active=eventFilter.size>0||logFilter!=='all'||!!tagFilter.size||!!query;let shown=0,unknown=0;
  for(const cached of logRows.values()){
-  const matches=test(cached.log||{})&&[...tagFilter].every(value=>tagMatches(cached.tags||[],value))&&(!query||(cached.search??=searchText(cached.log,recordingIdentity(cached.log.name,cached.log.files))).includes(query));
+  const base=test(cached.log||{})&&[...tagFilter].every(value=>tagMatches(cached.tags||[],value))&&(!query||(cached.search??=searchText(cached.log,recordingIdentity(cached.log.name,cached.log.files))).includes(query));
+  const counts=cached.log?.event_counts;
+  const matches=base&&(!eventFilter.size||[...eventFilter].some(k=>counts?.[k]>0));
+  if(base&&!matches&&(!counts||[...eventFilter].some(k=>counts.unknown?.includes(k))))unknown++;
   cached.hidden=!matches;if(cached.row)cached.row.hidden=!matches;if(matches)shown++;
  }
  if(active)mountCards(group=>group.entries.some(entry=>!entry.hidden));
  for(const group of logGroups.values())syncCardFilter(group);
  for(const day of listDays.values())day.element.hidden=![...day.list.children].some(route=>!route.hidden);
- $('tagFilterStatus').hidden=!active;$('tagFilterStatus').textContent=shown?`${shown}개 로그 표시 중`:tagFilter.size&&logFilter==='all'&&!query?'선택한 태그에 해당하는 로그가 없습니다.':'조건에 맞는 로그가 없습니다.';
+ $('tagFilterStatus').hidden=!active;$('tagFilterStatus').textContent=shown?`${shown}개 로그 표시 중`:!eventFilter.size&&tagFilter.size&&logFilter==='all'&&!query?'선택한 태그에 해당하는 로그가 없습니다.':'조건에 맞는 로그가 없습니다.';
+ if(unknown)$('tagFilterStatus').textContent+=' · 분석 전 '+unknown+'개 제외';
  bulkSelection?.sync();window.rvMaps?.filtered();
 }
 // Refresh-style buttons turn their arrow once per press (restarted when pressed again mid-turn).

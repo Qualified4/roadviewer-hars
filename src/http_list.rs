@@ -228,9 +228,15 @@ pub(crate) async fn detail(
     } else {
         None
     };
-    let row = tokio::task::spawn_blocking(move || list_row(&app, &id, &meta, share))
-        .await
-        .map_err(|_| bad("invalid_list"))?;
+    let row = tokio::task::spawn_blocking(move || {
+        let mut row = list_row(&app, &id, &meta, share);
+        if let Some(events) = crate::drive_events::current(&meta) {
+            row.insert("drive_events".into(), events.clone());
+        }
+        row
+    })
+    .await
+    .map_err(|_| bad("invalid_list"))?;
     Ok(([(h::CACHE_CONTROL, "no-store")], axum::Json(row)))
 }
 
@@ -339,6 +345,43 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn stale_drive_events_never_reach_lists_or_detail() {
+        let root = tempfile::tempdir().unwrap();
+        let app = App::open(root.path().to_owned(), "web".into(), false, 512)
+            .await
+            .unwrap();
+        let id = crate::store::id();
+        std::fs::create_dir(root.path().join(&id)).unwrap();
+        app.store
+            .save_meta(
+                json!({"id":id,"name":"log","uploaded":1,"files":{},"status":"ready",
+            "conversion_id":"new","drive_events":{"gen":"old","v":1,"items":[{"k":"brake"}]}}),
+            )
+            .await
+            .unwrap();
+        for path in [
+            "/api/logs".into(),
+            "/api/logs?view=summary".into(),
+            format!("/api/logs/{id}"),
+        ] {
+            let response = crate::http::ingress(app.clone())
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap())
+                    .unwrap();
+            let row = if body["logs"].is_array() {
+                &body["logs"][0]
+            } else {
+                &body
+            };
+            assert_eq!(row["id"], id);
+            assert!(row.get("drive_events").is_none() && row.get("event_counts").is_none());
+        }
+    }
     #[tokio::test]
     async fn summary_list_exposes_waiting_upload_and_prepared_stale() {
         let root = tempfile::tempdir().unwrap();

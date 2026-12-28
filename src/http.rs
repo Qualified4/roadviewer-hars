@@ -180,6 +180,7 @@ impl App {
     pub fn background(&self) -> tokio::task::JoinHandle<()> {
         let app = self.clone();
         app.archive.start();
+        tokio::spawn(crate::drive_events::backfill(app.clone()));
         tokio::spawn(http_list::watch_disk(app.clone()));
         tokio::spawn(http_list::watch_archive(app.clone()));
         let warm_app = self.clone();
@@ -816,6 +817,7 @@ fn bundle_parts(name: &str) -> Option<(&'static [&'static str], &'static str, &'
                 "face-overlay",
                 "telemetry",
                 "bookmarks",
+                "drive-events",
                 "map-previews",
                 "maps",
             ],

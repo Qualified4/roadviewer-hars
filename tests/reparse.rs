@@ -421,6 +421,11 @@ async fn the_data_is_made_again_and_everything_else_stays() {
     case.tidy().await;
 
     let now = case.meta();
+    assert_eq!(now["drive_events"]["gen"], now["conversion_id"]);
+    assert_eq!(
+        server.get(&case.api("")).await.1["drive_events"],
+        now["drive_events"]
+    );
     kept(&files, &case.files(), true);
     assert_eq!(case.files().len(), files.len());
     assert_ne!(now["conversion_id"], meta["conversion_id"]);

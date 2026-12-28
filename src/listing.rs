@@ -21,7 +21,8 @@ pub(crate) const LIST_FIELDS: [&str; 7] = [
 ];
 const ROUTE_START_FIELDS: [&str; 3] = ["first_mono", "gps_offset", "clock_offset"];
 /// Summary values HARS also copies into meta.json; Python rows take them from summary.json only.
-const SUMMARY_COPIES: [&str; 10] = [
+const SUMMARY_COPIES: [&str; 11] = [
+    "drive_events",
     "drive_summary",
     "started_at",
     "start_source",
@@ -319,6 +320,9 @@ pub fn row(folder: &Path, meta: &Value) -> Map<String, Value> {
     {
         row.remove(*key);
     }
+    if let Some(events) = crate::drive_events::current(meta) {
+        row.insert("event_counts".into(), crate::drive_events::counts(events));
+    }
     if let Some(refresh) = crate::reparse::public(meta) {
         row.insert("data_refresh".into(), refresh);
     }
@@ -388,6 +392,7 @@ pub(crate) fn summarize(row: &mut Map<String, Value>) {
                 | "error"
                 | "auto_excluded"
                 | "progress"
+                | "event_counts"
                 | "drive_summary"
                 | "has_track"
                 | "conversion_revision"

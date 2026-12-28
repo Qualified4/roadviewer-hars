@@ -872,6 +872,11 @@ pub async fn prepare(
         if let Some(face) = face_signals {data["faceSignals"]=face.replay(telemetry_origin);}
         replay::compact(&mut data);
         {let _p=crate::profile::Scope::new("replay_save");logs::write_gzip(&target.join("data.json.gz"),&data)?;}
+        drop(data);
+        match crate::drive_events::from_prepared(&target){
+            Ok(events)=>summary["drive_events"]=events,
+            Err(error)=>tracing::warn!(%error,"drive_event_extraction_failed"),
+        }
         Ok(summary)
     }).await??;
     progress("telemetry_compress", 100.);

@@ -134,7 +134,7 @@ const {showTab,waitForSteadyLayout}=require('./browser-helpers.cjs');
   logs[0]=first;logs[1]=second;first.started_at=at(0,8,40);await page.evaluate(()=>refresh());
   // Chips: built-in group AND one tag; every tag has its own chip with a count.
   const chips=await page.locator('#logChips .filter-chip:not(.chip-more)').evaluateAll(c=>c.map(e=>e.textContent));
-  assert.deepEqual(chips,['전체','고정1','미변환2','처리 중1','Drive1','NAS1','태그 없음4','고속도로1','야간1']);
+  assert.deepEqual(chips,['전체','고정1','미변환2','처리 중1','Drive1','NAS1','이벤트','태그 없음4','고속도로1','야간1']);
   const chip=name=>page.locator('#logChips .filter-chip').filter({hasText:name}).first();
   const shown=()=>page.locator('.log-row').evaluateAll(rows=>rows.filter(r=>!r.hidden).map(r=>r.dataset.id));
   await chip('미변환').click();assert.deepEqual(await shown(),['041b3','03960']);
@@ -323,7 +323,7 @@ async function checkLibraryStartup(base){
   await page.waitForFunction(()=>!document.getElementById('refresh').classList.contains('is-loading'));
   assert.equal(await count.textContent(),'유지');
 
-  await page.waitForFunction(()=>localStorage.getItem('roadviewer-log-summary:2:/'));
+  await page.waitForFunction(()=>localStorage.getItem('roadviewer-log-summary:3:/'));
   hold=new Promise(resolve=>{release=resolve});
   revision++;logs[0]={...logs[0],pinned:true};
   let releaseBundle;
@@ -352,7 +352,7 @@ async function checkLibraryStartup(base){
   assert.equal(requests.filter(url=>url.startsWith('assets/tab-maps.js')).length,1);
   assert.deepEqual(errors,[]);
 
-  const cacheKey='roadviewer-log-summary:2:/';
+  const cacheKey='roadviewer-log-summary:3:/';
   await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key))?.tag==='"startup-2"',cacheKey);
   const oldSnapshot=await page.evaluate(key=>localStorage.getItem(key),cacheKey);
   await page.evaluate(key=>{

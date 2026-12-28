@@ -695,9 +695,9 @@ async fn publish(
         Err(e) => saved = Err(e),
         Ok(_) if !claim.owns(&meta) => {}
         Ok(manifest) => {
-            jobs::apply_summary(&mut meta, &summary);
             prepared::set_location(&mut meta, Some(&target), manifest);
             meta["conversion_id"] = json!(claim.generation);
+            jobs::apply_summary(&mut meta, &summary);
             meta["conversion_revision"] =
                 json!(meta["conversion_revision"].as_u64().unwrap_or(0) + 1);
             meta["decoder_version"] = json!(jobs::DECODER_VERSION);

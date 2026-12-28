@@ -1307,3 +1307,18 @@ button.fcw-jump{display:inline-flex;align-items:center;gap:5px;min-height:28px;p
  .live-grid dl{line-height:18px}
  .live-steering svg{max-height:112px}
 }
+#driveMarkers{position:absolute;inset:0 8px auto;height:7px;color:var(--muted);pointer-events:none}
+#driveMarkers i,#driveMarkers b{position:absolute;pointer-events:none}
+#driveMarkers i{top:3px;height:2px;background:currentColor;opacity:.6}
+#driveMarkers b{top:0;width:7px;height:7px;transform:translateX(-50%);background:currentColor;border-radius:50%}
+#driveMarkers .brake{color:var(--warn);clip-path:polygon(0 0,100% 0,50% 100%);border-radius:0}
+#driveMarkers .section{border-inline:2px solid;border-radius:0;background:none}
+#driveMarkers .tunnel{background:none;border:2px solid;border-bottom:0;border-radius:5px 5px 0 0}
+#driveMarkers .cluster{width:12px;height:10px;background:var(--well);text-align:center;font:600 10px/10px sans-serif}
+.drive-events{margin-bottom:8px;color:var(--muted);font-size:13px}
+.drive-events summary{cursor:pointer;line-height:44px;color:var(--text);font-weight:600}
+.drive-events button{display:block;width:100%;text-align:left;margin-bottom:4px;font-variant-numeric:tabular-nums}
+.drive-tip{position:absolute;z-index:5;bottom:100%;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:8px;width:max-content;max-width:100%;padding:4px;border-radius:12px;background:var(--pop);box-shadow:var(--pop-shadow);font-size:12px;font-variant-numeric:tabular-nums}
+.drive-tip[hidden],.transport-mini .drive-tip{display:none}
+.drive-tip button,.drive-events button{min-width:44px;min-height:44px}
+.drive-tip button{font-size:18px}

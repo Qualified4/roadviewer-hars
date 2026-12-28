@@ -1527,7 +1527,6 @@ impl Jobs {
                         && let Ok(prev_summary) =
                             read_json::<Value>(&prev_dir.join("summary.json")).await
                     {
-                        apply_summary(&mut meta, &prev_summary);
                         if let Ok(prev_gen) =
                             read_json::<String>(&prev_dir.join(".generation")).await
                         {
@@ -1535,6 +1534,7 @@ impl Jobs {
                         } else if let Some(prev_nas) = &nas_previous {
                             meta["conversion_id"] = json!(prev_nas.generation);
                         }
+                        apply_summary(&mut meta, &prev_summary);
                         if let Some(ver) = prev_summary
                             .get("decoder_version")
                             .and_then(Value::as_str)
@@ -1848,6 +1848,12 @@ const CAMERA_FILES: [(&str, &str, &str); 3] = [
 ];
 
 pub(crate) fn apply_summary(meta: &mut Value, summary: &Value) {
+    if summary["drive_events"].is_object() {
+        meta["drive_events"] = summary["drive_events"].clone();
+        meta["drive_events"]["gen"] = meta["conversion_id"].clone();
+    } else {
+        meta.as_object_mut().unwrap().remove("drive_events");
+    }
     for key in [
         "duration",
         "warnings",

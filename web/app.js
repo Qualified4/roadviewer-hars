@@ -32,6 +32,7 @@ function playLabel(on){const button=$('play'),was=button.dataset.playing==='true
 function pause(){resetWatch();playing=false;pauseVideo();playLabel(false);renderTime();window.renderMiciFace?.(false);window.renderLivePanel?.()}
 let videoPlayPending=false,videoPauseRevision=0,videoSource=null,resumeAfterVideo=false;
 const failedVideos=new Set();
+let driveEvents,driveEventCounts;
 let pendingVideoSeek=null,seekPointer=null,seekReleased=false;
 // The video owns the clock while visible. Invalidate even callbacks already queued by the compositor.
 let videoFrameRequest=null,videoFrameEpoch=0,picture=null,pictureTick=null;
@@ -808,14 +809,14 @@ async function loadData(){const id=location.pathname.split('/').filter(Boolean).
  const replay=expandReplayData(await readReplayJson(res)),clockShift=Number(res.headers.get('X-RoadViewer-Clock-Shift'));
  // The device clock was wrong while recording: every reader of the recorded time gets the drive's real one.
  if(clockShift&&validRecordedTime(replay.timelineStartedAt))replay.timelineStartedAt+=clockShift;
- data=replay;showError('');document.body.classList.remove('replay-loading');renderRecordingName($('routeName'),data.route,recordingNameFiles).id='route';placeholderTitle();$('details').textContent=`${data.frames.length.toLocaleString()} 모델 프레임 · ${data.video?'영상 있음':'영상 없음'}`;$('seek').max=data.duration;$('end').textContent=clock(data.duration);const visibleWarnings=filterPlayerWarnings(data.warnings);$('warnings').textContent=visibleWarnings.join('\n');$('warnings').hidden=!visibleWarnings.length;$('noVideo').hidden=!!data.video;v.hidden=!data.video;renderFcwTimeline();t=0;const source=setupVideoSources();if(source){selectVideo(source)}else{videoSource=null;setPlaybackState(true,'재생 준비 완료')}updateVideoBuffer();setTime(0)}
+ data=replay;driveEvents?.load();showError('');document.body.classList.remove('replay-loading');renderRecordingName($('routeName'),data.route,recordingNameFiles).id='route';placeholderTitle();$('details').textContent=`${data.frames.length.toLocaleString()} 모델 프레임 · ${data.video?'영상 있음':'영상 없음'}`;$('seek').max=data.duration;$('end').textContent=clock(data.duration);const visibleWarnings=filterPlayerWarnings(data.warnings);$('warnings').textContent=visibleWarnings.join('\n');$('warnings').hidden=!visibleWarnings.length;$('noVideo').hidden=!!data.video;v.hidden=!data.video;renderFcwTimeline();t=0;const source=setupVideoSources();if(source){selectVideo(source)}else{videoSource=null;setPlaybackState(true,'재생 준비 완료')}updateVideoBuffer();setTime(0)}
 // Transport presses glow and fade instead of rippling ([data-glow], ripple.js); the keys light their buttons too.
 const flash=button=>window.rvGlow?.(button);
 $('play').onclick=toggle;$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);$('seek').oninput=()=>{setTime(Number($('seek').value));last=performance.now()};$('speed').onchange=()=>{resetWatch();resetPicture();v.playbackRate=Number($('speed').value)};
 // Mouse and pen drag the native slider. Touch is driven from touch events on the whole seek bar: the browser's default
 // (page scroll, the native slider, and the pointercancel an Android WebView sends when it claims the gesture) is
 // prevented, and the time follows the finger's x wherever it moves until the finger lifts.
-$('seek').addEventListener('pointerdown',e=>{if(loading||e.button!==0||e.pointerType==='touch')return;seekPointer=e.pointerId;pauseVideo()});
+$('seek').addEventListener('pointerdown',e=>{if(loading||e.button!==0||e.pointerType==='touch')return;seekPointer=e.pointerId;driveEvents?.start(e);pauseVideo()});
 // While full screen is turned a quarter turn (see the full screen button), the page's x axis runs down the screen.
 // This page's own stage (the root class can be a previous page's, until its full screen ends).
 const stageTurned=()=>!!document.querySelector('.camera-panel')?.classList.contains('is-turned');
@@ -830,16 +831,17 @@ function seekFromX(point){
  const bar=document.querySelector('.seekbar');let touchId=null;
  const own=e=>[...e.changedTouches].find(t=>t.identifier===touchId);
  bar.addEventListener('touchstart',e=>{
-  if(loading||touchId!==null||e.target.closest('.bookmark-marker,.fcw-marker'))return;
+  if(loading||touchId!==null||e.target.closest('.bookmark-marker,.fcw-marker,.drive-tip'))return;
   const t=e.changedTouches[0];touchId=t.identifier;e.preventDefault();
-  seekPointer='touch';pauseVideo();seekFromX(t);
+  seekPointer='touch';driveEvents?.start(t);pauseVideo();seekFromX(t);
  },{passive:false});
- bar.addEventListener('touchmove',e=>{const t=own(e);if(!t)return;e.preventDefault();seekFromX(t)},{passive:false});
- const end=e=>{const t=own(e);if(!t)return;touchId=null;if(seekPointer==='touch')finishSeekDrag()};
+ bar.addEventListener('touchmove',e=>{const t=own(e);if(!t)return;e.preventDefault();driveEvents?.move(t);seekFromX(t)},{passive:false});
+ const end=e=>{const t=own(e);if(!t)return;touchId=null;if(seekPointer==='touch'){finishSeekDrag();if(e.type==='touchend')driveEvents?.finish(t)}};
  bar.addEventListener('touchend',end);bar.addEventListener('touchcancel',end);
 }
 function finishSeekDrag(){if(seekPointer===null)return;seekPointer=null;seekReleased=true;setTime(Number($('seek').value));seekReleased=false;last=performance.now()}
-for(const event of ['pointerup','pointercancel'])window.addEventListener(event,e=>{if(e.pointerType!=='touch'&&e.pointerId===seekPointer)finishSeekDrag()});
+window.addEventListener('pointermove',e=>{if(e.pointerId===seekPointer)driveEvents?.move(e)});
+for(const event of ['pointerup','pointercancel'])window.addEventListener(event,e=>{if(e.pointerType!=='touch'&&e.pointerId===seekPointer){finishSeekDrag();if(event==='pointerup')driveEvents?.finish(e)}});
 window.addEventListener('blur',finishSeekDrag);
 v.addEventListener('seeked',()=>{if(videoDisposed||!v.src)return;last=performance.now();if(data)syncVideo()});
 v.addEventListener('canplay',()=>{
@@ -860,7 +862,7 @@ for(const id of ['range','rearView','lanes','edges','leads','radarCenter','radar
 // listeners land on the page root, which never hears keys while focus is on the body; a page script's bare
 // addEventListener is the window's and is removed with the page.
 const SPEED_KEYS=new Map([['1','1'],['2','2'],['3','4'],['4','0.5'],['5','0.25']]);
-const SHORTCUT_KEYS=new Set(['Space','ArrowLeft','ArrowRight','KeyF','PageUp','PageDown']);
+const SHORTCUT_KEYS=new Set(['Space','ArrowLeft','ArrowRight','KeyF','PageUp','PageDown','BracketLeft','BracketRight']);
 const TEXT_INPUT=/^(text|search|email|url|tel|password|number|date|time|datetime-local|month|week)$/;
 const takesKeys=element=>element.isContentEditable||element.matches('textarea,select')||(element.matches('input')&&TEXT_INPUT.test(element.type))||!!element.closest('dialog[open],.replay-menu[open]');
 function goToAdjacentSegment(direction){
@@ -885,6 +887,7 @@ addEventListener('keydown',e=>{
  else if(e.code==='ArrowLeft'){flash($('prev'));step(-1)}
  else if(e.code==='ArrowRight'){flash($('next'));step(1)}
  else if(e.code==='KeyF'){const button=$('fullscreenButton');if(!button.hidden)button.onclick()}
+ else if(e.code.startsWith('Bracket'))driveEvents?.stepEvent(e.code==='BracketLeft'?-1:1);
  else goToAdjacentSegment(e.code==='PageUp'?-1:1);
 },true);
 // The road map is not on the video, so its colours follow the screen mode. Dark values equal the original palette;
@@ -2251,6 +2254,8 @@ async function loadLogNavigation({reuseRecent=false}={}){
   }
   const {logs}=list.data;replayListIsSummary=list.data.view==='summary';
   const active=logs.find(log=>log.id===current);
+  driveEventCounts=active?.event_counts??null;
+  driveEvents?.load();
   segmentStartedAt=active?.started_at;renderRecordedTime();
   window.rvMaps?.replayLog?.(active,logs);  // Reconcile eager track load / cache revision with the live list.
   recordingNameFiles=active?.files||{};

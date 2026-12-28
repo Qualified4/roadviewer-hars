@@ -4,6 +4,7 @@ pub mod auth;
 pub mod body_limit;
 pub mod convert;
 pub mod diagnostics;
+mod drive_events;
 pub mod error;
 pub mod face;
 pub mod fault;

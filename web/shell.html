@@ -20,8 +20,8 @@ if(__LIBRARY__&&(!location.hash||location.hash==='#logs'))(()=>{
  try{
   const tab=sessionStorage.getItem('roadviewer-library-tab');
   if(!location.hash&&tab&&tab!=='logs')return;
-  const snapshot=JSON.parse(localStorage.getItem('roadviewer-log-summary:2:'+location.pathname));
-  if(snapshot?.schema===2&&snapshot.rows?.length&&Array.isArray(snapshot.cards)){
+  const snapshot=JSON.parse(localStorage.getItem('roadviewer-log-summary:3:'+location.pathname));
+  if(snapshot?.schema===3&&snapshot.rows?.length&&Array.isArray(snapshot.cards)){
    window.__rvStartupSnapshot=snapshot;
    const text=(tag,value)=>{const node=document.createElement(tag);node.textContent=value;return node};
    const views=[];let day=null;
