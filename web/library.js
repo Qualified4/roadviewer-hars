@@ -289,10 +289,20 @@ const dataRefresh=(()=>{
  // Each tab follows its own request; a new tab picks up the last one.
  try{current=JSON.parse(sessionStorage.getItem(KEY)||localStorage.getItem(KEY))}catch{}
  if(!/^[0-9a-f]{32}$/.test(current?.id)||!Array.isArray(current.ids))current=null;
- // Requests made in this tab. One picked up from another tab is followed, not owned: the segment menu leaves it alone.
- const OWN=KEY+':own';let own=[];
- try{const kept=JSON.parse(sessionStorage.getItem(OWN));if(Array.isArray(kept))own=kept}catch{}
- const ownRequests=log=>(log.data_refresh?.requests||[]).filter(id=>own.includes(id));
+ // Requests made in this tab; only these can be stopped here. One picked up from another tab is followed. A tab opened
+ // or duplicated from this one starts with a copy of its sessionStorage, so the list is handed over, not just kept: a
+ // document marks it `left` as it goes, and the next one takes it only then. That holds inside the Ingress frame too,
+ // where a reload of Home Assistant makes a new frame. The list outlives this page's own mounts, as the document does.
+ const own=globalThis.__rvOwnRefreshes??=(()=>{
+  const OWN=KEY+':own';let ids=[];
+  const put=left=>{try{sessionStorage.setItem(OWN,JSON.stringify({ids,left}))}catch{}};
+  const take=()=>{try{const kept=JSON.parse(sessionStorage.getItem(OWN));ids=kept?.left===true&&Array.isArray(kept.ids)?kept.ids:[]}catch{ids=[]}put(false)};
+  take();
+  globalThis.addEventListener('pagehide',()=>put(true));
+  globalThis.addEventListener('pageshow',event=>{if(event.persisted)take()});
+  return {has:id=>ids.includes(id),add(id){ids=[...ids,id].slice(-500);put(false)}};
+ })();
+ const ownRequests=log=>(log.data_refresh?.requests||[]).filter(own.has);
  const save=()=>{for(const store of [sessionStorage,localStorage])try{if(current)store.setItem(KEY,JSON.stringify(current));else store.removeItem(KEY)}catch{}};
  const post=(url,body)=>api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
  const newId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
@@ -320,7 +330,7 @@ const dataRefresh=(()=>{
   if(!sending&&n.gone)parts.push(`확인 불가 ${n.gone}개`);
   if(skipped)parts.push(`건너뜀 ${skipped}개 (${reasons})`);if(current.unsent)parts.push(`전송 못 함 ${current.unsent}개`);
   const text=parts.join(' · ');if($('dataRefreshStatus').textContent!==text)$('dataRefreshStatus').textContent=text;
-  $('dataRefreshStop').hidden=!sending&&!n.active;$('dataRefreshStop').disabled=stopping;$('dataRefreshClose').hidden=sending||n.active>0;
+  $('dataRefreshStop').hidden=!own.has(current.id)||!sending&&!n.active;$('dataRefreshStop').disabled=stopping;$('dataRefreshClose').hidden=sending||n.active>0;
   box.hidden=false;
  }
  async function start(logs){
@@ -332,7 +342,7 @@ const dataRefresh=(()=>{
    if(!confirm(`${targets.length}개 구간의 데이터만 다시 만듭니다. 영상·북마크·태그는 유지되고 작업 중에도 재생할 수 있습니다.${bytes?` 원본 로그 약 ${storageSize(bytes)}를 읽습니다.`:''}`))return;
   }
   const request=current={id:newId(),ids:[],asked:targets.length,skipped:{},unsent:0};
-  own=[...own,request.id].slice(-500);try{sessionStorage.setItem(OWN,JSON.stringify(own))}catch{}
+  own.add(request.id);
   sending=true;stopping=false;save();show();
   const ids=targets.map(log=>log.id);
   try{
@@ -355,7 +365,7 @@ const dataRefresh=(()=>{
  }
  async function withdraw(id){try{await post('api/logs/reparse/cancel',{request:id})}catch(e){error(e.message)}}
  async function stop(){
-  if(!current||stopping)return;stopping=true;show();
+  if(!current||!own.has(current.id)||stopping)return;stopping=true;show();
   if(sending)return; // `start` withdraws it once the part on its way is answered.
   await withdraw(current.id);stopping=false;show();await refresh();
  }

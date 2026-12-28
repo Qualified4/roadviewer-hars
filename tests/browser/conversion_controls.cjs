@@ -196,6 +196,33 @@ async function checkDataRefresh(browser){
   await page.locator('#dataRefreshClose').click();assert(await page.locator('#dataRefresh').isHidden());
   await page.reload();await row(page,0).waitFor();assert(await page.locator('#dataRefresh').isHidden());
 
+  // Only the tab that asked can stop it: not one it opened (which starts with a copy of its sessionStorage), nor one that merely follows.
+  await read(page);await menu(page,0,'데이터만 다시 변환');await line(page,'데이터 갱신 중 · 0 / 1개');cancels.length=0;
+  const asked=sent.at(-1).request,stop=page=>page.locator('#dataRefreshStop'),cancelItem=page=>row(page,0).locator('.data-refresh-cancel');
+  assert(await stop(page).isVisible());assert.equal(await cancelItem(page).count(),1);
+  const [opened]=await Promise.all([context.waitForEvent('page'),page.evaluate(()=>{window.open('about:blank')})]);
+  assert(await opened.evaluate(id=>Object.values(sessionStorage).some(v=>v.includes(id)),asked),'the opened tab has the copy');
+  const follower=await context.newPage();
+  for(const tab of [opened,follower]){
+   await serve(tab);await tab.goto('https://rv.test/');await line(tab,'데이터 갱신 중 · 0 / 1개');
+   for(const again of [false,true]){
+    if(again){await tab.reload();await line(tab,'데이터 갱신 중 · 0 / 1개')}
+    assert(await stop(tab).isHidden());assert.equal(await cancelItem(tab).count(),0);
+    await tab.evaluate(async()=>{document.getElementById('dataRefreshStop').click();await dataRefresh.cancel(logRows.values().next().value.log)});
+   }
+   await tab.close();
+  }
+  assert.deepEqual(cancels,[]);assert.deepEqual(logs[0].data_refresh.requests,[asked]);
+  await page.reload();await line(page,'데이터 갱신 중 · 0 / 1개');assert.equal(await cancelItem(page).count(),1);
+  await stop(page).click();await line(page,'데이터 갱신 0개 완료 · 취소 1개');assert.deepEqual(cancels,[{id:asked,ids:undefined}]);
+  // In the Ingress frame a reload of the page around it makes a new frame; it is still the same tab.
+  const host=await context.newPage();await serve(host);await host.route('https://rv.test/host',route=>route.fulfill({contentType:'text/html',body:'<iframe src="/" width="390" height="800"></iframe>'}));
+  const inFrame=async()=>{const frame=await (await host.waitForSelector('iframe')).contentFrame();await frame.waitForSelector('.log-row');return frame};
+  await host.goto('https://rv.test/host');let frame=await inFrame();await frame.evaluate(()=>dataRefresh.start([logRows.values().next().value.log]));
+  const framed=sent.at(-1).request;assert.notEqual(framed,asked);await host.reload();frame=await inFrame();
+  await frame.locator('#dataRefreshStop').click();await frame.waitForFunction(()=>document.getElementById('dataRefreshStatus').textContent.includes('취소 1개'));
+  assert.deepEqual(cancels.at(-1),{id:framed,ids:undefined});await host.close();
+
   // 1,001 segments go in three parts; reasons for skipped ones are counted, and a wait is named.
   logs=Array.from({length:1001},(_,i)=>make(i,i===1000?{name:drive+'--7'}:{}));sent.length=0;dialogs.length=0;skip=log=>log.id===hex(3)?'reparse_local_unsupported':null;
   await read(page);await pick(page);
