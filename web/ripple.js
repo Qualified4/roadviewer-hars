@@ -87,7 +87,8 @@
 (()=>{
  if(window.rvFocusRelease)return;window.rvFocusRelease=true;
  const TEXT_INPUT=/^(text|search|email|url|tel|password|number|date|time|datetime-local|month|week)$/;
- const keeps=element=>element.isContentEditable||element.matches('textarea,select')||(element.matches('input')&&TEXT_INPUT.test(element.type))||!!element.closest('dialog[open]');
+ // Keyboard users need a stable tab stop while folding tags or revealing the desktop map strip.
+ const keeps=element=>element.matches(':is(#logChips button,.log-route>summary,.route-strip):focus-visible')||element.isContentEditable||element.matches('textarea,select')||(element.matches('input')&&TEXT_INPUT.test(element.type))||!!element.closest('dialog[open]');
  let pressing=false;
  const release=()=>{const element=document.activeElement;if(!pressing&&element instanceof HTMLElement&&element!==document.body&&!keeps(element))element.blur()};
  const ended=()=>{pressing=false;queueMicrotask(release)};

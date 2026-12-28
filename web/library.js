@@ -873,9 +873,11 @@ function scheduleCards(){
   cardJob=window.requestIdleCallback?requestIdleCallback(batch,{timeout:120}):requestAnimationFrame(()=>batch());
  })});
 }
-window.addEventListener('scroll',()=>{
- if(!document.hidden&&scrollY+innerHeight>=document.documentElement.scrollHeight-160)mountCards(()=>true);
-},{passive:true});
+const cardEnd=document.createElement('div');
+cardEnd.className='card-end';cardEnd.setAttribute('aria-hidden','true');$('list').after(cardEnd);
+new IntersectionObserver(entries=>{
+ if(entries.some(entry=>entry.isIntersecting)&&!document.hidden)mountCards(()=>true,CARD_BATCH);
+},{rootMargin:'320px 0px'}).observe(cardEnd);
 function renderRow(m,cached){
  const row=cached?.row||document.createElement('div');row.className=cached?'log-row is-update':'log-row';row.dataset.id=m.id;row.dataset.status=m.status;
  const thumb=cached?.thumb||thumbnailBox('log-thumb'),info=cached?.info||document.createElement('div'),title=cached?.title||document.createElement('div'),state=cached?.state||document.createElement('span');
@@ -978,11 +980,11 @@ function ensureRow(id){const entry=logRows.get(id);if(entry&&!entry.row){const g
 const BACKGROUND_ROWS=120;
 function backgroundGroups(){const groups=[];let before=0;for(const group of groupOrder){if(before>=BACKGROUND_ROWS)break;if(group.element&&group.entries.some(entry=>!entry.row))groups.push(group);before+=group.entries.length}return groups}
 function scheduleRowBuild(){
- if(rowBuild||!backgroundGroups().length)return;
+ if(listPartial||rowBuild||!backgroundGroups().length)return;
  rowBuild=window.requestIdleCallback?{idle:requestIdleCallback(buildSlice,{timeout:400})}:{timer:setTimeout(()=>buildSlice(null),16)};
 }
 function buildSlice(deadline){
- rowBuild=null;const start=performance.now(),budget=deadline&&!deadline.didTimeout?Math.max(2,Math.min(8,deadline.timeRemaining())):6,touched=new Set();
+ rowBuild=null;const start=performance.now(),budget=deadline&&!deadline.didTimeout?Math.max(2,Math.min(3,deadline.timeRemaining())):2,touched=new Set();
  outer:for(const group of backgroundGroups())for(const entry of group.entries){
   if(entry.row)continue;
   if(touched.size&&performance.now()-start>=budget)break outer;
@@ -1021,7 +1023,7 @@ function saveListSnapshot(snapshot){
     if(size+bytes>=150000)break;
     rows.push(...drive);size+=bytes;
    }
-   localStorage.setItem(listStorageKey,JSON.stringify({schema:LIST_SNAPSHOT_VERSION,tag:snapshot.tag,rows,cards}));
+   localStorage.setItem(listStorageKey,JSON.stringify({schema:LIST_SNAPSHOT_VERSION,tag:snapshot.tag,rows,cards,tagCount:recordingTagCatalog.length}));
   }catch{removeListSnapshot()}
  };
  if(window.requestIdleCallback)requestIdleCallback(save,{timeout:1000});else setTimeout(save,0);
@@ -1038,7 +1040,7 @@ function showCachedList(){
     for(const [i,key] of SNAPSHOT_FIELDS.entries())if(row[i]!=null)log[key]=row[i];
     return log;
    });
-   renderList({tag:saved.tag,data:{logs,view:'summary'}},{partial:true});return true;
+   renderList({tag:saved.tag,data:{logs,view:'summary',tagCount:saved.tagCount}},{partial:true});return true;
   }
  }catch{}
  return false;
@@ -1101,6 +1103,7 @@ function renderList(snapshot,{partial=false,settingsRevision=concurrencyRevision
  const {data}=snapshot;listIsSummary=data.view==='summary';listPartial=partial;
   if(!partial&&!concurrencySaving&&settingsRevision===concurrencyRevision){savedConcurrency=(Number.isInteger(data.concurrency)&&data.concurrency>=1&&data.concurrency<=16)?data.concurrency:1;const select=$('concurrency');select.value=String(savedConcurrency);select.disabled=false;select.dispatchEvent(new Event('rv:sync'));savedAutoConvert=data.auto_convert!==false;syncAutoConvert()}
   updateTagCatalog(data.logs);
+  $('logChips').classList.toggle('reserve-rows',partial&&data.tagCount>recordingTagCatalog.length);
   if(!partial){headerStorage.used=data.storage_used_bytes;headerStorage.logs=data.logs.length;syncHeaderStorage()}
   // Uploads from a device or another browser show in the header chip too (this page's own upload drives it itself).
   if(!partial&&data.uploads)uploadBanner.watch();
@@ -1128,7 +1131,7 @@ function renderList(snapshot,{partial=false,settingsRevision=concurrencyRevision
   const motion=window.RoadViewerMotion,before=new Map([...logRows].filter(([,cached])=>cached.row?.parentNode?.parentNode?.open).map(([id,cached])=>[id,motion.capture(cached.row)]));
   const ids=new Set(data.logs.map(m=>m.id));for(const id of logRows.keys())if(!ids.has(id))logRows.delete(id);
   if(!partial)dataRefresh.listed(data);
-  arrangeLogGroups(data.logs,entries);renderChips();applyFilters();if(!partial)mapPreviews.listed(data.logs);if(motion.allowed())entries.forEach(entry=>entry.row&&before.has(entry.log.id)&&motion.play(entry.row,before.get(entry.log.id)));
+  arrangeLogGroups(data.logs,entries);renderChips();applyFilters();mapPreviews.listed(data.logs,partial);if(motion.allowed())entries.forEach(entry=>entry.row&&before.has(entry.log.id)&&motion.play(entry.row,before.get(entry.log.id)));
   $('bulkOpen').disabled=partial||!!bulkSelection?.running;
   if(!partial){$('bulkOpen').hidden=false;listShown=snapshot.tag;scheduleRowBuild()}
   $('list').removeAttribute('aria-busy');
@@ -1232,13 +1235,14 @@ function renderChips(){
   return chip('tag:tag:'+key,tag.name,counts.get(key)||0,tagFilter.has('tag:'+key),Object.hasOwn(TAG_PALETTE,tag.color)?tag.color:'mint');
  })];
  const separator=document.createElement('span');separator.className='chip-separator';separator.setAttribute('aria-hidden','true');
- // Folded to two rows, the selected tags come first among the tags so they are never folded away.
- if(!chipsExpanded){const on=c=>c.getAttribute('aria-pressed')==='true';tagChips.sort((a,b)=>on(b)-on(a))}
+
  const more=document.createElement('button');more.type='button';more.className='filter-chip chip-more';more.dataset.more='';more.setAttribute('aria-expanded',String(chipsExpanded));more.hidden=true;
- const next=[...items,separator,...tagChips,more],signature=JSON.stringify([chipsExpanded,next.map(e=>[e.dataset.filter,e.textContent,e.getAttribute('aria-pressed')])]);
+ const next=[...items,separator,...tagChips,more],signature=JSON.stringify(next.map(e=>[e.dataset.filter,e.textContent,e.getAttribute('aria-pressed'),e.firstChild?.dataset?.color]));
  if(box.dataset.signature===signature)return;
  const active=document.activeElement?.closest?.('#logChips')?document.activeElement:null,focused=active&&(active.classList.contains('chip-more')?'.chip-more':`[data-filter="${CSS.escape(active.dataset.filter)}"]`);
- box.dataset.signature=signature;box.replaceChildren(...next);scheduleFitChips(focused==='.chip-more');
+ box.dataset.signature=signature;box.replaceChildren(...next);
+ chipLayout={items:[...items,separator],tags:tagChips,more};
+ scheduleFitChips(focused==='.chip-more');
  if(focused&&focused!=='.chip-more')box.querySelector(focused)?.focus({preventScroll:true});
 }
 // Tablets and desktops wrap the chips: past two rows the rest fold behind a "+N개 더보기" chip at the end of the second
@@ -1246,19 +1250,59 @@ function renderChips(){
 let chipsExpanded=false;
 const chipScroller=matchMedia('(max-width:719px)');
 const MORE_CHEVRON='<svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
+let chipLayout=null,chipWidth=0;
+function measureChips(box,layout){
+ const {items,tags,more}=layout;
+ // Measure intrinsic widths once per catalog/font. Probes are out of flow and never focusable.
+ const probes=Array.from({length:String(tags.length).length},(_,i)=>{
+  const probe=more.cloneNode(false);probe.hidden=false;probe.inert=true;probe.className='filter-chip chip-probe';
+  probe.innerHTML='+'+'0'.repeat(i+1)+'개 더보기 '+MORE_CHEVRON;return probe;
+ });
+ for(const tag of tags)tag.hidden=false;
+ box.append(...probes);
+ const width=el=>parseFloat(getComputedStyle(el).width);
+ layout.gap=parseFloat(getComputedStyle(box).columnGap);
+ layout.widths=new Map([...items,...tags].map(el=>[el,width(el)+(el.classList.contains('chip-separator')?4:0)]));
+ layout.labels=probes.map(width);
+ probes.forEach(probe=>probe.remove());
+}
 function fitChips(){
- const box=$('logChips'),more=box.querySelector('.chip-more');if(!more)return;
- // The toggle is only hidden when nothing folds: hiding it while measuring would drop its keyboard focus.
- const tags=[...box.querySelectorAll('.filter-chip[data-filter^="tag:"]')];tags.forEach(c=>c.hidden=false);
- if(chipScroller.matches||!box.offsetParent){more.hidden=true;return}
- const first=box.firstElementChild,top=first.offsetTop,pitch=first.offsetHeight+(parseFloat(getComputedStyle(box).rowGap)||0);
- const row=el=>Math.round((el.offsetTop-top)/pitch),last=[...box.children].filter(e=>e!==more).at(-1);
- if(row(last)<2){more.hidden=true;return}
- more.hidden=false;
- if(chipsExpanded){more.innerHTML='접기 '+MORE_CHEVRON;more.setAttribute('aria-label','태그 접기');return}
- // Fold tags from the end until the more chip itself fits on the second row.
- let folded=0;const label=()=>{more.innerHTML=`+${folded}개 더보기 `+MORE_CHEVRON;more.setAttribute('aria-label',`태그 ${folded}개 더보기`)};
- for(let i=tags.length-1;i>=0&&(folded===0||row(more)>1);i--){if(tags[i].getAttribute('aria-pressed')==='true')continue;tags[i].hidden=true;folded++;label()}
+ if(!chipLayout)return;
+ const box=$('logChips'),{items,tags,more}=chipLayout;
+ if(chipScroller.matches){for(const tag of tags)tag.hidden=false;more.hidden=true;return}
+ if(!chipWidth||$('panel-logs').hidden)return;
+ if(!chipLayout.widths)measureChips(box,chipLayout);
+ const {widths,gap,labels}=chipLayout;
+ const selected=tag=>tag.getAttribute('aria-pressed')==='true';
+ const ordered=chipsExpanded?tags:[...tags].sort((a,b)=>selected(b)-selected(a));
+ // Try the matching +N width after each prefix without touching layout.
+ let used=0,row=1;
+ function place(width){
+  if(used&&used+gap+width>chipWidth){row++;used=0}
+  used+=width+(used?gap:0);
+ }
+ for(const item of items)place(widths.get(item));
+ let keep=0;
+ for(const [i,tag] of ordered.entries()){
+  const label=labels[String(tags.length-i).length-1];
+  if(row===1||row===2&&used+gap+label<=chipWidth)keep=i;
+  place(widths.get(tag));
+ }
+ const overflows=row>2,required=ordered.filter(selected).length;
+ if(chipsExpanded||!overflows)keep=tags.length;
+ else if(required>keep)keep=tags.length;
+ for(const [i,tag] of ordered.entries()){
+  if(box.children[items.length+i]!==tag)box.insertBefore(tag,box.children[items.length+i]);
+  tag.hidden=i>=keep;
+ }
+ const folded=tags.length-keep;
+ box.classList.toggle('is-expanded',chipsExpanded||!folded&&overflows);
+ more.hidden=!overflows||!chipsExpanded&&!folded;
+ more.setAttribute('aria-expanded',String(chipsExpanded));
+ if(!more.hidden){
+  more.innerHTML=(chipsExpanded?'접기 ':'+'+folded+'개 더보기 ')+MORE_CHEVRON;
+  more.setAttribute('aria-label',chipsExpanded?'태그 접기':'태그 '+folded+'개 더보기');
+ }
 }
 let chipFrame=null,restoreChipFocus=false;
 function scheduleFitChips(focusMore=false){
@@ -1270,9 +1314,19 @@ function scheduleFitChips(focusMore=false){
   restoreChipFocus=false;
  });
 }
-new ResizeObserver(()=>scheduleFitChips()).observe($('logChips'));
+new ResizeObserver(([entry])=>{
+ const width=entry.contentRect.width;if(width===chipWidth)return;
+ chipWidth=width;if(width)scheduleFitChips();
+}).observe($('logChips'));
+function invalidateChips(){if(chipLayout)chipLayout.widths=null;scheduleFitChips()}
+document.fonts.addEventListener('loadingdone',invalidateChips);
+chipScroller.addEventListener('change',invalidateChips);
+if(typeof onPageDispose==='function')onPageDispose(()=>{
+ document.fonts.removeEventListener('loadingdone',invalidateChips);
+ chipScroller.removeEventListener('change',invalidateChips);
+});
 $('logChips').addEventListener('click',e=>{
- if(e.target.closest('.chip-more')){chipsExpanded=!chipsExpanded;renderChips();return}
+ if(e.target.closest('.chip-more')){chipsExpanded=!chipsExpanded;fitChips();return}
  const button=e.target.closest('.filter-chip');if(!button)return;
  const [kind,...rest]=button.dataset.filter.split(':'),value=rest.join(':');
  if(kind==='events'){openEventFilter();return}
@@ -1456,7 +1510,6 @@ function ensureLibraryTab(name){
   const pending=Promise.resolve().then(async()=>{
    const module=await import(new URL(`tab-${name}.js${env.assetVersion}`,env.assetsBase));
    if(libraryDisposed)return;
-   if(name==='maps')mountCards(()=>true);
    module.mount(env,{$,api,apiResult,archiveEta,COPY_ICON,copyTextToClipboard,deviceNetwork,popIcon,
     refresh,storageSize,showHeaderStorage,ARCHIVE_STATES,gdriveStatusText,settingsRequest,
     deviceDetails:$('deviceSettings'),PLAY_ICON,applyFilters,clockText,durationText,error,firstReady,currentLibraryTab,
@@ -1469,7 +1522,9 @@ function ensureLibraryTab(name){
 }
 function tabError(cause){error(cause.message||'화면을 불러오지 못했습니다. 다시 시도해 주세요.')}
 const openSegmentMap=id=>ensureLibraryTab('maps').then(()=>window.rvMaps?.showSegment(id)).catch(tabError);
-const mapPreviews=createMapPreviews({logGroups,isMap:()=>window.rvMaps?.mode?.()==='map',openMap:(group,options)=>
+const mapPreviews=createMapPreviews({logGroups,
+ visibleGroups:()=>groupOrder.filter(group=>group.entries.some(entry=>!entry.hidden)),
+ ensureCard:group=>mountCards(item=>item===group),isMap:()=>window.rvMaps?.mode?.()==='map',openMap:(group,options)=>
  ensureLibraryTab('maps').then(()=>window.rvMaps?.openDrive(group,options)).catch(tabError)});
 if(libraryScoped){
  $('logView').addEventListener('click',event=>{

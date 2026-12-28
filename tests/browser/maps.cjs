@@ -1955,6 +1955,58 @@ return {hidden:b.classList.contains('is-sheet-hidden'),now:h.getAttribute('aria-
    assert.deepEqual(errors,[]);
    await context.close();
    if(scheme==='dark'){
+    // Direct entry must work before the idle card builder runs. Hold the full response
+    // so that the first lines and the user's viewport can be verified independently.
+    const direct=await browser.newContext({viewport:{width:1366,height:900},reducedMotion:'reduce'});
+    await direct.addInitScript(hookMaps);
+    await direct.addInitScript(()=>{
+     const idle=requestIdleCallback.bind(window);
+     window.requestIdleCallback=(fn,opts)=>opts?.timeout===120?0:idle(fn,opts);
+    });
+    if(!REAL)await direct.route(OFM+'**',stubTiles);
+    const tab=await direct.newPage(),errors=[];
+    tab.on('pageerror',e=>errors.push(e.message));
+    let releaseFull,releaseList,releaseFirst,priority=0;
+    const full=new Promise(resolve=>{releaseFull=resolve});
+    await tab.route('**/api/tracks*',async route=>{
+     if(route.request().url().includes('?ids=')){priority++;if(first)await first}
+     else await full;
+     await route.continue();
+    });
+    let first=null;
+    await tab.goto(base+'#map');
+    await tab.waitForFunction(()=>document.querySelectorAll('#logMapRows>.map-list-row').length===12);
+    const center=await tab.evaluate(()=>{
+     const map=rvTestMaps[0];map.panBy([65,44],{animate:false});
+     return [map.getCenter().lat,map.getCenter().lng,map.getZoom()];
+    });
+    releaseFull();
+    await tab.waitForFunction(n=>document.querySelectorAll('#logMapRows>.map-list-row').length===n,drives);
+    assert(await tab.locator('.log-route').count()<drives,'map includes unmounted cards');
+    assert.deepEqual(await tab.evaluate(()=>{const m=rvTestMaps[0];return [m.getCenter().lat,m.getCenter().lng,m.getZoom()]}),center,'full response preserves user pan');
+    await tab.waitForFunction(()=>localStorage.getItem('roadviewer-log-summary:3:'+location.pathname));
+    const list=new Promise(resolve=>{releaseList=resolve});
+    first=new Promise(resolve=>{releaseFirst=resolve});priority=0;
+    await tab.route('**/api/logs?view=summary',async route=>{await list;await route.continue()});
+    await tab.goto(base+'?snapshot=1#logs',{waitUntil:'domcontentloaded'});
+    const thumb=tab.locator('.route-thumb').first(),strip=tab.locator('.route-strip').first();
+    await thumb.waitFor();
+    assert.equal(await strip.getAttribute('aria-busy'),'true');
+    const bodyWidth=await tab.locator('.route-main').first().evaluate(el=>el.clientWidth);
+    await thumb.hover();
+    assert.equal(await tab.locator('.route-main').first().evaluate(el=>el.clientWidth),bodyWidth,'hover keeps card layout stable');
+    assert.equal(await strip.evaluate(el=>el.getBoundingClientRect().width),99,'snapshot accepts hover before either response');
+    assert.equal(await tab.locator('.log-row').count(),0,'partial list creates no folded segment rows');
+    await tab.mouse.move(0,0);await tab.keyboard.press('Tab');await strip.focus();
+    assert(await strip.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().width===99),'keyboard focus reveals the pending map');
+    assert.equal(priority,1);
+    releaseFirst();await strip.locator('.shape-line').waitFor();
+    const complete=tab.waitForResponse(r=>r.url().endsWith('/api/tracks'));
+    releaseList();await complete;
+    assert.equal(priority,1,'live summary reuses matching snapshot priority request');
+    assert.deepEqual(errors,[]);await direct.close();
+   }
+   if(scheme==='dark'){
     // Mobile regression checks on a 63-drive list:
     // ① pageScope forwards IntersectionObserver options (rootMargin: '240px 0px'),
     // ② mobile skips desktop SVGs (.route-inset, .route-strip),

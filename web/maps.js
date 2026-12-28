@@ -823,7 +823,7 @@
   window.addEventListener('popstate',syncLibraryHistory);
   window.addEventListener('hashchange',syncLibraryHistory);
   switcher.addEventListener('click',e=>{const button=e.target.closest('button[data-view]');if(button)changeMode(button.dataset.view)});
-  const visibleGroups=()=>[...logGroups.values()].filter(group=>group.element&&!group.element.hidden&&group.element.closest('.log-day')&&!group.element.closest('.log-day').hidden);
+  const {visibleGroups,ensureCard}=mapPreviews;
   let overviewFit=true,hovered=null,rowsKey='';
   const mapList=document.getElementById('logMapList'),mapRows=document.getElementById('logMapRows'),mapRow=new Map();  // route key -> row
   const listFolded=foldable(panel.querySelector('.map-fold'),panel,'roadviewer-map-list-folded',()=>{select(selected,{fit:false})},mapRows);  // Folding keeps the map where it is.
@@ -871,6 +871,7 @@
    if(!await pageShown||document.body.hidden||mode!=='map')return;
    if(!overview){
     overview=createMap(L,canvas);
+    overview.on('movestart zoomstart',()=>{overviewFit=false});
     overviewCasingRenderer=L.canvas({padding:.1});
     overview.on('click',event=>{const line=nearestLine(overviewLines.values(),event);if(line)select(line.rvGroup,{scroll:true});else select(null)});
    }
@@ -895,8 +896,12 @@
    if(changed)overviewPainted=false;
    drawRows(shown);
    if(selected&&!shown.some(item=>item.group===selected))select(null);else select(selected);
-   empty.hidden=!!shown.length;
-   if(overviewFit&&bounds?.isValid()){overviewFit=false;overview.invalidateSize({animate:false});overview.fitBounds(bounds,{...overviewPadding(),animate:false,maxZoom:15})}
+   empty.hidden=!!shown.length||tracksPending();
+   if(overviewFit&&bounds?.isValid()){
+    overview.invalidateSize({animate:false});overview.fitBounds(bounds,{...overviewPadding(),animate:false,maxZoom:15});
+    // A synchronous fit emits movestart too. Only a later move cancels the final fit.
+    overviewFit=tracksPending();
+   }
   }
   // A hovered row's drive (wide screens) shows over the selected one.
   // Diffing per-line style keys avoids O(N) DOM attribute writes on unchanged polls, and switching focus between two
@@ -1011,6 +1016,7 @@
    // Centred, or its top near the top of the screen when the card is taller than the screen (an open drive). The list is
    // drawn again as it comes back and rows above can still change height (thumbnails, route shapes), so the drive is
    // brought back twice more if its top ended up off screen, unless the user has scrolled since.
+   ensureCard(group);
    const target=group.element;let touched=false;const stop=()=>{touched=true};
    for(const type of ['wheel','touchstart','keydown','pointerdown'])addEventListener(type,stop,{once:true,passive:true,capture:true});
    const block=()=>target.getBoundingClientRect().height>innerHeight*.8?'start':'center';

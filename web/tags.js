@@ -24,51 +24,63 @@ function recordingTagBadges(tags=[],limit=4,fitLimit=Infinity){
  }
  return group;
 }
-// Batch measurement across all resized groups (Read widths -> Write measuring state -> Read chip widths -> Write final
-// visibility) so unfolding a long drive with tagged rows triggers one layout instead of N forced synchronous layouts.
-// Groups inside a folding card's segment list wait for rv:foldend so the 300 ms fold stays free of layout thrashing.
-const deferredTagGroups=new Set();
-function fitTagGroups(groups){
- const items=[];
- // Phase 1 (Read): gather exact container widths and skip unchanged/hidden groups.
- for(const group of groups){
-  if(!group?.isConnected)continue;
-  if(group.closest('.log-route.is-folding>.log-route-segments')){deferredTagGroups.add(group);continue}
-  const chips=[...group.querySelectorAll(':scope>.recording-tag')],more=group.querySelector(':scope>.tag-overflow');
-  if(!more||!group.clientWidth)continue;
-  // The line's exact width: clientWidth is rounded, and at a fractional width (screen scaling such as 125 %) a row a
-  // fraction of a pixel too wide counted as fitting, squeezing every chip by a hair and ending each with "…".
-  const width=group.getBoundingClientRect().width,key=width.toFixed(2)+'/'+chips.length;
-  if(group.dataset.fit===key)continue;
-  items.push({group,chips,more,room:width,key});
+// ResizeObserver supplies fractional content widths. Measure a single intrinsic copy of
+// each new label, never unhide the live chips or read layout from offscreen cards.
+const tagWidths=new Map(),deferredTagGroups=new Map();
+function fitTagGroups(entries){
+ const items=[],samples=new Map();
+ if(tagWidths.size>2048)tagWidths.clear();
+ function measure(element,text,style){
+  const key=style+'|'+text;
+  if(!tagWidths.has(key)&&!samples.has(key)){
+   const sample=element.cloneNode(false);sample.textContent=text;sample.hidden=false;sample.inert=true;
+   sample.style.cssText='position:absolute;visibility:hidden;width:max-content;max-width:none';
+   samples.set(key,{sample,parent:element.parentNode});
+  }
+  return key;
  }
- if(!items.length)return;
- // Phase 2 (Write): reveal every chip and enter measuring mode for all groups before any layout read.
- for(const {group,chips,more} of items){
-  for(const chip of chips)chip.hidden=false;
-  more.hidden=false;more.textContent='+'+group.recordingTags.length;group.classList.add('is-measuring');
+ function styleKey(el){
+  const css=getComputedStyle(el);
+  return [el.className,css.font,css.letterSpacing,css.paddingInline,css.borderInlineWidth].join('/');
  }
- // Phase 3 (Read): measure all chip widths and +N width in one shared layout pass.
- for(const item of items){
-  const {group,chips,more}=item;
-  item.gap=parseFloat(getComputedStyle(group).columnGap)||0;
-  item.widths=chips.map(chip=>chip.getBoundingClientRect().width);
-  item.spare=more.getBoundingClientRect().width+item.gap;
+ for(const {target:group,contentRect:{width}} of entries){
+  if(!width||!group.isConnected||group.fitWidth===width)continue;
+  if(group.closest('.log-route.is-folding>.log-route-segments')){
+   deferredTagGroups.set(group,{target:group,contentRect:{width}});continue;
+  }
+  const chips=[...group.querySelectorAll(':scope>.recording-tag')],more=group.lastElementChild;
+  const style=styleKey(chips[0]),buttonStyle=styleKey(more),total=group.recordingTags.length;
+  const widths=chips.map(chip=>measure(chip,chip.textContent,style));
+  const labels=chips.map((_,i)=>measure(more,'+'+(total-i-1),buttonStyle));
+  items.push({group,width,chips,more,total,widths,labels,gap:parseFloat(getComputedStyle(group).columnGap)||0});
  }
- // Phase 4 (Write): apply final visibility and exit measuring mode.
- for(const {group,chips,more,room,key,gap,widths,spare} of items){
-  group.classList.remove('is-measuring');
-  let shown=chips.length,used=widths.reduce((sum,width)=>sum+width,0)+gap*(chips.length-1);
-  if(chips.length<group.recordingTags.length||used>room+.01){used=spare;shown=0;while(shown<chips.length&&used+widths[shown]+(shown?gap:0)<=room+.01){used+=widths[shown]+(shown?gap:0);shown++}shown=Math.max(1,shown)}
-  chips.forEach((chip,i)=>{chip.hidden=i>=shown});more.hidden=shown===group.recordingTags.length;more.textContent='+'+(group.recordingTags.length-shown);more.title=group.recordingTags.slice(shown).map(tag=>tag.name).join(', ');
-  group.dataset.fit=key;
+ for(const {sample,parent} of samples.values())parent.append(sample);
+ for(const [key,{sample}] of samples)tagWidths.set(key,sample.getBoundingClientRect().width);
+ for(const {sample} of samples.values())sample.remove();
+ for(const {group,width,chips,more,total,widths,labels,gap} of items){
+  let used=0,shown=1;
+  for(let i=0;i<chips.length;i++){
+   used+=tagWidths.get(widths[i])+(i?gap:0);
+   if(used>width+.01)break;
+   if(i+1===total||used+gap+tagWidths.get(labels[i])<=width+.01)shown=i+1;
+  }
+  chips.forEach((chip,i)=>{if(chip.hidden!==(i>=shown))chip.hidden=i>=shown});
+  more.hidden=shown===total;more.textContent='+'+(total-shown);
+  more.title=group.recordingTags.slice(shown).map(tag=>tag.name).join(', ');
+  group.fitWidth=width;
  }
 }
-function fitTagGroup(group){fitTagGroups([group])}
-const tagFit=new ResizeObserver(entries=>fitTagGroups(entries.map(entry=>entry.target)));
+const tagFit=new ResizeObserver(fitTagGroups);
+function resetTagWidths(){
+ tagWidths.clear();
+ for(const group of document.querySelectorAll('.recording-tags.is-fit')){
+  group.fitWidth=null;tagFit.unobserve(group);tagFit.observe(group);
+ }
+}
+document.fonts.addEventListener('loadingdone',resetTagWidths);
+if(typeof onPageDispose==='function')onPageDispose(()=>document.fonts.removeEventListener('loadingdone',resetTagWidths));
 document.addEventListener('rv:foldend',()=>{
- if(!deferredTagGroups.size)return;
- const pending=[...deferredTagGroups];deferredTagGroups.clear();
+ const pending=[...deferredTagGroups.values()];deferredTagGroups.clear();
  fitTagGroups(pending);
 });
 // +N: every tag of the log (or route) in a small popup beside the button. It opens downwards, or upwards when it does

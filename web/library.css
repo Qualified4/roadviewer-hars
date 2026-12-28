@@ -444,13 +444,21 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
 .log-search>#logSearch{flex:1;min-width:0;height:100%;margin:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;color:var(--text);font-size:14px;outline:none}
 .log-search:focus-within{outline:2px solid var(--focus);outline-offset:2px}
 .filter-chips{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:1 1 auto;min-width:0}
+@media(min-width:720px){
+ .filter-chips{--two-rows:80px}
+ .filter-chips:not(.is-expanded){max-height:var(--two-rows);overflow:clip;overflow-clip-margin:4px}
+ .filter-chips.reserve-rows{min-height:var(--two-rows)}
+}
+@media(min-width:720px) and (pointer:coarse){.filter-chips{--two-rows:88px}}
+#list[hidden]+.card-end{display:none}
 .filter-chip{display:inline-flex;align-items:center;gap:6px;height:32px;min-height:0;padding:0 13px;border:0;border-radius:999px;background:var(--raised);box-shadow:var(--raised-shadow);color:var(--text);font-size:13px;font-weight:500;white-space:nowrap;flex:none;cursor:pointer}
 .filter-chip[aria-pressed=true]{background:var(--text);box-shadow:none;color:var(--bg);font-weight:600}
 @media(hover:hover) and (pointer:fine){.filter-chip[aria-pressed=false]:hover{background:var(--raised-hover)}}
 .filter-chip:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .filter-chip[hidden]{display:none}
 /* "+N개 더보기" / 접기 (library.js fitChips): an outlined accent chip, its chevron turning when unfolded. */
-.chip-more{background:none;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 55%,transparent);color:var(--accent);font-weight:600;gap:4px}
+.chip-probe{position:absolute;visibility:hidden;width:max-content}
+.chip-more,.chip-probe{font-variant-numeric:tabular-nums;background:none;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 55%,transparent);color:var(--accent);font-weight:600;gap:4px}
 .chip-more svg{transition:transform .25s cubic-bezier(.4,0,.2,1)}.chip-more[aria-expanded=true] svg{transform:rotate(180deg)}
 @media(hover:hover) and (pointer:fine){.chip-more:hover{background:color-mix(in srgb,var(--accent) 8%,transparent)}}
 @media(prefers-reduced-motion:reduce){.chip-more svg{transition:none}}
@@ -855,19 +863,23 @@ body:not(.uploading):has(#panel-logs:not([hidden])>#uploadBanner:not([hidden])~#
 @media(pointer:coarse){.route-map-button{height:44px}}
 /* Mouse screens: a glass inset in the thumbnail's top-right corner (only a picture: clicks reach the thumbnail). Hovering
    the thumbnail, or focus on the card or the strip, swaps it for a map strip that grows out of the thumbnail's right edge
-   as one rounded block and pushes the rest of the row aside; the strip opens 주행 지도. */
+   as one rounded block. Reserve space in the main column so hover moves only composited pixels. */
 @media(min-width:720px) and (hover:hover) and (pointer:fine){
  .route-map-button{display:none}
  .route-inset{position:absolute;top:6px;right:6px;z-index:2;display:block;width:46px;height:46px;border-radius:10px;overflow:hidden;background:var(--glass-bg);box-shadow:var(--glass-highlight),0 0 0 1px var(--glass-border),0 4px 12px rgba(0,0,0,.25);-webkit-backdrop-filter:var(--glass-filter);backdrop-filter:var(--glass-filter);pointer-events:none;transform-origin:top right;transition:opacity .16s var(--m2-standard),transform .2s var(--m2-standard)}
- .route-strip{position:relative;display:block;flex:none;align-self:center;width:0;height:99px;min-height:0;margin-left:-18px;padding:0;border:0;border-radius:0 10px 10px 0;overflow:hidden;background:var(--route-bg);box-shadow:0 0 0 1px var(--line);opacity:0;cursor:pointer;transition:width .3s var(--m2-standard),opacity .2s var(--m2-standard)}
+ .route-strip{position:relative;display:block;flex:none;align-self:center;width:99px;margin-right:-99px;transform-origin:left;transform:scaleX(0);height:99px;min-height:0;margin-left:-18px;padding:0;border:0;border-radius:0 10px 10px 0;overflow:hidden;background:var(--route-bg);box-shadow:0 0 0 1px var(--line);opacity:0;cursor:pointer;transition:transform .2s var(--m2-standard),opacity .2s var(--m2-standard)}
+ .route-strip[aria-busy=true]::after{content:'경로 로딩 중';display:grid;place-items:center;height:100%;font-size:12px;color:var(--muted)}
  .route-strip:focus-visible{outline-offset:-2px}
+ .route-strip+.route-main>*{pointer-events:auto}
  .route-strip svg{position:absolute;top:0;left:0}
- .route-thumb{transition:border-radius .3s var(--m2-standard)}
- .log-route>summary:is(:has(>.route-thumb:hover),:has(>.route-strip:hover),:has(>.route-strip:focus-visible),:focus-visible)>.route-strip{width:99px;opacity:1}
+ .route-strip+.route-main{padding-right:99px;pointer-events:none;transition:transform .2s var(--m2-standard)}
+ .log-route>summary:is(:has(>.route-thumb:hover),:has(>.route-strip:hover),:has(>.route-strip:focus-visible),:focus-visible)>.route-strip{transform:scaleX(1);opacity:1}
+ .log-route>summary:is(:has(>.route-thumb:hover),:has(>.route-strip:hover),:has(>.route-strip:focus-visible),:focus-visible)>.route-strip+.route-main{transform:translateX(99px)}
  .log-route>summary:is(:has(>.route-thumb:hover),:has(>.route-strip:hover),:has(>.route-strip:focus-visible),:focus-visible):has(>.route-strip)>.route-thumb{border-radius:10px 0 0 10px}
  .log-route>summary:is(:has(>.route-thumb:hover),:has(>.route-strip:hover),:has(>.route-strip:focus-visible),:focus-visible)>.route-thumb>.route-inset{opacity:0;transform:scale(.85)}
 }
-@media(prefers-reduced-motion:reduce){.route-inset,.route-strip,.route-thumb{transition:none}}
+@media(prefers-reduced-motion:reduce){.route-inset,.route-strip,.route-strip+.route-main{transition:none}}
+.selection-mode .route-strip+.route-main{padding-right:0;transform:none!important}
 .selection-mode :is(.route-inset,.route-strip,.route-map-button){display:none}
 .log-row.is-map-marked{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent)}
 .log-route.is-located>summary{animation:rv-located 1.2s ease-out}

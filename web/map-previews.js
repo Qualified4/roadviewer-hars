@@ -12,7 +12,7 @@ function retryTask(run,limit=Infinity){
  }
 const trackSignal=signal=>signal?AbortSignal.any([signal,AbortSignal.timeout(35000)]):AbortSignal.timeout(35000);
 
-function createMapPreviews({logGroups,openMap,isMap}){
+function createMapPreviews({logGroups,openMap,isMap,visibleGroups,ensureCard}){
  const sessionCache=trackSessionCache,switcher=document.getElementById('logView');
  let tracks=sessionCache.tracks,trackTag=sessionCache.tracksTag,trackText=sessionCache.tracksText,trackSignature=sessionCache.tracksSignature,trackRequest=null,changed=null;
  const routeOf=new Map();
@@ -36,43 +36,47 @@ function createMapPreviews({logGroups,openMap,isMap}){
   const groupRoute=group=>{for(const log of group.logs){const route=routeOf.get(log.id);if(route)return route}return null};
   const groupCanMap=group=>!!(groupRoute(group)||group.logs.some(log=>log.has_track));
   const PRIORITY_TRACK_DRIVES=12;
-  let wantedTracks=null,wantedIds=[],priorityLoadedSignature=null;
-  const tracksPending=()=>wantedTracks!==null&&wantedTracks!==trackSignature;
+  let wantedTracks=null,wantedIds=[],partialList=false,priority=null;
+  const tracksPending=()=>partialList||wantedTracks!==null&&wantedTracks!==trackSignature;
   const tracksRetry=retryTask(fetchTracks);
-  function priorityTrackIds(){
-   const ids=[];let total=0;
-   for(const group of logGroups.values()){
-    const first=group.logs.find(log=>log.has_track);
-    if(!first)continue;
-    total++;
-    const hidden=group.element?.hidden||group.element?.closest('.log-day')?.hidden;
-    if(!hidden&&ids.length<PRIORITY_TRACK_DRIVES)ids.push(first.id);
-   }
-   return total>PRIORITY_TRACK_DRIVES&&ids.length?ids:null;
+  const revision=log=>[log.id,log.conversion_revision??0,log.name,log.status];
+  function priorityGroups(){
+   return visibleGroups().filter(group=>group.logs.some(log=>log.has_track));
+  }
+  const priorityKey=groups=>JSON.stringify(groups.map(group=>group.logs.filter(log=>log.has_track).map(revision)));
+  function cancelPriority(){priority?.controller.abort();priority=null}
+  // A stored snapshot contains whole drives, often fewer than twelve. Share its request
+  // with the live list only while the same drives and segment revisions still exist.
+  function startPriority(groups){
+   const top=groups.slice(0,PRIORITY_TRACK_DRIVES);
+   const ids=top.map(group=>group.logs.find(log=>log.has_track).id);
+   const key=priorityKey(top);
+   if(priority?.key===key)return priority.promise;
+   cancelPriority();
+   const task=priority={key,count:top.length,controller:new AbortController()};
+   task.promise=(async()=>{
+    try{
+     const response=await fetch('api/tracks?ids='+ids.map(encodeURIComponent).join(','),{cache:'no-cache',signal:trackSignal(task.controller.signal)});
+     if(!response.ok)throw Error();
+     const {routes}=await response.json();
+     if(priority!==task)return;
+     for(const route of routes)for(const id of route.ids)routeOf.set(id,route);
+     syncCards();changed?.();
+    }catch{
+     if(priority===task){priority=null;if(partialList)tracksRetry.schedule()}
+    }
+   })();
+   return task.promise;
   }
   async function fetchTracks(){
    if(trackRequest||!tracksPending())return;
+   const groups=priorityGroups();
+   if(partialList){if(groups.length)startPriority(groups);return}
    const signature=wantedTracks,ids=wantedIds,request=trackRequest=new AbortController();
    try{
-    if(priorityLoadedSignature!==signature){
-     const priority=priorityTrackIds();
-     if(priority){
-      try{
-       const first=await fetch(`api/tracks?ids=${priority.join(',')}`,{cache:'no-cache',signal:trackSignal(request.signal)});
-       if(first.ok){
-        const part=JSON.parse(await first.text()).routes;
-        if(trackRequest!==request||signature!==wantedTracks)return;
-        priorityLoadedSignature=signature;
-        if(Array.isArray(part)&&part.length){
-         for(const route of part)for(const id of route.ids)routeOf.set(id,route);
-         syncCards();changed?.();
-        }
-       }
-      }catch{
-       if(trackRequest!==request||signature!==wantedTracks)return;
-      }
-     }
-    }
+    if(groups.length>PRIORITY_TRACK_DRIVES&&!priority)await startPriority(groups);
+    else if(priority)await priority.promise;
+    if(trackRequest!==request||signature!==wantedTracks)return;
     const response=await fetch('api/tracks',{cache:'no-cache',signal:trackSignal(request.signal),headers:trackTag&&trackText?{'If-None-Match':trackTag}:{}});
     if(!response.ok&&response.status!==304)throw Error('주행 경로를 불러오지 못했습니다.');
     const text=response.status===304?trackText:await response.text();
@@ -88,7 +92,7 @@ function createMapPreviews({logGroups,openMap,isMap}){
     trackTag=sessionCache.tracksTag=response.headers.get('ETag')??trackTag;
     trackText=sessionCache.tracksText=text;
     tracks=sessionCache.tracks=next;trackSignature=sessionCache.tracksSignature=signature;
-    priorityLoadedSignature=signature;
+    cancelPriority();
     sessionCache.logTracks.clear();tracksRetry.reset();
     routeOf.clear();for(const [id,route] of byId)routeOf.set(id,route);
     syncCards();changed?.();
@@ -97,17 +101,27 @@ function createMapPreviews({logGroups,openMap,isMap}){
    }finally{if(trackRequest===request)trackRequest=null}
   }
   addEventListener('online',()=>{tracksRetry.reset();fetchTracks()});
-  if(typeof onPageDispose==='function')onPageDispose(()=>{trackRequest?.abort();trackRequest=null;tracksRetry.cancel()});
+  if(typeof onPageDispose==='function')onPageDispose(()=>{trackRequest?.abort();trackRequest=null;cancelPriority();tracksRetry.cancel()});
   // After every list: the routes are fetched again only when the logs with GPS (or their conversions) changed.
-  function listed(logs){
+  function listed(logs,partial=false){
    const withTrack=logs.filter(log=>log.has_track);switcher.hidden=!withTrack.length&&!isMap();
-   const signature=JSON.stringify(withTrack.map(log=>[log.id,log.conversion_revision??0,log.name,log.status]));
-   if(signature!==wantedTracks){
-    wantedTracks=signature;wantedIds=withTrack.map(log=>log.id);priorityLoadedSignature=null;
+   const signature=JSON.stringify(withTrack.map(revision));
+   if(signature!==wantedTracks||partialList!==partial){
+    const wasPartial=partialList;partialList=partial;
+    wantedTracks=signature;wantedIds=withTrack.map(log=>log.id);
     trackRequest?.abort();trackRequest=null;tracksRetry.reset();
-    if(!withTrack.length){
+    const groups=priorityGroups();
+    if(priority&&wasPartial&&!partial){
+     const prefix=groups.slice(0,priority.count);
+     if(priorityKey(prefix)!==priority.key)cancelPriority();
+    }else cancelPriority();
+    if(!priority)routeOf.clear();
+    if(!partial&&!withTrack.length){
      trackSignature=sessionCache.tracksSignature=signature;sessionCache.logTracks.clear();
-     tracks=sessionCache.tracks=[];trackTag=sessionCache.tracksTag=null;trackText=sessionCache.tracksText=null;routeOf.clear();
+     tracks=sessionCache.tracks=[];trackTag=sessionCache.tracksTag=null;trackText=sessionCache.tracksText=null;
+    }else if(!tracksPending()){
+     cancelPriority();routeOf.clear();
+     for(const route of tracks)for(const id of route.ids)routeOf.set(id,route);
     }else fetchTracks();
    }
    syncCards();
@@ -179,7 +193,7 @@ function createMapPreviews({logGroups,openMap,isMap}){
      for(const part of group.shape||[])part.remove();group.shape=null;continue;
     }
     if(!group.shape){
-     const open=(button)=>event=>{event.preventDefault();event.stopPropagation();if(groupCanMap(group))openMap(group,{opener:button})};
+     const open=(button)=>event=>{event.preventDefault();event.stopPropagation();if(groupCanMap(group))openMap(group,{opener:event.detail?document.body:button})};
      const inset=document.createElement('span');inset.className='route-inset';inset.setAttribute('aria-hidden','true');
      const strip=document.createElement('button');strip.type='button';strip.className='route-strip';strip.dataset.noRipple='';
      strip.setAttribute('aria-label','주행 지도 열기');strip.setAttribute('aria-haspopup','dialog');strip.title='주행 지도';strip.onclick=open(strip);
@@ -190,7 +204,17 @@ function createMapPreviews({logGroups,openMap,isMap}){
      group.shape=[inset,strip,map];
     }
     const [inset,strip,map]=group.shape;
-    if(pending){if(map.parentNode!==group.actions)group.actions.prepend(map);continue}
+    if(pending){
+     if(pendingShapes.delete(group.element))shapeObserver?.unobserve(group.element);
+     if(!strip.hasAttribute('aria-busy')){
+      strip.setAttribute('aria-busy','true');strip.replaceChildren();inset.remove();
+      delete inset.dataset.key;delete map.dataset.key;map.firstChild.innerHTML=PENDING_GLYPH;
+     }
+     if(strip.parentNode!==summary)group.thumb.after(strip);
+     if(map.parentNode!==group.actions)group.actions.prepend(map);
+     continue;
+    }
+    strip.removeAttribute('aria-busy');
     if(inset.parentNode!==group.thumb)group.thumb.append(inset);
     if(strip.parentNode!==summary)group.thumb.after(strip);
     if(map.parentNode!==group.actions)group.actions.prepend(map);
@@ -211,7 +235,7 @@ function createMapPreviews({logGroups,openMap,isMap}){
 
   }
 
- function pause(){trackRequest?.abort();trackRequest=null}
+ function pause(){trackRequest?.abort();trackRequest=null;cancelPriority();tracksRetry.cancel()}
  function resume(){if(!tracksRetry.pending)fetchTracks()}
  if(typeof onPageSuspend==='function')onPageSuspend(pause);
  if(typeof onPageResume==='function')onPageResume(resume);
@@ -220,5 +244,5 @@ function createMapPreviews({logGroups,openMap,isMap}){
    const box=el.getBoundingClientRect();if(box.height&&box.bottom>0&&box.top<innerHeight)flushCardShape(el);
   }
  });
- return {listed,syncCards,groupRoute,groupCanMap,tracksPending,hasTracks:()=>!!tracks,onChange:callback=>{changed=callback}};
+ return {listed,syncCards,visibleGroups,ensureCard,groupRoute,groupCanMap,tracksPending,hasTracks:()=>!!tracks||routeOf.size>0,onChange:callback=>{changed=callback}};
 }
