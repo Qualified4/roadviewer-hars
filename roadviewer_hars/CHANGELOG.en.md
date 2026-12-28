@@ -1,3 +1,7 @@
+## 2.8.36
+
+- Sync web/mici_face.wasm with openpilot 84d51701 (prioritize daytime tunnel-exit squint over normal Lead while keeping warnings and close-approach alerts highest priority)
+
 ## 2.8.35
 
 - Sync web/mici_face.wasm with openpilot 4d8d12f0a (unify daytime tunnel-exit squint to a single >=97 brightness check at exit)

@@ -1,3 +1,7 @@
+## 2.8.36
+
+- openpilot 84d51701 기준 web/mici_face.wasm 동기화 (낮 터널 출구 눈 찡그림이 일반 앞차 근접 Lead보다 우선 표시, 경고·급접근 최우선 유지)
+
 ## 2.8.35
 
 - openpilot 4d8d12f0a 기준 web/mici_face.wasm 동기화 (낮 터널 출구 눈 찡그림 판정을 판정 순간 밝기 97 이상 단일 규칙으로 통일)
