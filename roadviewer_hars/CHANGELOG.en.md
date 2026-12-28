@@ -1,3 +1,8 @@
+## 2.9.0
+
+- **Live tab bidirectional steering & longitudinal gauges**: Added a vertical ego accel/decel gauge beside the rotating steering wheel and replaced the 6-row text table with 3 center-zero horizontal bidirectional gauges (steering angle, lateral accel, torque) showing actual fill bars and target ticks (removed redundant arc dots and vertical torque bar).
+- **Lead distance, lead accel & ego speed**: Added a compact 2×2 longitudinal/lead readout (lead distance bar, lead accel center-zero gauge, ego speed, ego accel) working directly on existing converted logs.
+
 ## 2.8.37
 
 - **Fast data-only reparse**: Re-parse `rlog` to atomically refresh `faceSignals` and telemetry without re-encoding video (segment, route, and bulk actions; playback continues uninterrupted and previous generation stays intact on failure).
