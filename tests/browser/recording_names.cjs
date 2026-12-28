@@ -133,7 +133,7 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
   assert.equal(await headerActions.locator('.recording-more').count(),1,'the route keeps its download in its own ⋯ menu');
   await page.evaluate(()=>refresh());
   await headerActions.locator('.recording-more>summary').tap();
-  assert.deepEqual(await headerActions.locator('.recording-menu button').allTextContents(),['전체 구간 다운로드','전체 구간 태그 편집']);
+  assert.deepEqual(await headerActions.locator('.recording-menu button').allTextContents(),['전체 구간 데이터 다시 변환','전체 구간 다운로드','전체 구간 태그 편집']);
   await headerActions.getByRole('button',{name:'전체 구간 다운로드',exact:true}).tap();
   const download=page.locator('.rv-download-dialog');await download.waitFor();
   assert.equal(await download.locator('.rv-download-context').textContent(),'선택한 2개 구간');
@@ -172,7 +172,7 @@ const fs=require('fs'),assert=require('node:assert/strict'),{chromium}=require('
   await group.locator('.log-row[data-id="one"] .recording-more>summary').tap();await rowPin.tap();await page.waitForFunction(()=>document.querySelector('.log-row[data-id="one"] .pin-recording')?.getAttribute('aria-pressed')==='true');
   assert(logs[0].pinned&&!logs[1].pinned,'expanded-row pin remains segment-specific');
   const rowMenu=group.locator('.log-row[data-id="one"] .recording-more');
-  assert.deepEqual(await rowMenu.locator('.recording-menu button').allTextContents(),['제거','다운로드','태그 편집','로그 이름 복사','구간 고정 해제','완전 삭제']);
+  assert.deepEqual(await rowMenu.locator('.recording-menu button').allTextContents(),['제거','데이터만 다시 변환','다운로드','태그 편집','로그 이름 복사','구간 고정 해제','완전 삭제']);
 
   for(const width of [320,768,1440]){
    await page.setViewportSize({width,height:900});await page.evaluate(()=>document.fonts.ready);

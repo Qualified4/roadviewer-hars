@@ -852,7 +852,10 @@ http.serve_forever()`],{env:{...process.env,RV_DATA:dir,RV_INGRESS_ONLY:'0'},std
    const menuClear=async id=>{const row=drive.locator(`.log-row[data-id="${id}"]`);await row.locator('.recording-more>summary').tap();await page.waitForTimeout(450);
     const g=await row.evaluate(r=>{const m=r.querySelector('.recording-menu'),menu=m.getBoundingClientRect(),list=r.closest('.drive-map-list').getBoundingClientRect();
      return {inside:menu.top>=list.top-.5&&menu.bottom<=list.bottom+.5,over:[menu.top+10,(menu.top+menu.bottom)/2,menu.bottom-10].every(y=>m.contains(document.elementFromPoint(menu.left+30,y))),menu:[menu.top,menu.bottom].map(Math.round),list:[list.top,list.bottom].map(Math.round)}});
-    await row.evaluate(r=>{r.querySelector('.recording-more').open=false});await page.waitForTimeout(100);assert(g.inside&&g.over,'menu '+id[0]+' '+JSON.stringify(g))};
+    // One that is taller than the list scrolls to its last item.
+    const last=await row.evaluate(r=>{const m=r.querySelector('.recording-menu'),list=r.closest('.drive-map-list').getBoundingClientRect();m.scrollTop=m.scrollHeight;const item=[...m.querySelectorAll('button,a')].at(-1),b=item.getBoundingClientRect();
+     return b.top>=list.top&&b.bottom<=list.bottom&&item.contains(document.elementFromPoint(b.left+30,(b.top+b.bottom)/2))});
+    await row.evaluate(r=>{r.querySelector('.recording-more').open=false});await page.waitForTimeout(100);assert(g.inside&&g.over,'menu '+id[0]+' '+JSON.stringify(g));assert(last,'the last item of menu '+id[0]+' can be tapped')};
    for(const k of [0,2,3])await menuClear(logs[k].id);
    await drive.locator('.drive-map-list').evaluate(list=>{list.scrollTop=0});
    // A row tapped in the sheet comes to the middle of the sheet (as far as the sheet can scroll).

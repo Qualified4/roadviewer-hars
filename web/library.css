@@ -945,6 +945,7 @@ body.uploading,body:has(.library-page.uploading) { overscroll-behavior-y: contai
 .drive-map-list>.log-row{flex:none;border-radius:14px}
 .drive-map-list>.log-row:has(.recording-more[open]){position:relative;z-index:2}  /* its menu over the rows after it */
 .drive-map-list .recording-menu{translate:0 var(--menu-shift,0px)}
+.recording-more.is-capped>.recording-menu{box-sizing:border-box;max-height:var(--menu-room);overflow-y:auto;overscroll-behavior:contain}
 .drive-map-list>.log-row{gap:4px 10px;padding:10px 10px 10px 14px}.drive-map-list .log-thumb{display:none}
 .drive-map-list>.log-row:first-child{border-top:1px solid var(--map-glass-border)}
 .drive-map-list>.log-row.is-map-marked:first-child{border-top-color:var(--accent-line)}

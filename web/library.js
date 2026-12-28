@@ -246,11 +246,13 @@ function moreMenu(label){
  // above, under the app bar. Inside a list that scrolls on its own (주행 지도's sheet), which clips it, the list's
  // edges count too: the list scrolls the menu clear when it fits on neither side.
  const place=()=>{
-  more.classList.remove('opens-up');menu.style.removeProperty('--menu-shift');
+  more.classList.remove('opens-up','is-capped');menu.style.removeProperty('--menu-shift');menu.style.removeProperty('--menu-room');
   const box=menu.getBoundingClientRect(),anchor=toggle.getBoundingClientRect(),tabs=document.querySelector('.lib-tabs'),bar=document.querySelector('.lib-appbar'),list=more.closest('.drive-map-list');
   const tabsBox=tabs&&getComputedStyle(tabs).position==='fixed'?tabs.getBoundingClientRect():null,listBox=list?.getBoundingClientRect();
   const floor=Math.min((tabsBox?tabsBox.top:window.innerHeight)-8,listBox?listBox.bottom-6:Infinity),ceiling=Math.max((bar?Math.max(0,bar.getBoundingClientRect().bottom):0)+8,listBox?listBox.top+6:-Infinity);
-  const below=floor-anchor.bottom-6,above=anchor.top-6-ceiling,h=box.height;
+  const below=floor-anchor.bottom-6,above=anchor.top-6-ceiling,room=Math.floor(floor-ceiling),h=list?Math.min(box.height,room):box.height;
+  // Taller than the whole list: as tall as the list, and it scrolls on its own.
+  if(h<box.height){menu.style.setProperty('--menu-room',room+'px');more.classList.add('is-capped')}
   let up=h>below&&above>below;
   if(list&&h>below&&h>above){
    // Fits on neither side: the side the list can scroll far enough for (down first), and scroll it there.

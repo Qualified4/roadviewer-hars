@@ -15,7 +15,7 @@ const {settleLayout}=require('./browser-helpers.cjs');
   });
   await page.goto('https://rv.test/');await page.waitForSelector('.log-row');
   const height=await page.locator('.log-row').first().evaluate(e=>e.offsetHeight);
-  await page.locator('.log-row .recording-more summary').first().click();assert.deepEqual(await page.locator('.log-row .recording-menu').first().locator('button').allTextContents(),['제거','다운로드','태그 편집','로그 이름 복사','구간 고정','완전 삭제']);await page.getByRole('button',{name:'다운로드',exact:true}).first().click();
+  await page.locator('.log-row .recording-more summary').first().click();assert.deepEqual(await page.locator('.log-row .recording-menu').first().locator('button').allTextContents(),['제거','데이터만 다시 변환','다운로드','태그 편집','로그 이름 복사','구간 고정','완전 삭제']);await page.getByRole('button',{name:'다운로드',exact:true}).first().click();
   const dialog=page.getByRole('dialog',{name:'로그 및 영상 다운로드'});await dialog.waitFor();
   assert.equal(await page.locator('.log-row').first().evaluate(e=>e.offsetHeight),height);
   assert.equal(await dialog.locator('.rv-download-segment-heading,.rv-download-segments').count(),0,'individual download keeps the compact file-only popup');
