@@ -1307,14 +1307,25 @@ button.fcw-jump{display:inline-flex;align-items:center;gap:5px;min-height:28px;p
  .live-grid dl{line-height:18px}
  .live-steering svg{max-height:112px}
 }
-#driveMarkers{position:absolute;inset:0 8px auto;height:7px;color:var(--muted);pointer-events:none}
-#driveMarkers i,#driveMarkers b{position:absolute;pointer-events:none}
-#driveMarkers i{top:3px;height:2px;background:currentColor;opacity:.6}
-#driveMarkers b{top:0;width:7px;height:7px;transform:translateX(-50%);background:currentColor;border-radius:50%}
-#driveMarkers .brake{color:var(--warn);clip-path:polygon(0 0,100% 0,50% 100%);border-radius:0}
-#driveMarkers .section{border-inline:2px solid;border-radius:0;background:none}
-#driveMarkers .tunnel{background:none;border:2px solid;border-bottom:0;border-radius:5px 5px 0 0}
-#driveMarkers .cluster{width:12px;height:10px;background:var(--well);text-align:center;font:600 10px/10px sans-serif}
+/* Shared colours keep each seek interval and its legend sample in sync. */
+.playback [data-event=signal]{--event-color:light-dark(#ad426f,#db82a8)}
+.playback [data-event=tunnel]{--event-color:light-dark(#3467aa,#78a5e2)}
+.playback [data-event=section]{--event-color:light-dark(#7652b8,#b299eb)}
+.playback [data-event=brake]{--event-color:light-dark(#bd5740,#f4a58d)}
+#driveMarkers{position:absolute;inset:0 8px auto;height:7px;pointer-events:none}
+#driveMarkers span,.timeline-legend [data-event]::before{height:5px;border-radius:999px;background:var(--event-color)}
+#driveMarkers span{position:absolute;top:1px;min-width:5px}
+#driveMarkers [data-event=brake],.timeline-legend [data-event=brake]::before{width:6px;height:6px}
+#driveMarkers [data-event=brake]{transform:translateX(-50%);z-index:1;outline:1px solid var(--panel)}
+.timeline-legend:has([data-event]){column-gap:12px;white-space:nowrap}
+@media(min-width:720px){
+ .replay-page:not(.transport-mini) .playback:has(#driveMarkers span){padding-block:8px 10px}
+ .replay-page .playback:has(#driveMarkers span) .playrow{margin-top:6px}
+}
+@media(max-width:719px){
+ .timeline-legend:has([data-event]){display:flex;gap:4px 12px}
+ .timeline-legend:has([data-event]) span:not([data-event]){display:none}
+}
 .drive-events{margin-bottom:8px;color:var(--muted);font-size:13px}
 .drive-events summary{cursor:pointer;line-height:44px;color:var(--text);font-weight:600}
 .drive-events button{display:block;width:100%;text-align:left;margin-bottom:4px;font-variant-numeric:tabular-nums}

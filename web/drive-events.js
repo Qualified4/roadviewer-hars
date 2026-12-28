@@ -11,7 +11,7 @@ driveEvents=(()=>{
  tip.className='drive-tip';tip.hidden=true;
  tip.innerHTML='<button type="button" aria-label="이전 이벤트">‹</button><span></span><button type="button" aria-label="다음 이벤트">›</button>';
  track.parentElement.append(tip);
- let items=[],groups=[],timer,origin,loaded=false;
+ let items=[],markers=[],timer,origin,loaded=false;
  const label=e=>names[e.k]+' · '+clock(e.a)+(e.b-e.a>0.1?'–'+clock(e.b):'');
  function show(e){
   if(document.body.classList.contains('transport-mini'))return;
@@ -28,27 +28,30 @@ driveEvents=(()=>{
  tip.firstChild.onclick=()=>stepEvent(-1);tip.lastChild.onclick=()=>stepEvent(1);
  tip.addEventListener('pointerdown',()=>clearTimeout(timer));
  function draw(){
-  track.replaceChildren();groups=[];
-  const width=track.clientWidth,duration=data?.duration;
-  if(!width||!duration)return;
-  for(const e of items){
-   if(e.k==='takeover')continue;
-   const x=width*e.a/duration;
-   if(e.b-e.a>1){
-    const line=document.createElement('i');line.style.left=x+'px';line.style.width=(e.b-e.a)*width/duration+'px';track.append(line);
-   }
-   if(e.prev)continue;
-   const group=groups.at(-1);
-   if(group&&x-group.x<12){group.mark.textContent=String(++group.count);group.mark.className='cluster';continue}
-   const mark=document.createElement('b');mark.className=e.k;mark.style.left=x+'px';track.append(mark);
-   groups.push({x,e,mark,count:1});
+  const legend=document.querySelector('.timeline-legend'),duration=data.duration;
+  markers=items.filter(e=>e.k!=='takeover');
+  if(!markers.length||!(duration>0))return;
+  for(const e of markers){
+   const mark=document.createElement('span');
+   mark.dataset.event=e.k;
+   mark.style.left=e.a/duration*100+'%';
+   if(e.k!=='brake')mark.style.width=(Math.min(e.b,duration)-e.a)/duration*100+'%';
+   track.append(mark);
+  }
+  for(const k of ['signal','tunnel','section','brake']){
+   if(!markers.some(e=>e.k===k))continue;
+   const key=document.createElement('span');key.dataset.event=k;key.textContent=names[k];legend.append(key);
   }
  }
- new ResizeObserver(draw).observe(track);
  function hit(point){
-  const r=track.getBoundingClientRect(),at=stageTurned()?point.clientY-r.top:point.clientX-r.left;
+  if(!markers.length)return;
+  const r=track.getBoundingClientRect(),turned=stageTurned(),at=turned?point.clientY-r.top:point.clientX-r.left;
+  const scale=(turned?r.height:r.width)/data.duration;
   let distance=14,found;
-  for(const {x,e} of groups)if(Math.abs(x-at)<=distance){found=e;distance=Math.abs(x-at)}
+  for(const e of markers){
+   const delta=Math.abs(e.a*scale-at);
+   if(delta<=distance){found=e;distance=delta}
+  }
   return found;
  }
  $('seek').addEventListener('pointermove',e=>{

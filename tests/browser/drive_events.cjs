@@ -20,9 +20,9 @@ async function serve(route){
  const browser=openRouteGroups(keepControls(await chromium.launch()));
  try{
  for(const [width,height] of [[390,844],[820,960],[1440,900]])for(const theme of shots?['light','dark']:['dark']){
-  const page=await browser.newPage({viewport:{width,height},colorScheme:theme,hasTouch:true,reducedMotion:'reduce'});
+  const page=await browser.newPage({viewport:{width,height},deviceScaleFactor:shots&&width===1440?2:1,colorScheme:theme,hasTouch:true,reducedMotion:'reduce'});
   const errors=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(8000);
-  const shot=async name=>{if(shots)await page.screenshot({path:shots+'/'+name+'-'+width+'-'+theme+'.png'})};
+  const shot=async name=>{if(shots)await page.screenshot({scale:'css',path:shots+'/'+name+'-'+width+'-'+theme+'.png'})};
   await page.route('**/*',serve);
   logs.forEach(log=>delete log.event_counts);
   await page.goto('https://rv.test/');await page.locator('.log-row').first().waitFor();
@@ -50,13 +50,28 @@ async function serve(route){
   await page.locator('[data-filter="filter:all"]').click();
   assert.equal(await page.locator('.log-row:not([hidden])').count(),4);
   await page.goto('https://rv.test/view/record0/');await page.locator('#play:enabled').waitFor();
-  await page.locator('#driveMarkers .signal').waitFor();
-  assert.equal(await page.locator('#driveMarkers b').count(),4);
-  assert.equal(await page.locator('#driveMarkers .cluster').textContent(),'2');
+  await page.locator('#driveMarkers [data-event=signal]').first().waitFor();
+  assert.equal(await page.locator('#driveMarkers span').count(),5);
+  assert.equal(await page.locator('#driveMarkers').textContent(),'');
+  const keys=page.locator('.timeline-legend [data-event]');
+  assert.deepEqual(await keys.allTextContents(),['신호 정차','터널','구간단속','급감속']);
+  const samples=await keys.evaluateAll(es=>es.map(e=>{
+   const mark=document.querySelector('#driveMarkers [data-event='+e.dataset.event+']');
+   const r=mark.getBoundingClientRect(),color=getComputedStyle(mark).backgroundColor;
+   return {color,match:color===getComputedStyle(e,'::before').backgroundColor,height:r.height,width:r.width,top:e.offsetTop};
+  }));
+  assert.equal(new Set(samples.map(s=>s.color)).size,4);
+  assert.equal(new Set(samples.map(s=>s.top)).size,1);
+  assert(samples.every(s=>s.match&&s.height>=4&&s.height<=6));
+  assert.equal(samples[3].width,6);
+  assert(Math.abs(samples[1].width/samples[0].width-3)<.01);
   assert.equal(await page.locator('#driveMarkers').evaluate(e=>getComputedStyle(e).pointerEvents),'none');
   await page.locator('#bookmarkTab').click();await page.locator('.drive-events summary').click();
   assert.equal(await page.locator('.drive-events button').count(),6);
   await settleLayout(page,'.drive-events');await shot('replay');
+  const bar=page.locator('.playback'),box=await bar.boundingBox();
+  assert(box.height<150,JSON.stringify({width,box}));
+  if(shots&&width===1440&&theme==='dark')await bar.screenshot({path:shots+'/seekbar-fixed-dark.png'});
   const seek=page.locator('#seek'),time=()=>seek.evaluate(e=>e.valueAsNumber);
   const r=await seek.boundingBox(),x=at=>r.x+8+(r.width-16)*at/60,y=r.y+12;
   await page.touchscreen.tap(x(6)+3,y);assert.equal(await time(),6);
@@ -77,7 +92,7 @@ async function serve(route){
   await page.locator('#play:enabled').waitFor();
   await page.locator('#bookmarkTab').click();await page.locator('.drive-events summary').click();
   await page.getByText('아직 분석하지 않은 구간',{exact:true}).waitFor();
-  assert.equal(requested,false);assert.equal(await page.locator('#driveMarkers b').count(),0);
+  assert.equal(requested,false);assert.equal(await keys.count(),0);assert.equal(await page.locator('#driveMarkers span').count(),0);
   assert.deepEqual(errors,[]);await page.close();
  }
  }finally{await browser.close()}
