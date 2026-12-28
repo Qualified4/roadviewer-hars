@@ -1,3 +1,7 @@
+## 2.8.35
+
+- Sync web/mici_face.wasm with openpilot 4d8d12f0a (unify daytime tunnel-exit squint to a single >=97 brightness check at exit)
+
 ## 2.8.34
 
 - Emit section_active in src/face.rs to keep the camera icon and speed-limit sign visible through section control (matching openpilot 91351b100)

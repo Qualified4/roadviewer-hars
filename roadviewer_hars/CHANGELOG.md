@@ -1,3 +1,7 @@
+## 2.8.35
+
+- openpilot 4d8d12f0a 기준 web/mici_face.wasm 동기화 (낮 터널 출구 눈 찡그림 판정을 판정 순간 밝기 97 이상 단일 규칙으로 통일)
+
 ## 2.8.34
 
 - openpilot 91351b100 기준 구간단속 카메라 아이콘·제한속도 표지판 유지를 위해 src/face.rs에 section_active 출력 추가
