@@ -91,7 +91,7 @@ async function assertFlatControls(page){
    await page.evaluate(w=>scrollTo(0,w>=720?0:180),width);await settleLayout(page);await page.evaluate(()=>{pause();setTime(1.5);toggle()});await page.waitForFunction(()=>!video.paused&&video.currentTime>1.6);await page.locator('#steeringBadge').waitFor({state:'visible'});
    await page.screenshot({path:`${shots}/replay-${theme}-${width}.png`,animations:'disabled'});assert(await page.evaluate(()=>!video.paused&&video.currentTime<3.9),'capture playing mid-video');
    await page.addStyleTag({content:':root{scroll-padding-top:0!important}.replay-page .camera-panel,.app-bar{position:relative!important;top:auto!important}'});
-   for(const [tab,id] of [['road','roadTab'],['lanes','laneTab'],['telemetry','telemetryTab'],['bookmarks','bookmarkTab']]){
+   for(const [tab,id] of [['road','roadTab'],['lanes','laneTab'],['live','liveTab'],['telemetry','telemetryTab'],['bookmarks','bookmarkTab']]){
     await page.locator('#'+id).click();await settleLayout(page,'.road-panel');
     if(tab==='telemetry')await page.locator('.telemetry-chart canvas').first().waitFor();
     // Isolate the panel for review after capturing the normal sticky phone layout above.

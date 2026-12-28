@@ -42,7 +42,7 @@
   // A graph added after the selection was saved is turned on once, so it shows up without a trip to 그래프 선택.
   const offered=JSON.parse(localStorage.getItem(addedKey)||'[]'),fresh=ADDED_GRAPHS.filter(id=>!offered.includes(id));
   if(fresh.length){fresh.forEach(id=>selected.add(id));localStorage.setItem(key,JSON.stringify([...selected]));localStorage.setItem(addedKey,JSON.stringify(ADDED_GRAPHS))}}
-  else localStorage.setItem(addedKey,JSON.stringify(ADDED_GRAPHS));const savedTab=localStorage.getItem(tabKey);if(['road','map','lanes','telemetry','bookmarks'].includes(savedTab))tab=savedTab}catch{}
+  else localStorage.setItem(addedKey,JSON.stringify(ADDED_GRAPHS));const savedTab=localStorage.getItem(tabKey);if(['road','map','lanes','live','telemetry','bookmarks'].includes(savedTab))tab=savedTab}catch{}
  try{const saved=JSON.parse(localStorage.getItem(orderKey));if(Array.isArray(saved)){const order=[...new Set(saved.filter(id=>graphs.some(g=>g.id===id))),...graphs.map(g=>g.id).filter(id=>!saved.includes(id))];graphs.sort((a,b)=>order.indexOf(a.id)-order.indexOf(b.id))}}catch{}
  const roadTab=$('roadTab'),telemetryTab=$('telemetryTab'),view=$('telemetryView'),scroll=$('telemetryGraphs'),status=$('telemetryStatus');
  let payload=null,loadedKey=null,loadingKey=null,failedKey=null,requestId=0,span=null,start=0,gesture=null;
@@ -93,12 +93,103 @@
   initialPreviewTimes.add(times[first]);return values[first];
  }
  function format(value,unit='',precision=2){return value===null?'—':typeof value==='boolean'?(value?'켜짐':'꺼짐'):value.toFixed(precision)+(unit?' '+unit:'')}
+ // A missing activation sample is unknown. Only an explicit false means control is off.
+ const OFF=Symbol('off');
+ function readLive(){
+  const car=k=>current(cs(k)),control=k=>current(cc(k)),state=k=>current(ctl(k));
+  const lat=control('latActive'),long=control('longActive');
+  const active=(flag,value)=>flag===true?value:flag===false?OFF:null;
+  const speed=car('speed');
+  function lateral(kind){
+   const value=state(kind+'LateralAccel');
+   if(value!==null)return value;
+   const curvature=state(kind+'Curvature');
+   return curvature===null||speed===null?null:curvature*(speed/3.6)**2;
+  }
+  function pedal(key){
+   const pressed=car(key+'Pressed'),amount=car(key);
+   return {pressed,percent:pressed===true&&amount>0?amount:null};
+  }
+  const command=active(long,control('targetAcceleration'));
+  function request(key){
+   const requested=control(key+'Requested');
+   if(long!==true)return command;
+   return requested===true&&command!==null?Math.abs(command):requested===false?0:null;
+  }
+  return {
+   angle:car('steeringAngle'),targetAngle:active(lat,control('targetAngle')??state('desiredAngle')),
+   lateral:lateral('actual'),targetLateral:active(lat,lateral('desired')),
+   torque:active(lat,current(out('outputTorque'))),targetTorque:active(lat,control('commandTorque')),
+   driver:car('steeringPressed'),gas:pedal('gas'),brake:pedal('brake'),accel:request('accel'),decel:request('decel'),
+   plan:active(long,control('plannedAcceleration')),command,output:active(long,current(out('outputAcceleration'))),actual:car('acceleration')
+  };
+ }
+ const liveStatus=$('liveStatus'),retryLive=$('retryLive');
+ const live=Object.fromEntries([...$('liveView').querySelectorAll('[data-live]')].map(el=>[el.dataset.live,el]));
+ const missing=value=>value===OFF?'꺼짐':'—';
+ function directed(value,precision,unit,scale=1){
+  if(!Number.isFinite(value))return missing(value);
+  const magnitude=Math.abs(value*scale).toFixed(precision);
+  return (Number(magnitude)===0?'':value*scale>0?'좌 ':'우 ')+magnitude+unit;
+ }
+ const clampLive=value=>Number.isFinite(value)?Math.max(-1,Math.min(1,value)):0;
+ function transformLive(name,transform){
+  const el=live[name];
+  if(el.style.transform!==transform)el.style.transform=transform;
+ }
+ function marker(name,value,arc){
+  const show=Number.isFinite(value),visibility=show?'visible':'hidden';
+  if(live[name].style.visibility!==visibility)live[name].style.visibility=visibility;
+  if(show)transformLive(name,arc?'rotate('+(90*clampLive(value/3))+'deg)':'translateY('+(-44*clampLive(value))+'px)');
+ }
+ let liveAt=-Infinity;
+ function renderLive(lazy){
+  if(tab!=='live'||!analysisOnScreen)return;
+  initialPreviewTimes.clear();
+  const v=readLive();
+  transformLive('wheel','rotate('+(-v.angle)+'deg)');
+  const opacity=v.angle===null?'0.3':'1';
+  if(live.wheel.style.opacity!==opacity)live.wheel.style.opacity=opacity;
+  marker('arc',v.lateral,true);marker('aimArc',v.targetLateral,true);
+  marker('torqueBar',v.torque,false);marker('aimBar',v.targetTorque,false);
+  for(const key of ['gas','brake'])transformLive(key+'Bar','scaleX('+clampLive(v[key].percent/100)+')');
+  for(const key of ['accel','decel','actual']){
+   const scale=Number.isFinite(v[key])?clampLive(v[key]/4):0;
+   transformLive(key+'Bar','scaleX('+scale+')');
+  }
+  const now=performance.now();
+  if(lazy===true&&now-liveAt<100)return;
+  liveAt=now;
+  for(const key of ['angle','targetAngle'])setTextIfChanged(live[key],directed(v[key],1,'°'));
+  // Curvature is positive to the right, angle and torque to the left.
+  for(const key of ['lateral','targetLateral'])setTextIfChanged(live[key],directed(v[key],2,' m/s²',-1));
+  for(const key of ['torque','targetTorque'])setTextIfChanged(live[key],directed(v[key],0,'%',100));
+  setTextIfChanged(live.driver,'운전자 조향 '+(v.driver===null?'—':v.driver?'개입':'없음'));
+  live.driver.classList.toggle('intervening',v.driver===true);
+  for(const key of ['gas','brake']){
+   const {pressed,percent}=v[key];
+   setTextIfChanged(live[key],pressed===null?'—':!pressed?'뗌':percent===null?'밟음':'밟음 '+percent.toFixed(0)+'%');
+  }
+  for(const key of ['accel','decel','plan','command','output','actual']){
+   const value=v[key];
+   if(!Number.isFinite(value)){setTextIfChanged(live[key],missing(value));continue}
+   const magnitude=Math.abs(value).toFixed(2);
+   const sign=Number(magnitude)===0||key==='accel'||key==='decel'?'':value>0?'+':'-';
+   setTextIfChanged(live[key],sign+magnitude);
+  }
+  const empty=payload&&!Object.keys(payload.streams).length;
+  const message=empty?'기록된 차량 정보가 없습니다.':initialPreviewTimes.size?'시작 데이터 미리보기 · 첫 유효값':'';
+  setTextIfChanged(liveStatus,payload?message:status.textContent);
+  const hideRetry=payload?!empty:$('retryTelemetry').hidden;
+  if(retryLive.hidden!==hideRetry)retryLive.hidden=hideRetry;
+ }
+ window.renderLivePanel=renderLive;
  async function load(){
   // Loaded once the replay is playable, whatever the tab: the event track under the video needs it too.
   if(!data)return;
   const version=data.key||location.pathname;
   if(loadedKey===version||loadingKey===version||failedKey===version)return;
-  stopZoom();payload=null;seriesCache.clear();loadingKey=version;status.textContent='차량 정보를 불러오는 중…';$('retryTelemetry').hidden=true;
+  stopZoom();loadedKey=null;payload=null;seriesCache.clear();loadingKey=version;status.textContent='차량 정보를 불러오는 중…';$('retryTelemetry').hidden=true;renderLive();
   const ticket=++requestId,controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),30000);
   try{
    const id=location.pathname.split('/').filter(Boolean).at(-1),r=await fetch(replayUrl('../../api/logs/'+encodeURIComponent(id)+'/telemetry?v='+encodeURIComponent(version)),{cache:'no-cache',signal:controller.signal});
@@ -109,10 +200,10 @@
    // The overlay reads the control state from it: redraw the paused picture too (chevrons on the opening frame).
    for(const card of cards.values())card.cache='';renderEvents();render();
   }catch(e){if(ticket===requestId){failedKey=version;renderEvents();status.textContent=controller.signal.aborted?'차량 정보 응답이 지연되었습니다. 다시 불러오기를 눌러 주세요.':e.message;$('retryTelemetry').hidden=false}}
-  finally{clearTimeout(timeout);if(ticket===requestId){loadingKey=null;update()}}
+  finally{clearTimeout(timeout);if(ticket===requestId){loadingKey=null;update();renderLive()}}
  }
  // Only the selected-tab highlight moves; panel contents switch immediately.
- const panes={road:[roadTab,$('roadView')],map:[$('mapTab'),$('mapView')],lanes:[$('laneTab'),$('laneView')],telemetry:[telemetryTab,view],bookmarks:[$('bookmarkTab'),$('bookmarkView')]},order=Object.keys(panes);
+ const panes={road:[roadTab,$('roadView')],map:[$('mapTab'),$('mapView')],lanes:[$('laneTab'),$('laneView')],live:[$('liveTab'),$('liveView')],telemetry:[telemetryTab,view],bookmarks:[$('bookmarkTab'),$('bookmarkView')]},order=Object.keys(panes);
  const tabs=roadTab.parentElement,indicator=document.createElement('span');indicator.className='tab-indicator';indicator.setAttribute('aria-hidden','true');
  tabs.prepend(indicator);tabs.classList.add('has-indicator');
  function placeIndicator(){const selected=panes[tab][0];tabs.style.setProperty('--tab-x',selected.offsetLeft+'px');tabs.style.setProperty('--tab-width',selected.offsetWidth+'px');indicator.style.height=selected.offsetHeight+'px';indicator.style.top=selected.offsetTop+'px'}
@@ -315,7 +406,7 @@
   stopZoom();zoomMotion={from:range,target,began:performance.now()};update();
  }
  $('graphZoomIn').onclick=()=>zoom(.5);$('graphZoomOut').onclick=()=>zoom(2);$('graphReset').onclick=()=>zoom(null);
- $('retryTelemetry').onclick=()=>{failedKey=null;void load()};
+ retryLive.onclick=$('retryTelemetry').onclick=()=>{loadedKey=failedKey=null;void load()};
  window.addEventListener('rv:themechange',()=>{readChartInk();renderEvents();for(const card of cards.values())card.cache='';update()});
  {const remeasure=()=>{measured=false;update()};scroll.addEventListener('scroll',remeasure,{passive:true});new ResizeObserver(remeasure).observe(scroll)}
  const dialog=$('graphDialog'),opener=$('chooseGraphs');let oldOverflow='',dialogOpen=false;

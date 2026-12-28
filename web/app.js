@@ -29,7 +29,7 @@ function morphPlayIcon(on){
  playIconFrame=requestAnimationFrame(step);
 }
 function playLabel(on){const button=$('play'),was=button.dataset.playing==='true';button.querySelector('.play-label').textContent=on?'일시정지':'재생';button.dataset.playing=String(on);if(was!==on)morphPlayIcon(on)}
-function pause(){resetWatch();playing=false;pauseVideo();playLabel(false);renderTime();window.renderMiciFace?.(false)}
+function pause(){resetWatch();playing=false;pauseVideo();playLabel(false);renderTime();window.renderMiciFace?.(false);window.renderLivePanel?.()}
 let videoPlayPending=false,videoPauseRevision=0,videoSource=null,resumeAfterVideo=false;
 const failedVideos=new Set();
 let pendingVideoSeek=null,seekPointer=null,seekReleased=false;
@@ -1403,6 +1403,7 @@ let overlayTime=-Infinity,rawOverlay=null;
 let roadWidth=0,roadHeight=0;
 const observeRoad=typeof ResizeObserver!=='undefined';
 function render(lazy){
+ window.renderLivePanel?.(lazy);
  // Playback (lazy) updates the vehicle graphs at most 30 times a second, whatever the display rate.
  {const at=performance.now();if(lazy!==true||at-telemetryAt>=1000/30-1){telemetryAt=at;window.renderTelemetry?.()}}
  if(!data)return;

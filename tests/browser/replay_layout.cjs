@@ -363,7 +363,7 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
     assert.equal(await touch.locator('.app-subtitle .pin-badge').count(),0);
    }
    // Touch targets: at least 44px on coarse pointers.
-   for(const selector of ['.back','#pinLog','#replayDownload>summary','#play','#prev','#next','#bookmarkOpen','#speedChoice','#videoOverlayToggle','#overlayHeightSettings','#roadTab','#telemetryTab','#bookmarkTab','#layerMenu>summary',...(width>=720?['#previousLog','#nextLog','#viewMenu>summary']:['#previousLog','#nextLog'])]){
+   for(const selector of ['.back','#pinLog','#replayDownload>summary','#play','#prev','#next','#bookmarkOpen','#speedChoice','#videoOverlayToggle','#overlayHeightSettings','#roadTab','#liveTab','#telemetryTab','#bookmarkTab','#layerMenu>summary',...(width>=720?['#previousLog','#nextLog','#viewMenu>summary']:['#previousLog','#nextLog'])]){
     const box=await touch.locator(selector).boundingBox();
     // The 360px design keeps its centred row with 40px-wide bookmark/speed (44px tall); narrower phones get 44px.
     const minWidth=width===360&&['#bookmarkOpen','#speedChoice'].includes(selector)?40:44;

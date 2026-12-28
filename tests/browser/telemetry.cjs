@@ -135,7 +135,7 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
   await page.locator('#telemetryGraphs').evaluate(e=>e.scrollTop=0);
   if(process.env.RV_SCREENSHOTS)await page.screenshot({path:process.env.RV_SCREENSHOTS+'/telemetry-desktop.png'});
   await page.locator('#roadTab').click();await settle(page);assert(await page.locator('#roadView').isVisible());await page.locator('#telemetryTab').click();await settle(page);assert.equal(reads,1,'switching tabs reuses data');
-  // Three tabs; the choice is remembered.
+  // The tab choice is remembered.
   await page.locator('#bookmarkTab').click();assert.equal(await page.locator('#bookmarkTab').getAttribute('aria-selected'),'true');assert(await page.locator('#bookmarkView').isVisible());
   assert.equal(await page.evaluate(()=>localStorage.getItem('roadviewer-analysis-tab')),'bookmarks');
   // Every tab is remembered, 차선·도로 included.
@@ -215,6 +215,82 @@ const {settleLayout:settle}=require('./browser-helpers.cjs');
   await reloadAtStart();await page.evaluate(()=>setTime(2));assert.equal(await page.locator('#telemetrySummary strong').first().textContent(),'—','missing tail samples must not be held');
   telemetry.streams.carState={times:[],values:{}};
   await reloadAtStart();assert.deepEqual(await page.locator('#telemetrySummary strong').allTextContents(),['—','—','—','확인 불가'],'missing streams stay unavailable');
-  assert.deepEqual(errors,[]);console.log('PASS: telemetry tabs (three, clicked), background loading for the event track, raw timing, gaps, synchronized seeking/playback, popup choices, persistence, scrolling, mouse/touch reordering, saved order, start-boundary readouts, centered zoom playback/drag and retry');
+  // The live panel shares the telemetry request, but never the previous segment's series.
+  telemetry.streams.carState=structuredClone(original);
+  const car=telemetry.streams.carState.values,control=telemetry.streams.carControl.values;
+  car.steeringAngle[11]=32.5;car.brakePressed[11]=true;car.gasPressed[11]=false;
+  control.commandTorque[11]=-.001;control.latActive[12]=false;control.latActive[13]=null;
+  telemetry.streams.controlsState.values.actualLateralAccel[11]=null;
+  car.speed[11]=72;
+  await page.setViewportSize({width:390,height:844});
+  await page.evaluate(()=>localStorage.setItem('roadviewer-analysis-tab','live'));
+  const before=reads;
+  await page.reload();await page.waitForSelector('#liveTab[aria-selected=true]');
+  const liveText=key=>page.locator('[data-live="'+key+'"]').textContent();
+  await page.waitForFunction(()=>document.querySelector('[data-live="angle"]').textContent==='0.0°');
+  await page.evaluate(()=>{document.getElementById('mapTab').hidden=false;document.getElementById('bookmarkCount').textContent='12'});
+  for(const width of [320,344,360,412,390]){
+   await page.setViewportSize({width,height:844});await settle(page);
+   const fit=await page.evaluate(async()=>{
+    await document.fonts.ready;
+    const tabs=[...document.querySelectorAll('.vehicle-tabs button')];
+    return matchMedia('(pointer:coarse)').matches&&document.fonts.check('14px "Pretendard Variable"')&&
+     document.documentElement.scrollWidth<=innerWidth&&tabs.length===6&&tabs.every(button=>{
+      const range=document.createRange();range.selectNodeContents(button.firstChild);
+      return range.getClientRects().length===1&&button.scrollWidth<=button.clientWidth&&button.clientWidth>=44&&button.clientHeight>=44;
+     });
+   });
+   assert(fit,'single-line touch tabs at '+width);
+  }
+  assert(await page.evaluate(()=>document.querySelector('.live-long').getBoundingClientRect().bottom<=document.querySelector('.playback').getBoundingClientRect().top),'transport clears the live panel');
+  const videoRect=await page.locator('#video').boundingBox();
+  const paused=await page.evaluate(()=>{
+   setTime(.1);playing=true;setTime(.11,false,true);
+   const at=performance.now();pause();
+   return [document.querySelector('[data-live="angle"]').textContent,performance.now()-at];
+  });
+  assert.equal(paused[0],'좌 32.5°');assert(paused[1]<=200,'final readout within 200ms');
+  assert.equal(await liveText('targetTorque'),'0%');assert.equal(await liveText('torque'),'좌 10%');
+  assert.equal(await liveText('lateral'),'우 0.48 m/s²');
+  assert.equal(await liveText('brake'),'밟음');assert.equal(await liveText('gas'),'뗌');
+  assert.equal(await liveText('accel'),'0.00');assert.equal(await liveText('decel'),'0.20');
+  await page.evaluate(()=>setTime(.12));assert.equal(await liveText('targetAngle'),'꺼짐');
+  await page.evaluate(()=>setTime(.13));assert.equal(await liveText('targetAngle'),'—');
+  await page.evaluate(()=>setTime(1.3));assert.equal(await liveText('command'),'꺼짐');
+  assert.equal(await page.evaluate(()=>{
+   let reads=0;
+   const nodes=document.querySelectorAll('#liveView,#liveView *');
+   const fields=['offsetWidth','offsetHeight','offsetTop','offsetLeft','clientWidth','clientHeight','scrollWidth','scrollHeight'];
+   for(const node of nodes){
+    node.getBoundingClientRect=()=>{reads++;return {}};
+    for(const key of fields)Object.defineProperty(node,key,{configurable:true,get(){reads++;return 0}});
+   }
+   try{playing=true;for(let i=0;i<20;i++)setTime(i/100,false,true)}
+   finally{playing=false;for(const node of nodes){delete node.getBoundingClientRect;for(const key of fields)delete node[key]}}
+   return reads;
+  }),0,'no live layout reads during playback');
+  await page.locator('#roadTab').click();await settle(page);
+  assert.deepEqual(await page.locator('#video').boundingBox(),videoRect);
+  assert.equal(await page.evaluate(()=>{
+   const observer=new MutationObserver(()=>{});
+   observer.observe(document.getElementById('liveView'),{attributes:true,childList:true,characterData:true,subtree:true});
+   setTime(.11);setTime(.8,false,true);pause();
+   const changes=observer.takeRecords().length;observer.disconnect();return changes;
+  }),0,'inactive panel untouched');
+  assert.equal(reads,before+1);
+  car.steeringAngle[11]=-23;
+  await page.evaluate(()=>{data.key='next-segment';selectAnalysisTab('live');setTime(.11)});
+  await page.waitForFunction(()=>document.querySelector('[data-live="angle"]').textContent==='우 23.0°');
+  assert.equal(reads,before+2);
+  fail=true;await page.reload();await page.waitForSelector('#retryLive');
+  assert.match(await page.locator('#liveStatus').textContent(),/재생성/);
+  fail=false;await page.locator('#retryLive').click();
+  await page.waitForFunction(()=>document.querySelector('[data-live="angle"]').textContent==='0.0°');
+  const streams=telemetry.streams;telemetry.streams={};
+  await page.reload();await page.waitForSelector('#retryLive');
+  assert.match(await page.locator('#liveStatus').textContent(),/기록된 차량 정보/);
+  telemetry.streams=streams;await page.locator('#retryLive').click();
+  await page.waitForFunction(()=>document.querySelector('[data-live="gas"]').textContent==='밟음 10%');
+  assert.deepEqual(errors,[]);console.log('PASS: telemetry and live tabs, background loading for the event track, raw timing, gaps, synchronized seeking/playback, popup choices, persistence, scrolling, mouse/touch reordering, saved order, start-boundary readouts, centered zoom playback/drag and retry');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});
