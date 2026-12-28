@@ -1,5 +1,8 @@
 //! Crash points and injected faults for tests. Debug builds only, and only when an environment variable names one.
-use std::sync::LazyLock;
+use std::{
+    collections::BTreeSet,
+    sync::{LazyLock, Mutex, PoisonError},
+};
 
 static ARMED: LazyLock<Option<String>> = LazyLock::new(|| {
     if cfg!(debug_assertions) {
@@ -37,6 +40,16 @@ static INJECTED: LazyLock<Vec<String>> = LazyLock::new(|| {
 /// for tests of failures that real inputs cannot trigger on demand.
 pub fn injected(name: &str) -> bool {
     INJECTED.iter().any(|v| v == name)
+}
+
+/// Like [`injected`], for the first call that asks for `name` only.
+pub fn injected_once(name: &str) -> bool {
+    static USED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    injected(name)
+        && USED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.to_owned())
 }
 
 /// Damages a finished file the way a storage or writer fault would.

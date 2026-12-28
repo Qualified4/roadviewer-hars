@@ -735,6 +735,10 @@ impl Prepared {
             if stale {
                 meta["prepared_stale"] = json!(true);
             }
+            if work.target.is_none() {
+                // A data-only conversion that still waits cannot run on local data.
+                crate::reparse::refuse_local(meta);
+            }
             store
                 .save_meta(meta.clone())
                 .await

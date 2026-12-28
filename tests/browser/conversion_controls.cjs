@@ -181,12 +181,18 @@ async function checkDataRefresh(browser){
   const other=await context.newPage();await serve(other);await other.goto('https://rv.test/');await row(other,0).waitFor();
   const mine=sent.at(-1).request;await other.evaluate(()=>dataRefresh.start([logRows.values().next().value.log]));
   const theirs=sent.at(-1).request;assert.notEqual(mine,theirs);assert.deepEqual(logs[0].data_refresh.requests,[mine,theirs]);
-  await page.locator('#dataRefreshStop').click();await line(page,'데이터 갱신 0개 완료 · 취소 1개');
-  assert.deepEqual(cancels.at(-1),{id:mine,ids:undefined});assert.deepEqual(logs[0].data_refresh.requests,[theirs]);
+  // From the segment's menu as well; a tab that only follows a request is not offered that.
+  const watcher=await context.newPage();await serve(watcher);await watcher.goto('https://rv.test/');await line(watcher,'데이터 갱신 중 · 0 / 1개');
+  await row(watcher,0).locator('.recording-more>summary').click();assert.equal(await row(watcher,0).locator('.data-refresh-cancel').count(),0);await watcher.close();
+  await read(page);await menu(page,0,'데이터 갱신 취소');await line(page,'데이터 갱신 0개 완료 · 취소 1개');
+  await row(page,0).locator('.recording-more>summary').click();assert.equal(await row(page,0).locator('.data-refresh-cancel').count(),0,'the other request is not ours to cancel');await page.keyboard.press('Escape');
+  assert.deepEqual(cancels,[{id:mine,ids:[logs[0].id]}]);assert.deepEqual(logs[0].data_refresh.requests,[theirs]);
   await read(other);await line(other,'데이터 갱신 중 · 0 / 1개');
   finish(logs[0],'done');await read(other);await line(other,'데이터 갱신 1개 완료');await other.close();
   // The outcome survives a reload until it is closed.
   await page.reload();await line(page,'데이터 갱신 0개 완료 · 취소 1개');
+  // An outcome the segment no longer keeps is said to be unknown, not counted as done.
+  const kept=logs[0].data_refresh;logs[0].data_refresh={results:{}};await read(page);await line(page,'데이터 갱신 0개 완료 · 확인 불가 1개');logs[0].data_refresh=kept;await read(page);
   await page.locator('#dataRefreshClose').click();assert(await page.locator('#dataRefresh').isHidden());
   await page.reload();await row(page,0).waitFor();assert(await page.locator('#dataRefresh').isHidden());
 

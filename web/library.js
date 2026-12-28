@@ -289,6 +289,10 @@ const dataRefresh=(()=>{
  // Each tab follows its own request; a new tab picks up the last one.
  try{current=JSON.parse(sessionStorage.getItem(KEY)||localStorage.getItem(KEY))}catch{}
  if(!/^[0-9a-f]{32}$/.test(current?.id)||!Array.isArray(current.ids))current=null;
+ // Requests made in this tab. One picked up from another tab is followed, not owned: the segment menu leaves it alone.
+ const OWN=KEY+':own';let own=[];
+ try{const kept=JSON.parse(sessionStorage.getItem(OWN));if(Array.isArray(kept))own=kept}catch{}
+ const ownRequests=log=>(log.data_refresh?.requests||[]).filter(id=>own.includes(id));
  const save=()=>{for(const store of [sessionStorage,localStorage])try{if(current)store.setItem(KEY,JSON.stringify(current));else store.removeItem(KEY)}catch{}};
  const post=(url,body)=>api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
  const newId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
@@ -313,6 +317,7 @@ const dataRefresh=(()=>{
   else if(total)parts.push(`데이터 갱신 ${n.done}개 완료`);
   else parts.push('데이터를 갱신할 구간이 없습니다');
   if(n.failed)parts.push(`실패 ${n.failed}개`);if(n.cancelled)parts.push(`취소 ${n.cancelled}개`);
+  if(!sending&&n.gone)parts.push(`확인 불가 ${n.gone}개`);
   if(skipped)parts.push(`건너뜀 ${skipped}개 (${reasons})`);if(current.unsent)parts.push(`전송 못 함 ${current.unsent}개`);
   const text=parts.join(' · ');if($('dataRefreshStatus').textContent!==text)$('dataRefreshStatus').textContent=text;
   $('dataRefreshStop').hidden=!sending&&!n.active;$('dataRefreshStop').disabled=stopping;$('dataRefreshClose').hidden=sending||n.active>0;
@@ -327,6 +332,7 @@ const dataRefresh=(()=>{
    if(!confirm(`${targets.length}개 구간의 데이터만 다시 만듭니다. 영상·북마크·태그는 유지되고 작업 중에도 재생할 수 있습니다.${bytes?` 원본 로그 약 ${storageSize(bytes)}를 읽습니다.`:''}`))return;
   }
   const request=current={id:newId(),ids:[],asked:targets.length,skipped:{},unsent:0};
+  own=[...own,request.id].slice(-500);try{sessionStorage.setItem(OWN,JSON.stringify(own))}catch{}
   sending=true;stopping=false;save();show();
   const ids=targets.map(log=>log.id);
   try{
@@ -354,13 +360,13 @@ const dataRefresh=(()=>{
   await withdraw(current.id);stopping=false;show();await refresh();
  }
  async function cancel(log){
-  for(const request of log.data_refresh?.requests||[])
+  for(const request of ownRequests(log))
    try{await post('api/logs/reparse/cancel',{request,ids:[log.id]})}catch(e){error(e.message)}
   await refresh();
  }
  $('dataRefreshStop').onclick=()=>void stop();
  $('dataRefreshClose').onclick=()=>{current=null;save();show()};
- return {start,cancel,listed(data){wait=data.data_refresh_wait||null;if(!sending)show()},get sending(){return sending}};
+ return {start,cancel,owns:log=>ownRequests(log).length>0,listed(data){wait=data.data_refresh_wait||null;if(!sending)show()},get sending(){return sending}};
 })();
 // Segment row: one primary action (재생 / 변환 / 대기 중 / 처리 중) and the ⋯ menu with everything else.
 function recordingActions(m){
@@ -389,7 +395,7 @@ function recordingActions(m){
  if(m.status==='queued'){const queued=document.createElement('button');queued.type='button';queued.textContent=names.queued;queued.disabled=true;queued.className='recording-pending';actions.append(queued)}
  (removing?menu:actions).append(conversion);
  if(m.status==='ready'){
-  if(refreshActive(m))menuButton(menu,'데이터 갱신 취소',()=>dataRefresh.cancel(m),'data-refresh-cancel');
+  if(refreshActive(m)){if(dataRefresh.owns(m))menuButton(menu,'데이터 갱신 취소',()=>dataRefresh.cancel(m),'data-refresh-cancel')}
   else menuButton(menu,m.data_refresh?.state==='failed'?'데이터 갱신 다시 시도':'데이터만 다시 변환',()=>dataRefresh.start([m]),'data-refresh');
  }
  if(m.download_options||listIsSummary)menuButton(menu,'다운로드',()=>downloadLogs([m]));

@@ -41,7 +41,8 @@ const JOURNAL: &str = ".conversion.json";
 /// Recordings one request may name; the page sends more in parts.
 const MAX_IDS: usize = 500;
 const MAX_REQUESTS: usize = 16;
-const KEPT_RESULTS: usize = 8;
+/// Every request that waited for one job finds its outcome.
+const KEPT_RESULTS: usize = MAX_REQUESTS;
 const TIMEOUT: u64 = 600;
 const BACKOFF: Duration = Duration::from_secs(60);
 /// A request that read the replaced location may still be opening its files.
@@ -130,6 +131,10 @@ fn complete(meta: &mut Value, outcome: &str, code: Option<&str>) {
 /// Drops the job because something else decides this recording's data now.
 pub fn supersede(meta: &mut Value) {
     complete(meta, "cancelled", Some("superseded"));
+}
+/// Ends a waiting job because the published result now lives in the add-on's own storage.
+pub(crate) fn refuse_local(meta: &mut Value) {
+    complete(meta, "failed", Some("reparse_local_unsupported"));
 }
 
 /// The state the list shows: the job, else the last failure, and what became of each request.
@@ -364,6 +369,9 @@ enum End {
     Wait(String),
     OutOfMemory,
     Failed(&'static str),
+    /// Neither the save of the new result nor a look at the file succeeded. Memory may be behind
+    /// the file, so nothing is written from it here; `sweep` finds out.
+    Unknown,
 }
 
 /// A queued recording and the storage it needs.
@@ -371,7 +379,8 @@ pub(crate) struct Candidate {
     record: String,
     queued_at: f64,
     archived: bool,
-    share: String,
+    /// None: moved to local storage while it waited, which `claim` answers.
+    share: Option<String>,
 }
 pub(crate) fn candidates(rows: &[Value]) -> Vec<Candidate> {
     let mut found = rows
@@ -382,12 +391,14 @@ pub(crate) fn candidates(rows: &[Value]) -> Vec<Candidate> {
             if job["retry_at"].as_f64().is_some_and(|at| at > now()) {
                 return None;
             }
+            let share = m["prepared_nas"]["share"].as_str().map(str::to_owned);
             Some(Candidate {
                 record: m["id"].as_str()?.to_owned(),
                 queued_at: job["queued_at"].as_f64().unwrap_or(0.),
-                archived: listing::location(m, "rlog.zst") != "local"
-                    || index::remote(m, "rlog.zst").is_some(),
-                share: m["prepared_nas"]["share"].as_str()?.to_owned(),
+                archived: share.is_some()
+                    && (listing::location(m, "rlog.zst") != "local"
+                        || index::remote(m, "rlog.zst").is_some()),
+                share,
             })
         })
         .collect::<Vec<_>>();
@@ -415,7 +426,9 @@ pub(crate) async fn tick(
         let record = candidate.record;
         if queue.unsettled(&record)
             || candidate.archived && (queue.backed_off("archive") || queue.backed_off("space"))
-            || queue.backed_off(&format!("prepared:{}", candidate.share))
+            || candidate
+                .share
+                .is_some_and(|share| queue.backed_off(&format!("prepared:{share}")))
             // Its own attempt still runs; one a failed save left `running` starts over.
             || jobs.busy(&record).await
         {
@@ -656,7 +669,16 @@ async fn publish(
         let journal = json!({"kind":"data","generation":claim.generation,"produced":{},
             "carried":["camera.mp4","fcamera.mp4","ecamera.mp4"],"originals":[],
             "prepared_target":target,"prepared_previous":claim.location});
-        atomic_json(&folder.join(JOURNAL), &journal).await?;
+        let mut written = atomic_json(&folder.join(JOURNAL), &journal).await;
+        if fault::injected_once("reparse_journal_sync") {
+            written = Err(std::io::Error::other("injected"));
+        }
+        if let Err(e) = written {
+            // Its rename may have happened though its directory was not synced. Left there, it
+            // would keep every later conversion of this recording from starting.
+            close(jobs, record, folder).await;
+            return Err(e);
+        }
     }
     fault::point("reparse_journaled");
     let built = store
@@ -683,7 +705,7 @@ async fn publish(
             complete(&mut meta, "done", None);
             fault::point("reparse_before_save");
             let uncertain = if fault::injected("reparse_meta_sync") {
-                atomic_json(&folder.join("meta.json"), &meta).await?;
+                let _ = atomic_json(&folder.join("meta.json"), &meta).await;
                 true
             } else {
                 store.save_meta(meta).await.is_err()
@@ -692,20 +714,25 @@ async fn publish(
             if uncertain {
                 // The rename may have happened though its directory was not synced: what the file
                 // says now is what a restart would find.
-                saved = store.adopt(record).await.map(|()| End::Settled);
-                if saved.is_err() {
+                if fault::injected_once("reparse_adopt") || store.adopt(record).await.is_err() {
+                    tracing::warn!(%record, "data_refresh_outcome_unknown");
                     locked(&jobs.reparse.unsettled).insert(record.to_owned());
-                    return saved;
+                    return Ok(End::Unknown);
                 }
             }
         }
     }
-    if let Err(e) = settle(store, record, folder).await {
+    close(jobs, record, folder).await;
+    saved
+}
+
+/// Settles the journal now, or leaves that to `sweep`. Same conditions as `settle`.
+async fn close(jobs: &Jobs, record: &str, folder: &Path) {
+    if let Err(e) = settle(&jobs.store, record, folder).await {
         tracing::warn!(%record, kind = ?e.kind(), "data_refresh_unsettled");
         locked(&jobs.reparse.unsettled).insert(record.to_owned());
     }
     locked(&jobs.reparse.retired).insert(record.to_owned());
-    saved
 }
 
 /// Closes a data journal: whichever of its two generations the recording does not use is listed
@@ -748,6 +775,9 @@ async fn settle(store: &Store, record: &str, folder: &Path) -> std::io::Result<(
 
 /// Records how the attempt ended, unless the job is no longer this attempt's.
 async fn finish(jobs: &Jobs, record: &str, claim: &Claim, end: End) {
+    if matches!(end, End::Unknown) {
+        return;
+    }
     let lock = jobs.store.record_lock(record).await;
     let _guard = lock.lock().await;
     let Ok(mut meta) = jobs.store.meta(record).await else {
@@ -771,7 +801,7 @@ async fn finish(jobs: &Jobs, record: &str, claim: &Claim, end: End) {
     };
     match end {
         // Still its job, yet not published: the published result moved meanwhile.
-        End::Settled | End::Wait(_) => requeue(None),
+        End::Settled | End::Wait(_) | End::Unknown => requeue(None),
         End::OutOfMemory => match jobs::MEMORY_RETRY_DELAYS.get(retries as usize) {
             Some(delay) => requeue(Some(*delay)),
             None => complete(&mut meta, "failed", Some("reparse_out_of_memory")),
@@ -828,10 +858,12 @@ fn sweep(jobs: &Arc<Jobs>) {
             let lock = jobs.store.record_lock(&record).await;
             let _guard = lock.lock().await;
             let folder = jobs.store.root.join(&record);
-            if jobs.store.meta(&record).await.is_err()
-                || jobs.store.adopt(&record).await.is_ok()
-                    && settle(&jobs.store, &record, &folder).await.is_ok()
+            if jobs.store.meta(&record).await.is_err() {
+                locked(&jobs.reparse.unsettled).remove(&record);
+            } else if jobs.store.adopt(&record).await.is_ok()
+                && settle(&jobs.store, &record, &folder).await.is_ok()
             {
+                locked(&jobs.reparse.retired).insert(record.clone());
                 locked(&jobs.reparse.unsettled).remove(&record);
             }
         }
@@ -893,5 +925,19 @@ async fn remove_retired(store: &Store, record: &str) -> std::io::Result<bool> {
     match failure {
         Some(e) => Err(e),
         None => Ok(left.is_empty()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_request_that_joined_a_job_finds_its_outcome() {
+        let requests: Vec<_> = (0..MAX_REQUESTS).map(|_| id()).collect();
+        let mut meta = json!({"reparse":{"job":{"state":"running","requests":requests},
+            "results":[{"request":id(),"outcome":"done","at":1.0}]}});
+        complete(&mut meta, "done", None);
+        assert!(requests.iter().all(|r| has_result(&meta, r)));
     }
 }

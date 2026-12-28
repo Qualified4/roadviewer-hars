@@ -1103,3 +1103,93 @@ async fn a_full_conversion_shares_the_slot_and_goes_first() {
     assert_eq!(state("status"), "ready");
     assert_eq!(server.get(&case.api("/data")).await.0, 200);
 }
+
+/// Storage errors after a rename: what is on disk is found out without a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_after_a_rename_does_not_block_the_recording_until_a_restart() {
+    let journal = async {
+        let case = Case::new();
+        let faults = Faults {
+            inject: "retire_now,reparse_journal_sync",
+            ..Default::default()
+        };
+        let server = Server::start(&case.root(), faults).await;
+        let (files, at) = (case.files(), case.published());
+        assert_eq!(case.refresh(&server).await["code"], "reparse_failed");
+        assert_eq!(
+            (case.published(), case.files()),
+            (at.clone(), files.clone())
+        );
+        assert_eq!(case.refresh(&server).await["outcome"], "done");
+        case.tidy().await;
+        assert_ne!(case.published(), at);
+        kept(&files, &case.files(), true);
+    };
+    let unknown = async {
+        let case = Case::new();
+        let faults = Faults {
+            inject: "retire_now,reparse_meta_sync,reparse_adopt",
+            ..Default::default()
+        };
+        let server = Server::start(&case.root(), faults).await;
+        let (files, at) = (case.files(), case.published());
+        // The save did happen, and the attempt does not write the previous result over it.
+        assert_eq!(case.refresh(&server).await["outcome"], "done");
+        let first = case.published();
+        assert_ne!(first, at);
+        case.tidy().await;
+        assert_eq!(case.published(), first);
+        let (_, data) = server.get(&case.api("/data")).await;
+        assert_eq!(data["key"], case.meta()["conversion_id"]);
+        assert_eq!(case.refresh(&server).await["outcome"], "done");
+        case.tidy().await;
+        assert_ne!(case.published(), first);
+        kept(&files, &case.files(), true);
+    };
+    tokio::join!(journal, unknown);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_job_ends_when_its_data_moves_to_local_storage() {
+    let case = Case::new();
+    let wait = |request: &str, retry_at: Option<f64>| {
+        let mut meta = case.meta();
+        meta["reparse"]["job"] =
+            json!({"state":"queued","requests":[request],"queued_at":1.0,"retries":0});
+        if let Some(at) = retry_at {
+            meta["reparse"]["job"]["retry_at"] = json!(at);
+        }
+        case.write(&meta);
+    };
+    // Not due for long, so that it certainly still waits when the move comes.
+    let moved = id();
+    wait(&moved, Some(1e12));
+    let server = Server::start(&case.root(), Faults::default()).await;
+    assert_eq!(
+        server.row(&case.id).await["data_refresh"]["state"],
+        "queued"
+    );
+    server
+        .send(
+            "POST",
+            "/api/settings/prepared/move",
+            json!({"direction":"local"}),
+        )
+        .await;
+    until("the move", async || {
+        server.get("/api/settings/prepared/move").await.1["state"] != "running"
+    })
+    .await;
+    assert!(prepared::location(&case.meta()).unwrap().is_none());
+    assert_eq!(case.result(&moved)["code"], "reparse_local_unsupported");
+    assert!(case.meta()["reparse"].get("job").is_none());
+    drop(server);
+
+    // One an earlier build left waiting on local data ends after a start.
+    let left = id();
+    wait(&left, None);
+    let server = Server::start(&case.root(), Faults::default()).await;
+    assert_eq!(case.ended(&left).await["code"], "reparse_local_unsupported");
+    assert_eq!(server.get(&case.api("/data")).await.0, 200);
+    assert_eq!(server.row(&case.id).await["status"], "ready");
+}
