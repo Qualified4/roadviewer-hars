@@ -34,8 +34,7 @@ LABEL io.hass.version="${BUILD_VERSION}" \
       io.hass.type="app" \
       io.hass.arch="${BUILD_ARCH}" \
       org.opencontainers.image.source="https://github.com/Qualified4/roadviewer-hars"
-ENV MALLOC_ARENA_MAX=2
-ENV HARS_DATA=/data/roadviewer-hars HARS_WEB=/app/web HARS_INGRESS_ONLY=1 HARS_VERSION="${BUILD_VERSION}"
+ENV HARS_DATA=/data/roadviewer-hars HARS_WEB=/app/web HARS_INGRESS_ONLY=1 HARS_VERSION="${BUILD_VERSION}" MALLOC_ARENA_MAX=2
 EXPOSE 8099 8443
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/usr/local/bin/roadviewer-hars"]
