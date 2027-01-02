@@ -177,6 +177,16 @@ impl App {
             self.store.invalidate_list();
         }
     }
+    pub(crate) fn publish_scan(&self, expected: u64, used: u64) {
+        if used != expected
+            && self
+                .used
+                .compare_exchange(expected, used, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            self.store.invalidate_list();
+        }
+    }
     pub fn background(&self) -> tokio::task::JoinHandle<()> {
         let app = self.clone();
         app.archive.start();
@@ -210,6 +220,8 @@ impl App {
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
             let mut tick = 0u64;
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            let mut trim = IdleTrim::default();
             loop {
                 interval.tick().await;
                 if app.jobs.tick().await.is_err() {
@@ -219,9 +231,9 @@ impl App {
                 if tick % 10 != 1 {
                     continue;
                 }
-                if let Ok(n) = app.store.used().await {
-                    app.update_used(n);
-                }
+                app.store.reconcile_work().await;
+                #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                trim.poll(&app).await;
                 if app.uploads.cleanup().await.is_err() {
                     tracing::warn!("upload_cleanup_failed");
                 }
@@ -2393,4 +2405,97 @@ mod pin_tests {
         temp.remove().await;
         assert!(!temp_path.exists());
     }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[derive(Default)]
+struct IdleTrim {
+    stable: Option<(u64, std::time::Instant)>,
+    last: Option<(u64, std::time::Instant)>,
+    idle: bool,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+impl IdleTrim {
+    fn due(&mut self, now: std::time::Instant, revision: u64, idle: bool) -> bool {
+        use std::time::Duration;
+        if self.stable.is_none_or(|(v, _)| v != revision) {
+            self.stable = Some((revision, now));
+        }
+        let consecutive = self.idle && idle;
+        self.idle = idle;
+        let interval = Duration::from_secs(120);
+        if !consecutive
+            || self.task.is_some()
+            || self
+                .stable
+                .is_some_and(|(_, since)| now.duration_since(since) < interval)
+            || self
+                .last
+                .is_some_and(|(v, at)| revision == v || now.duration_since(at) < interval)
+        {
+            return false;
+        }
+        self.last = Some((revision, now));
+        true
+    }
+
+    async fn poll(&mut self, app: &App) {
+        if self.task.as_ref().is_some_and(|task| task.is_finished())
+            && let Some(task) = self.task.take()
+            && let Err(error) = task.await
+        {
+            tracing::warn!(%error,"idle_trim_failed");
+        }
+        let inactive = app.jobs.active.lock().await.is_empty();
+        let idle = inactive
+            && !app.archive.running()
+            && !app.archive.manual_active()
+            && app.uploads.list_progress().await.1.1 == 0;
+        if self.due(
+            std::time::Instant::now(),
+            app.store.list_revision.load(Ordering::Acquire),
+            idle,
+        ) {
+            self.task = Some(tokio::task::spawn_blocking(|| {
+                let start = std::time::Instant::now();
+                // SAFETY: glibc synchronizes its arenas internally. Zero requests no
+                // extra padding and passes no pointers. Zero result means no pages returned.
+                let released = unsafe { libc::malloc_trim(0) };
+                let elapsed_ms = start.elapsed().as_millis() as u64;
+                tracing::info!(elapsed_ms, released, "idle_trim");
+                if elapsed_ms > 100 {
+                    tracing::warn!(elapsed_ms, "slow_idle_trim");
+                }
+            }));
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+#[tokio::test]
+async fn idle_opt_trim() {
+    let mut trim = IdleTrim::default();
+    let start = std::time::Instant::now();
+    let at = |s| start + std::time::Duration::from_secs(s);
+    assert!(!trim.due(start, 0, true));
+    assert!(!trim.due(at(119), 0, true));
+    assert!(!trim.due(at(120), 0, false));
+    assert!(!trim.due(at(130), 0, true));
+    assert!(trim.due(at(140), 0, true));
+    assert!(!trim.due(at(260), 0, true));
+    assert!(!trim.due(at(270), 1, true));
+    trim.task = Some(tokio::spawn(async {}));
+    assert!(!trim.due(at(390), 1, true));
+    trim.task.take().unwrap().await.unwrap();
+    assert!(trim.due(at(400), 1, true));
+    let temp = tempfile::tempdir().unwrap();
+    let app = App::open(temp.path().into(), "web".into(), false, 512)
+        .await
+        .unwrap();
+    app.update_used(10);
+    app.publish_scan(10, 20);
+    app.publish_scan(10, 30);
+    assert_eq!(app.used.load(Ordering::Acquire), 20);
 }

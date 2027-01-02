@@ -431,6 +431,7 @@ pub(crate) fn summarize(row: &mut Map<String, Value>) {
 
 type FileStamp = (u128, u64, u64);
 
+#[derive(Default, PartialEq, Debug)]
 pub(crate) struct DiskSnapshot {
     settings: Option<FileStamp>,
     folders: BTreeMap<PathBuf, BTreeMap<PathBuf, FileStamp>>,
@@ -466,38 +467,119 @@ fn prepared_stamps(path: &Path, folder: &Path, out: &mut BTreeMap<PathBuf, FileS
     }
 }
 
-pub(crate) fn disk_snapshot(root: &Path, ids: &[String]) -> DiskSnapshot {
-    let folders = ids
-        .iter()
-        .map(|id| {
-            let folder = root.join(id);
-            let mut files = BTreeMap::new();
-            for name in STORED_KINDS.into_iter().chain(["meta.json"]) {
-                if let Ok(meta) = std::fs::symlink_metadata(folder.join(name)) {
-                    files.insert(PathBuf::from(name), disk_stamp(&meta));
+type Stamps = BTreeMap<PathBuf, FileStamp>;
+fn folder_stamps(folder: &Path) -> Stamps {
+    let mut files = Stamps::new();
+    for name in STORED_KINDS.into_iter().chain(["meta.json"]) {
+        if let Ok(meta) = std::fs::symlink_metadata(folder.join(name)) {
+            files.insert(PathBuf::from(name), disk_stamp(&meta));
+        }
+    }
+    prepared_stamps(&folder.join("prepared"), folder, &mut files);
+    files
+}
+
+pub(crate) struct ScanOutcome {
+    pub snapshot: DiskSnapshot,
+    pub changed: bool,
+    pub used: std::io::Result<u64>,
+}
+
+pub(crate) fn clear_root(root: &Path) {
+    CACHE
+        .lock()
+        .unwrap()
+        .retain(|folder, _| folder.parent() != Some(root));
+}
+
+pub(crate) fn scan(root: &Path, ids: Vec<String>, previous: Option<DiskSnapshot>) -> ScanOutcome {
+    let first = previous.is_none();
+    let mut snapshot = previous.unwrap_or_default();
+    let mut pending = ids
+        .into_iter()
+        .map(|id| root.join(id))
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut changed = Vec::new();
+    snapshot.folders.retain(|folder, _| {
+        if pending.contains(folder) {
+            return true;
+        }
+        changed.push(folder.clone());
+        false
+    });
+    let mut finish = |folder: PathBuf, files: Stamps| {
+        if snapshot.folders.get(&folder) != Some(&files) {
+            changed.push(folder.clone());
+            snapshot.folders.insert(folder, files);
+        }
+    };
+    let mut files = Stamps::new();
+    let used = crate::store::visit_directory(root, &mut |entry, kind, meta| {
+        let path = entry.path();
+        let relative = path.strip_prefix(root).unwrap();
+        let mut parts = relative.iter();
+        let Some(id) = parts.next() else {
+            return;
+        };
+        let folder = root.join(id);
+        if !pending.contains(&folder) {
+            return;
+        }
+        let Some(name) = parts.next() else {
+            pending.remove(&folder);
+            let stamps = if kind.is_dir() {
+                std::mem::take(&mut files)
+            } else {
+                folder_stamps(&folder)
+            };
+            finish(folder, stamps);
+            return;
+        };
+        if name == "prepared" {
+            if parts.next().is_none() {
+                if kind.is_symlink() {
+                    prepared_stamps(&path, &folder, &mut files);
                 }
+            } else if let Some(meta) = meta {
+                files.insert(
+                    path.strip_prefix(&folder).unwrap().to_owned(),
+                    disk_stamp(meta),
+                );
             }
-            prepared_stamps(&folder.join("prepared"), &folder, &mut files);
-            (folder, files)
-        })
-        .collect();
+        } else if parts.next().is_none()
+            && (name == "meta.json" || STORED_KINDS.iter().any(|k| name == *k))
+        {
+            if let Some(meta) = meta {
+                files.insert(name.into(), disk_stamp(meta));
+            } else if let Ok(meta) = entry.metadata() {
+                files.insert(name.into(), disk_stamp(&meta));
+            }
+        }
+    });
+    // On an I/O failure, also revisit the partially observed recording.
+    for folder in pending {
+        let stamps = folder_stamps(&folder);
+        finish(folder, stamps);
+    }
     let settings = std::fs::metadata(root.join(crate::storage::SETTINGS))
         .ok()
         .as_ref()
         .map(disk_stamp);
-    DiskSnapshot { settings, folders }
-}
-
-pub(crate) fn disk_changed(old: &DiskSnapshot, new: &DiskSnapshot) -> bool {
-    let mut cache = CACHE.lock().unwrap();
-    let mut changed = old.settings != new.settings || old.folders.len() != new.folders.len();
-    for (folder, files) in &new.folders {
-        if old.folders.get(folder) != Some(files) {
-            cache.remove(folder);
-            changed = true;
+    let dirty = first || snapshot.settings != settings || !changed.is_empty();
+    snapshot.settings = settings;
+    if first {
+        clear_root(root);
+    } else if !changed.is_empty() {
+        let mut cache = CACHE.lock().unwrap();
+        for folder in changed {
+            cache.remove(&folder);
         }
     }
-    changed
+    ScanOutcome {
+        snapshot,
+        changed: dirty,
+        used,
+    }
 }
 
 fn round3(v: f64) -> f64 {
@@ -714,4 +796,68 @@ mod tests {
         summarize(&mut fresh);
         assert!(!fresh.contains_key("prepared_stale"));
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn idle_opt_disk() {
+    use std::{fs, os::unix::fs::symlink};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let folder = root.join("a");
+    let hidden = root.join(".uploads/test");
+    fs::create_dir_all(&hidden).unwrap();
+    fs::write(hidden.join(crate::store::PARALLEL), []).unwrap();
+    fs::File::create(hidden.join("42"))
+        .unwrap()
+        .set_len(1 << 25)
+        .unwrap();
+    fs::create_dir_all(folder.join("prepared/sub")).unwrap();
+    fs::write(folder.join("prepared/sub/file"), b"file").unwrap();
+    fs::write(folder.join("rlog.zst"), b"log").unwrap();
+    fs::hard_link(folder.join("rlog.zst"), root.join("copy")).unwrap();
+    symlink(root.join("copy"), folder.join("meta.json")).unwrap();
+    fs::create_dir(root.join("b")).unwrap();
+    fs::create_dir(root.join("plain")).unwrap();
+    fs::write(root.join("plain/prepared"), b"not a directory").unwrap();
+    symlink(folder.join("prepared"), root.join("b/prepared")).unwrap();
+    symlink(&folder, root.join("c")).unwrap();
+    let ids = vec![
+        "a".to_owned(),
+        "b".into(),
+        "c".into(),
+        "plain".into(),
+        "missing".into(),
+    ];
+    let mut previous = None;
+    crate::store::VISITS.with(|n| n.set(0));
+    let first = scan(root, ids.clone(), None);
+    assert!(first.changed);
+    // root, a, prepared, sub, b, plain, .uploads and test, excluding links.
+    assert_eq!(crate::store::VISITS.with(|n| n.get()), 8);
+    let mut check = |changed| {
+        let result = scan(root, ids.clone(), previous.take());
+        assert_eq!(
+            result.used.unwrap(),
+            crate::store::directory_size(root).unwrap()
+        );
+        for id in &ids {
+            let path = root.join(id);
+            assert_eq!(result.snapshot.folders[&path], folder_stamps(&path));
+        }
+        assert_eq!(result.changed, changed);
+        previous = Some(result.snapshot);
+    };
+    check(true);
+    check(false);
+    fs::write(root.join("tmp"), b"new").unwrap();
+    fs::rename(root.join("tmp"), folder.join("rlog.zst")).unwrap();
+    check(true);
+    fs::write(folder.join("prepared/sub/file"), b"longer").unwrap();
+    check(true);
+    fs::write(root.join(crate::storage::SETTINGS), b"{}").unwrap();
+    check(true);
+    fs::remove_dir_all(&folder).unwrap();
+    check(true);
+    assert!(scan(&root.join("copy"), ids, None).used.is_err());
 }

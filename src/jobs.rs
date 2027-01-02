@@ -21,6 +21,13 @@ use tokio::{
     sync::{Mutex, Notify, RwLock},
 };
 
+struct ConversionHint {
+    id: String,
+    queued_at: f64,
+    uploaded: f64,
+    resume: bool,
+}
+
 pub struct Jobs {
     pub(crate) store: Arc<Store>,
     uploads: Arc<Uploads>,
@@ -800,34 +807,62 @@ impl Jobs {
         }
     }
 
-    pub async fn tick(self: &Arc<Self>) -> anyhow::Result<()> {
-        let settings = self.store.processing.read().await.clone();
-        let limit = settings["concurrency"].as_u64().unwrap_or(1) as usize;
-        let automatic = settings["auto_convert"] == true;
-        let mut admission_blocked = false;
-        let gate = Arc::clone(&*self.memory.lock().await);
-        let (_, receiving) = self.uploads.snapshot().await;
-        let mut rows = self
-            .store
-            .records
-            .read()
-            .await
-            .values()
-            .cloned()
-            .collect::<Vec<_>>();
-        rows.sort_by(|a, b| {
-            a["queued_at"]
-                .as_f64()
-                .unwrap_or(0.)
-                .total_cmp(&b["queued_at"].as_f64().unwrap_or(0.))
-                .then_with(|| {
-                    a["uploaded"]
-                        .as_f64()
-                        .unwrap_or(0.)
-                        .total_cmp(&b["uploaded"].as_f64().unwrap_or(0.))
+    async fn candidates(
+        &self,
+        automatic: bool,
+        pending: &BTreeSet<String>,
+    ) -> (Vec<ConversionHint>, Vec<crate::reparse::Candidate>) {
+        let records = self.store.records.read().await;
+        let (mut ids, refresh) = {
+            let work = self.store.work.lock().unwrap();
+            let mut ids = work.always.clone();
+            if automatic {
+                ids.extend(work.auto_only.iter().cloned());
+            }
+            (ids, work.refresh.clone())
+        };
+        ids.extend(pending.iter().cloned());
+        let mut rows = ids
+            .into_iter()
+            .filter_map(|id| {
+                let m = records.get(&id)?;
+                Some(ConversionHint {
+                    queued_at: m["queued_at"].as_f64().unwrap_or_default(),
+                    uploaded: m["uploaded"].as_f64().unwrap_or_default(),
+                    resume: pending.contains(&id),
+                    id,
                 })
-        });
-        let refreshes = crate::reparse::candidates(&rows);
+            })
+            .collect::<Vec<_>>();
+        let time = now();
+        let mut refreshes = refresh
+            .iter()
+            .filter_map(|id| crate::reparse::candidate(records.get(id)?, time))
+            .collect::<Vec<_>>();
+        drop(records);
+        if rows.len() > 1 {
+            rows.sort_unstable_by(|a, b| {
+                a.queued_at
+                    .total_cmp(&b.queued_at)
+                    .then_with(|| a.uploaded.total_cmp(&b.uploaded))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+        }
+        if refreshes.len() > 1 {
+            crate::reparse::sort_candidates(&mut refreshes);
+        }
+        (rows, refreshes)
+    }
+    pub async fn tick(self: &Arc<Self>) -> anyhow::Result<()> {
+        crate::reparse::sweep(self);
+        let (limit, automatic) = {
+            let settings = self.store.processing.read().await;
+            (
+                settings["concurrency"].as_u64().unwrap_or(1) as usize,
+                settings["auto_convert"] == true,
+            )
+        };
+        let mut admission_blocked = false;
         let mut nas_ready = BTreeMap::new();
         let pending = self.pending_nas.lock().await.clone();
         if !pending.is_empty() {
@@ -837,23 +872,17 @@ impl Jobs {
                 .await
                 .retain(|id| records.contains_key(id));
         }
+
+        let (rows, refreshes) = self.candidates(automatic, &pending).await;
+        let resources = if rows.iter().any(|row| !row.resume) {
+            let gate = Arc::clone(&*self.memory.lock().await);
+            Some((gate, self.uploads.snapshot().await.1))
+        } else {
+            None
+        };
         for row in rows {
-            let record = row["id"].as_str().context("missing conversion id")?;
-            // A job deferred for its archive waits for the archiver to queue it again once the archive
-            // answers: picked up here it would sit in the queue under the deferral warning, and loop
-            // through the same deferral while the archive is away.
-            let waiting = |m: &Value| m["status"] == "unconverted" && m["deferred"] == "storage";
-            let prepared_wait = row["deferred"] == crate::prepared::WAITING;
-            let resume = pending.contains(record);
-            let eligible = resume
-                || row["status"] == "queued"
-                || (row["status"] == "unconverted"
-                    && (automatic && row["auto_excluded"] != true
-                        || prepared_wait && row["manual_conversion"] == true)
-                    && !waiting(&row));
-            if !eligible {
-                continue;
-            }
+            let record = row.id.as_str();
+            let resume = row.resume;
             let lock = self.store.record_lock(record).await;
             let Ok(_guard) = lock.try_lock() else {
                 continue;
@@ -867,6 +896,9 @@ impl Jobs {
             };
             // Its publication journal still belongs to a data-only conversion.
             if self.reparse.unsettled(record) {
+                continue;
+            }
+            if self.pending_nas.lock().await.contains(record) != resume {
                 continue;
             }
             if resume {
@@ -922,8 +954,10 @@ impl Jobs {
                 });
                 continue;
             }
-            if !matches!(meta["status"].as_str(), Some("queued" | "unconverted")) || waiting(&meta)
-            {
+            let (always, auto) = crate::store::conversion_class(&meta);
+            let prepared_wait = meta["deferred"] == crate::prepared::WAITING;
+            let (gate, receiving) = resources.as_ref().expect("non-resume conversion");
+            if !(always || automatic && auto) {
                 continue;
             }
             // An out-of-memory retry waits out its delay.
@@ -2071,6 +2105,118 @@ mod tests {
         (fixture, Jobs::open(store, uploads).await.unwrap())
     }
 
+    #[tokio::test]
+    async fn idle_opt_tick() {
+        let (_temp, jobs) = open_jobs().await;
+        {
+            let mut records = jobs.store.records.write().await;
+            for n in 0..3473 {
+                let key = format!("{n:032x}");
+                jobs.store.replace_locked(
+                    &mut records,
+                    &key,
+                    Some(json!({"id":key,"status":"ready"})),
+                );
+            }
+        }
+        let reads = jobs.store.meta_reads.load(Ordering::Relaxed);
+        let gate = jobs.memory.lock().await;
+        for _ in 0..60 {
+            let (rows, refresh) = jobs.candidates(true, &BTreeSet::new()).await;
+            assert!(rows.is_empty() && refresh.is_empty());
+            jobs.tick().await.unwrap();
+        }
+        drop(gate);
+        assert_eq!(jobs.store.meta_reads.load(Ordering::Relaxed), reads);
+        let mut records = jobs.store.records.write().await;
+        for (key, m) in [
+            ("a", json!({"status":"queued","queued_at":1})),
+            ("b", json!({"status":"unconverted","uploaded":2})),
+            ("c", json!({"status":"unconverted","deferred":"storage"})),
+            ("d", json!({"status":"queued","queued_at":1})),
+            (
+                "e",
+                json!({"status":"unconverted","manual_conversion":true,"deferred":crate::prepared::WAITING,"auto_excluded":true}),
+            ),
+            ("f", json!({"status":"ready","uploaded":1})),
+            ("g", json!({"status":"unconverted","auto_excluded":true})),
+        ] {
+            jobs.store.replace_locked(&mut records, key, Some(m));
+        }
+        drop(records);
+        let pending = BTreeSet::from(["f".into(), "a".into()]);
+        for (auto, expected) in [(true, "efbad"), (false, "efad")] {
+            let (rows, _) = jobs.candidates(auto, &pending).await;
+            assert_eq!(
+                rows.iter().map(|r| r.id.as_str()).collect::<String>(),
+                expected
+            );
+            assert_eq!(rows.iter().filter(|r| r.resume).count(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn idle_opt_race_rechecks_after_selection() {
+        let (_temp, jobs) = open_jobs().await;
+        let names = [id(), id(), id(), id(), id()];
+        for key in &names {
+            std::fs::create_dir(jobs.store.root.join(key)).unwrap();
+            jobs.store
+                .save_meta(json!({"id":key,"status":"queued"}))
+                .await
+                .unwrap();
+        }
+        // The memory gate is acquired after the snapshot. Park this tick there
+        // while cancellation, deletion, re-registration and retry race it.
+        let gate = jobs.memory.lock().await;
+        let tick = jobs.tick();
+        tokio::pin!(tick);
+        tokio::select! {biased;
+            _=&mut tick=>panic!("tick skipped nonempty snapshot"),
+            _=tokio::task::yield_now()=>{}
+        }
+        jobs.store
+            .save_meta(json!({"id":names[0],"status":"unconverted","auto_excluded":true}))
+            .await
+            .unwrap();
+        for key in &names[1..3] {
+            crate::storage::hide(&jobs.store, key).await.unwrap();
+        }
+        std::fs::create_dir(jobs.store.root.join(&names[2])).unwrap();
+        jobs.store
+            .save_meta(json!({"id":names[2],"status":"ready"}))
+            .await
+            .unwrap();
+        jobs.store
+            .save_meta(json!({"id":names[3],"status":"queued","retry_at":now()+3600.}))
+            .await
+            .unwrap();
+        jobs.pending_nas.lock().await.insert(names[4].clone());
+        drop(gate);
+        tokio::time::timeout(Duration::from_secs(2), tick)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(jobs.active.lock().await.is_empty());
+        assert!(jobs.pending_nas.lock().await.contains(&names[4]));
+        assert_eq!(
+            jobs.store.meta(&names[0]).await.unwrap()["status"],
+            "unconverted"
+        );
+        assert!(jobs.store.meta(&names[1]).await.is_err());
+        assert_eq!(jobs.store.meta(&names[2]).await.unwrap()["status"], "ready");
+        assert_eq!(
+            jobs.store.meta(&names[3]).await.unwrap()["status"],
+            "queued"
+        );
+        let lock = jobs.store.record_lock(&names[4]).await;
+        let held = lock.lock().await;
+        jobs.tick().await.unwrap();
+        assert!(jobs.pending_nas.lock().await.contains(&names[4]));
+        drop(held);
+        jobs.tick().await.unwrap();
+        assert!(jobs.pending_nas.lock().await.is_empty());
+    }
     /// The host as the gate sees it: what an admitted conversion holds is out of `available`
     /// and is its process group's RSS.
     struct Machine {

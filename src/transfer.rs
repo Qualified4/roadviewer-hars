@@ -997,7 +997,7 @@ async fn register_in(
     }
     {
         let mut records = app.store.records.write().await;
-        records.insert(id.to_owned(), meta);
+        app.store.replace_locked(&mut records, id, Some(meta));
         app.store.invalidate_list();
     }
     crate::track::invalidate_recording(&app.store.root.join(id));

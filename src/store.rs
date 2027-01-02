@@ -3,7 +3,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -116,7 +116,64 @@ pub async fn prospective_path(path: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
+#[derive(Default, PartialEq)]
+pub(crate) struct WorkIndex {
+    pub always: BTreeSet<String>,
+    pub auto_only: BTreeSet<String>,
+    pub refresh: BTreeSet<String>,
+    pub touched_count: usize,
+}
+
+pub(crate) fn conversion_class(m: &Value) -> (bool, bool) {
+    let available = m["status"] == "unconverted" && m["deferred"] != "storage";
+    let always = m["status"] == "queued"
+        || (available
+            && m["deferred"] == crate::prepared::WAITING
+            && m["manual_conversion"] == true);
+    (always, available && !always && m["auto_excluded"] != true)
+}
+
+impl WorkIndex {
+    fn build(records: &BTreeMap<String, Value>) -> Self {
+        let mut index = Self::default();
+        for (id, m) in records {
+            index.update(id, None, Some(m));
+        }
+        index
+    }
+    fn update(&mut self, id: &str, old: Option<&Value>, new: Option<&Value>) {
+        let flags = |m: &Value| {
+            let (always, auto) = conversion_class(m);
+            [
+                always,
+                auto,
+                crate::reparse::has_job(m),
+                crate::http_archive::touched(m),
+            ]
+        };
+        let before = old.map(flags).unwrap_or_default();
+        let after = new.map(flags).unwrap_or_default();
+        for (i, set) in [&mut self.always, &mut self.auto_only, &mut self.refresh]
+            .into_iter()
+            .enumerate()
+        {
+            if before[i] != after[i] {
+                if after[i] {
+                    set.insert(id.into());
+                } else {
+                    set.remove(id);
+                }
+            }
+        }
+        self.touched_count =
+            (self.touched_count + usize::from(after[3])).saturating_sub(usize::from(before[3]));
+    }
+}
 pub struct Store {
+    // Always acquire records before work. Never await with work held.
+    pub(crate) work: std::sync::Mutex<WorkIndex>,
+    #[cfg(test)]
+    pub(crate) meta_reads: AtomicU64,
     pub root: PathBuf,
     pub(crate) list_revision: AtomicU64,
     pub records: RwLock<BTreeMap<String, Value>>,
@@ -140,6 +197,33 @@ impl Drop for InstanceLock {
 }
 
 impl Store {
+    pub(crate) fn replace_locked(
+        &self,
+        records: &mut tokio::sync::RwLockWriteGuard<'_, BTreeMap<String, Value>>,
+        id: &str,
+        new: Option<Value>,
+    ) -> bool {
+        self.work
+            .lock()
+            .unwrap()
+            .update(id, records.get(id), new.as_ref());
+        match new {
+            Some(value) => records.insert(id.into(), value),
+            None => records.remove(id),
+        }
+        .is_some()
+    }
+
+    pub(crate) async fn reconcile_work(&self) {
+        let records = self.records.read().await;
+        let rebuilt = WorkIndex::build(&records);
+        let mut work = self.work.lock().unwrap();
+        if *work != rebuilt {
+            tracing::warn!("scheduler_index_repaired");
+            *work = rebuilt;
+        }
+    }
+
     pub async fn open(root: PathBuf) -> anyhow::Result<Arc<Self>> {
         let root = prospective_path(&root).await?;
         let python = prospective_path(Path::new("/data/roadviewer")).await?;
@@ -197,7 +281,10 @@ impl Store {
         Ok(Arc::new(Self {
             root,
             prepared,
+            #[cfg(test)]
+            meta_reads: AtomicU64::new(0),
             list_revision: AtomicU64::new(0),
+            work: std::sync::Mutex::new(WorkIndex::build(&records)),
             records: RwLock::new(records),
             record_locks: Mutex::new(BTreeMap::new()),
             registration: Mutex::new(()),
@@ -222,6 +309,8 @@ impl Store {
         Ok(self.root.join(name))
     }
     pub async fn meta(&self, name: &str) -> Result<Value> {
+        #[cfg(test)]
+        self.meta_reads.fetch_add(1, Ordering::Relaxed);
         self.records
             .read()
             .await
@@ -241,7 +330,7 @@ impl Store {
         atomic_json(&self.root.join(&name).join("meta.json"), &meta).await?;
         let folder = self.root.join(&name);
         let mut records = self.records.write().await;
-        records.insert(name, meta);
+        self.replace_locked(&mut records, &name, Some(meta));
         self.invalidate_list();
         crate::track::invalidate_recording(&folder);
         Ok(())
@@ -256,7 +345,7 @@ impl Store {
             tokio::task::spawn_blocking(move || std::fs::File::open(dir)?.sync_all()).await??;
         }
         let meta: Value = read_json(&folder.join("meta.json")).await?;
-        self.records.write().await.insert(name.to_owned(), meta);
+        self.replace_locked(&mut self.records.write().await, name, Some(meta));
         self.invalidate_list();
         crate::track::invalidate_recording(&folder);
         Ok(())
@@ -328,12 +417,27 @@ pub(crate) fn counted(folder: &Path, name: &std::ffi::OsStr, meta: &std::fs::Met
     meta.len()
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static VISITS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
+}
+
 pub fn directory_size(root: &Path) -> std::io::Result<u64> {
+    visit_directory(root, &mut |_, _, _| {})
+}
+
+/// File entries share their metadata with the size calculation. Other entries
+/// are reported after descent, so the observer can finish one recording at a time.
+pub(crate) fn visit_directory(
+    root: &Path,
+    visit: &mut impl FnMut(&std::fs::DirEntry, std::fs::FileType, Option<&std::fs::Metadata>),
+) -> std::io::Result<u64> {
+    #[cfg(test)]
+    VISITS.with(|n| n.set(n.get() + 1));
     let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let mut total = 0;
     let entries = match std::fs::read_dir(root) {
         Ok(v) => v,
-        // Upload cleanup or a deletion during the scan (as Python storage_used_bytes).
         Err(e) if gone(&e) => return Ok(0),
         Err(e) => return Err(e),
     };
@@ -346,13 +450,89 @@ pub fn directory_size(root: &Path) -> std::io::Result<u64> {
         };
         if kind.is_file() {
             match entry.metadata() {
-                Ok(m) => total += counted(root, &entry.file_name(), &m),
+                Ok(m) => {
+                    total += counted(root, &entry.file_name(), &m);
+                    visit(&entry, kind, Some(&m));
+                }
                 Err(e) if gone(&e) => {}
                 Err(e) => return Err(e),
             }
-        } else if kind.is_dir() {
-            total += directory_size(&entry.path())?;
+        } else {
+            if kind.is_dir() {
+                total += visit_directory(&entry.path(), visit)?;
+            }
+            visit(&entry, kind, None);
         }
     }
     Ok(total)
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn idle_opt_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let name = id();
+        let dir = tmp.path().join(&name);
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("meta.json");
+        let queued = json!({"id":name,"status":"queued"});
+        atomic_json(&path, &queued).await.unwrap();
+        let store = Store::open(tmp.path().into()).await.unwrap();
+        assert!(store.work.lock().unwrap().always.contains(&name));
+        store.save_meta(queued.clone()).await.unwrap();
+        let ready = json!({"id":name,"status":"ready","reparse":{"job":{"state":"running","retry_at":1e12}}});
+        atomic_json(&path, &ready).await.unwrap();
+        store.adopt(&name).await.unwrap();
+        assert!(store.work.lock().unwrap().refresh.contains(&name));
+        let absent = id();
+        assert!(
+            store
+                .save_meta(json!({"id":absent,"status":"queued"}))
+                .await
+                .is_err()
+        );
+        let mut seed = 1519u32;
+        {
+            let mut records = store.records.write().await;
+            for i in 0..256 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let key = format!("{:032x}", seed % 12);
+                let next = match (seed >> 16) % 5 {
+                    0 => None,
+                    1 => Some(queued.clone()),
+                    2 => Some(ready.clone()),
+                    3 => Some(json!({"status":"unconverted","auto_excluded":i%2==0})),
+                    _ => Some(json!({"storage":{"rlog.zst":{"location":"nas"}}})),
+                };
+                store.replace_locked(&mut records, &key, next);
+                assert!(*store.work.lock().unwrap() == WorkIndex::build(&records));
+            }
+            store.work.lock().unwrap().refresh.clear();
+        }
+        store.reconcile_work().await;
+        let records = store.records.read().await;
+        assert!(*store.work.lock().unwrap() == WorkIndex::build(&records));
+    }
+
+    #[tokio::test]
+    async fn idle_opt_archive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path().into()).await.unwrap();
+        let mut records = store.records.write().await;
+        let remote = json!({"storage":{"rlog.zst":{"location":"gdrive"}}});
+        for (id, next, count) in [
+            ("a", Some(remote.clone()), 1),
+            ("a", Some(remote.clone()), 1),
+            ("b", Some(remote), 2),
+            ("a", Some(json!({})), 1),
+            ("b", None, 0),
+            ("b", None, 0),
+        ] {
+            store.replace_locked(&mut records, id, next);
+            assert_eq!(store.work.lock().unwrap().touched_count, count);
+        }
+    }
 }

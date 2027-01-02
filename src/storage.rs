@@ -917,7 +917,7 @@ pub async fn hide(store: &Store, id: &str) -> std::io::Result<()> {
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        if records.remove(id).is_some() {
+        if store.replace_locked(&mut records, id, None) {
             store.invalidate_list();
         }
         crate::track::invalidate_recording(&store.root.join(id));

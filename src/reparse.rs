@@ -382,32 +382,33 @@ pub(crate) struct Candidate {
     /// None: moved to local storage while it waited, which `claim` answers.
     share: Option<String>,
 }
-pub(crate) fn candidates(rows: &[Value]) -> Vec<Candidate> {
-    let mut found = rows
-        .iter()
-        .filter(|m| m["status"] == "ready")
-        .filter_map(|m| {
-            let job = job(m)?;
-            if job["retry_at"].as_f64().is_some_and(|at| at > now()) {
-                return None;
-            }
-            let share = m["prepared_nas"]["share"].as_str().map(str::to_owned);
-            Some(Candidate {
-                record: m["id"].as_str()?.to_owned(),
-                queued_at: job["queued_at"].as_f64().unwrap_or(0.),
-                archived: share.is_some()
-                    && (listing::location(m, "rlog.zst") != "local"
-                        || index::remote(m, "rlog.zst").is_some()),
-                share,
-            })
-        })
-        .collect::<Vec<_>>();
+pub(crate) fn has_job(m: &Value) -> bool {
+    m["status"] == "ready" && job(m).is_some()
+}
+pub(crate) fn candidate(m: &Value, time: f64) -> Option<Candidate> {
+    if m["status"] != "ready" {
+        return None;
+    }
+    let job = job(m)?;
+    if job["retry_at"].as_f64().is_some_and(|at| at > time) {
+        return None;
+    }
+    let share = m["prepared_nas"]["share"].as_str().map(str::to_owned);
+    Some(Candidate {
+        record: m["id"].as_str()?.to_owned(),
+        queued_at: job["queued_at"].as_f64().unwrap_or(0.),
+        archived: share.is_some()
+            && (listing::location(m, "rlog.zst") != "local"
+                || index::remote(m, "rlog.zst").is_some()),
+        share,
+    })
+}
+pub(crate) fn sort_candidates(found: &mut [Candidate]) {
     found.sort_by(|a, b| {
         a.queued_at
             .total_cmp(&b.queued_at)
             .then_with(|| a.record.cmp(&b.record))
     });
-    found
 }
 
 /// Starts waiting jobs within the conversions' own limit and memory gate.
@@ -417,7 +418,6 @@ pub(crate) async fn tick(
     limit: usize,
     blocked: bool,
 ) {
-    sweep(jobs);
     if blocked {
         return;
     }
@@ -837,7 +837,7 @@ pub(crate) async fn recover(jobs: &Jobs, record: &str, folder: &Path) -> anyhow:
 }
 
 /// Closes journals left open and removes replaced generations, one pass at a time.
-fn sweep(jobs: &Arc<Jobs>) {
+pub(crate) fn sweep(jobs: &Arc<Jobs>) {
     let queue = &jobs.reparse;
     if locked(&queue.unsettled).is_empty() && locked(&queue.retired).is_empty() {
         return;
@@ -932,6 +932,30 @@ async fn remove_retired(store: &Store, record: &str) -> std::io::Result<bool> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn idle_opt_race() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = App::open(tmp.path().into(), "web".into(), false, 512)
+            .await
+            .unwrap();
+        let record = id();
+        let lock = app.store.record_lock(&record).await;
+        let guard = lock.lock().await;
+        locked(&app.jobs.reparse.unsettled).insert(record.clone());
+        app.jobs.tick().await.unwrap();
+        assert!(app.jobs.reparse.unsettled(&record));
+        drop(guard);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while app.jobs.reparse.unsettled(&record) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let m = json!({"id":record,"status":"ready","reparse":{"job":{"state":"running","retry_at":10}}});
+        assert!(candidate(&m, 9.).is_none());
+        assert!(candidate(&m, 10.).is_some());
+    }
     #[test]
     fn every_request_that_joined_a_job_finds_its_outcome() {
         let requests: Vec<_> = (0..MAX_REQUESTS).map(|_| id()).collect();

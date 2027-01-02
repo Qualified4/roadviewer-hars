@@ -246,28 +246,27 @@ pub(crate) async fn watch_disk(app: App) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
-        let ids = app
-            .store
-            .records
-            .read()
-            .await
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
+        let expected = app.used.load(Ordering::Acquire);
+        let ids = app.store.records.read().await.keys().cloned().collect();
         let root = app.store.root.clone();
-        if let Ok(snapshot) =
-            tokio::task::spawn_blocking(move || listing::disk_snapshot(&root, &ids)).await
-        {
-            if let Some(old) = &previous {
-                if listing::disk_changed(old, &snapshot) {
-                    app.store.invalidate_list();
+        previous =
+            match tokio::task::spawn_blocking(move || listing::scan(&root, ids, previous)).await {
+                Ok(scan) => {
+                    if scan.changed {
+                        app.store.invalidate_list();
+                    }
+                    if let Ok(used) = scan.used {
+                        app.publish_scan(expected, used);
+                    }
+                    Some(scan.snapshot)
                 }
-            } else {
-                // A list may already have been served before the first scan completed.
-                app.store.invalidate_list();
-            }
-            previous = Some(snapshot);
-        }
+                Err(error) => {
+                    tracing::warn!(%error,"disk_scan_failed");
+                    listing::clear_root(&app.store.root);
+                    app.store.invalidate_list();
+                    None
+                }
+            };
     }
 }
 
@@ -277,13 +276,10 @@ pub(crate) async fn watch_archive(app: App) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
-        let touched = app
-            .store
-            .records
-            .read()
-            .await
-            .values()
-            .any(http_archive::touched);
+        let touched = {
+            let _records = app.store.records.read().await;
+            app.store.work.lock().unwrap().touched_count > 0
+        };
         let state = if touched {
             Some(http_archive::list_state(&app.archive).await)
         } else {
@@ -522,7 +518,7 @@ mod tests {
             .await
             .unwrap();
         let ids = [id];
-        let before = listing::disk_snapshot(root.path(), &ids);
+        let before = listing::scan(root.path(), ids.to_vec(), None);
         let router = crate::http::ingress(app.clone());
         let request = |etag: Option<HeaderValue>| {
             let mut builder = Request::get("/api/logs?view=summary");
@@ -537,8 +533,8 @@ mod tests {
             request(Some(tag.clone())).await.unwrap().status(),
             StatusCode::NOT_MODIFIED
         );
-        let after = listing::disk_snapshot(root.path(), &ids);
-        assert!(listing::disk_changed(&before, &after));
+        let after = listing::scan(root.path(), ids.to_vec(), Some(before.snapshot));
+        assert!(after.changed);
         app.store.invalidate_list();
         let response = request(Some(tag)).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
