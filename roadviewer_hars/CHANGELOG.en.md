@@ -1,3 +1,8 @@
+## 2.9.3
+
+- **Lower idle CPU usage**: Replaced the per-second full metadata clone/sort in `Jobs::tick` with a candidate index, and unified the duplicate 10-second full disk scans (`watch_disk` and `store.used`) into a single traversal.
+- **Lower idle memory footprint**: Configured `MALLOC_ARENA_MAX=2` and added asynchronous idle `malloc_trim` reclamation to curb multi-arena glibc heap fragmentation.
+
 ## 2.9.2
 
 - **Eliminated tag-fold lag & initial expand-then-collapse jump**: Replaced the repeated forced synchronous layout loop in `fitChips` with a single-pass measurement and added a pre-measurement two-line clamp so tag chips no longer flash expanded on initial entry or tab switches.
